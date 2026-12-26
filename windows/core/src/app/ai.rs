@@ -185,13 +185,28 @@ impl SongApp {
         if made.is_empty() {
             return;
         }
-        let ids: BTreeSet<String> = made.iter().map(|m| m.id.clone()).collect();
-        self.undo.register("AI 마커 추가", Step::RemoveAIMarks { ids });
+        let post_counts = super::marks::id_counts(&self.marks);
+        let snapshots: Vec<(Mark, u64)> = made
+            .into_iter()
+            .filter(|m| {
+                post_counts.get(m.id.as_str()) == Some(&1)
+                    && self.marks.iter().any(|cur| super::marks::same_mark_content(cur, m))
+            })
+            .map(|m| {
+                let epoch = self.mark_external_epoch(&m.id);
+                (m, epoch)
+            })
+            .collect();
+        if snapshots.is_empty() {
+            return;
+        }
+        let count = snapshots.len();
+        self.undo.register("AI 마커 추가", Step::RemoveAIMarks { snapshots });
         // Ctrl+Z now takes this batch back first: the delete panel stops saying Ctrl+Z brings its marker back
         if let Some(d) = self.deleted_mark.as_mut() {
             d.command_z = false;
         }
-        self.say(Text::with("AI가 마커 %lld개를 추가했어요", vec![Arg::Int(made.len() as i64)]));
+        self.say(Text::with("AI가 마커 %lld개를 추가했어요", vec![Arg::Int(count as i64)]));
     }
 
     /// An entry as a mark, checked as the engine checks it (add_marks): times within the song, a band (both
@@ -254,30 +269,75 @@ impl SongApp {
         &self.taken_ai_marks
     }
 
-    /// AI marks taken back (Ctrl+Z after they came in, or 숨기기): they go, their receipts stay, so ai_marks.json
+    /// AI marks taken back (explicit 숨기기): they go if unique on disk, their receipts stay, so ai_marks.json
     /// never brings them back.
     pub fn remove_ai_marks(&mut self, ids: &BTreeSet<String>, deck: &mut dyn Deck) {
-        let gone: Vec<Mark> = self.marks.iter().filter(|m| ids.contains(&m.id)).cloned().collect();
+        self.reconcile_marks_from_disk();
+        let counts = super::marks::id_counts(&self.marks);
+        let gone: Vec<Mark> = self
+            .marks
+            .iter()
+            .filter(|m| ids.contains(&m.id) && counts.get(m.id.as_str()) == Some(&1))
+            .cloned()
+            .collect();
         if gone.is_empty() {
+            self.push_mark_to_deck(deck);
+            self.apply_band(deck);
             return;
         }
-        self.marks.retain(|m| !ids.contains(&m.id));
-        if self.selected_mark_id.as_ref().is_some_and(|s| ids.contains(s)) {
-            self.selected_mark_id = None;
-            self.mark_focused = false;
-            if deck.looping() && self.selection.is_none() {
-                deck.set_looping(false);
-            }
+        self.finish_remove_ai_marks(gone, deck);
+    }
+
+    /// AI import undo: removes only unique marks whose content and external epoch still match the imported snapshot.
+    pub(crate) fn remove_ai_marks_checked(&mut self, snapshots: &[(Mark, u64)], deck: &mut dyn Deck) {
+        self.reconcile_marks_from_disk();
+        let counts = super::marks::id_counts(&self.marks);
+        let gone: Vec<Mark> = self
+            .marks
+            .iter()
+            .filter(|m| {
+                counts.get(m.id.as_str()) == Some(&1)
+                    && snapshots.iter().any(|(snap, exp_epoch)| {
+                        snap.id == m.id
+                            && self.mark_external_epoch(&m.id) == *exp_epoch
+                            && super::marks::same_mark_content(snap, m)
+                    })
+            })
+            .cloned()
+            .collect();
+        if gone.is_empty() {
             self.push_mark_to_deck(deck);
+            self.apply_band(deck);
+            return;
         }
+        self.finish_remove_ai_marks(gone, deck);
+    }
+
+    fn finish_remove_ai_marks(&mut self, gone: Vec<Mark>, deck: &mut dyn Deck) {
+        let remove_ids: BTreeSet<String> = gone.iter().map(|m| m.id.clone()).collect();
+        let was_open_id = self.selected_mark_id.clone().filter(|id| remove_ids.contains(id));
+        self.marks.retain(|m| !remove_ids.contains(&m.id));
         self.save_marks();
         self.after_marks_changed();
-        self.undo.register("AI 마커 추가", Step::PutBackAIMarks { marks: gone });
+        let actual_gone: Vec<Mark> = gone
+            .into_iter()
+            .filter(|m| !self.marks.iter().any(|cur| cur.id == m.id))
+            .collect();
+        if actual_gone.is_empty() {
+            self.push_mark_to_deck(deck);
+            self.apply_band(deck);
+            return;
+        }
+        let actual_ids: BTreeSet<String> = actual_gone.iter().map(|m| m.id.clone()).collect();
+        let actual_open = was_open_id.filter(|id| actual_ids.contains(id));
+        self.cleanup_deleted_playback(&actual_ids, actual_open.as_deref(), deck);
+        self.undo.register("AI 마커 추가", Step::PutBackAIMarks { marks: actual_gone });
     }
 
     /// Its redo: the same marks back, as they were. One whose spot was marked meanwhile joins that mark instead.
-    pub(crate) fn put_back_ai_marks(&mut self, back: Vec<Mark>) {
-        let ids: BTreeSet<String> = back.iter().map(|m| m.id.clone()).collect();
+    pub(crate) fn put_back_ai_marks(&mut self, back: Vec<Mark>, deck: &mut dyn Deck) {
+        self.reconcile_marks_from_disk();
+        let mut attempted: Vec<Mark> = Vec::new();
         for m in back {
             if self.marks.iter().any(|x| x.id == m.id) {
                 continue;
@@ -287,11 +347,30 @@ impl SongApp {
                 continue;
             }
             let at = self.marks.iter().position(|x| x.start > m.start).unwrap_or(self.marks.len());
+            attempted.push(m.clone());
             self.marks.insert(at, m);
         }
-        self.save_marks();
-        self.after_marks_changed();
-        self.undo.register("AI 마커 추가", Step::RemoveAIMarks { ids });
+        if !attempted.is_empty() {
+            self.save_marks();
+            self.after_marks_changed();
+        }
+        self.push_mark_to_deck(deck);
+        self.apply_band(deck);
+        let post_counts = super::marks::id_counts(&self.marks);
+        let snapshots: Vec<(Mark, u64)> = attempted
+            .into_iter()
+            .filter(|m| {
+                post_counts.get(m.id.as_str()) == Some(&1)
+                    && self.marks.iter().any(|cur| super::marks::same_mark_content(cur, m))
+            })
+            .map(|m| {
+                let epoch = self.mark_external_epoch(&m.id);
+                (m, epoch)
+            })
+            .collect();
+        if !snapshots.is_empty() {
+            self.undo.register("AI 마커 추가", Step::RemoveAIMarks { snapshots });
+        }
     }
 
     /// AI marks (by `source: "ai"`) on the list now.

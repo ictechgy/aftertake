@@ -391,6 +391,20 @@ internal static partial class Program
             Check(received && completion?["app"]?.GetValue<string>() == "master" && completion["ok"]?.GetValue<bool>() == false,
                   "a fast failing master is correlated and released");
             Check(!core.HasLiveJobs(), "HasLiveJobs returns false after master completion is drained");
+            // Bound stale approval passes allowed_stale_marks cleanly and rejects unapproved stale items.
+            Directory.CreateDirectory(Path.Combine(root, "candidates"));
+            File.Copy(Path.Combine(root, "audio.wav"), Path.Combine(root, "candidates", "cards-s1.wav"), overwrite: true);
+            File.Copy(Path.Combine(root, "audio.wav"), Path.Combine(root, "candidates", "cards-s2.wav"), overwrite: true);
+            File.WriteAllText(Path.Combine(root, "marks.json"),
+                "{\"schema_version\":1,\"marks\":[{\"id\":\"s1\",\"start\":0.2,\"end\":0.3,\"kind\":\"noise\",\"note\":\"A\",\"amount\":\"normal\",\"keep\":[\"melody\",\"timing\"],\"status\":\"resolved\",\"chosen_candidate_id\":\"cards-s1\",\"created\":\"2026-12-14T10:00:00Z\",\"updated\":\"2026-12-14T10:00:00Z\"},{\"id\":\"s2\",\"start\":0.7,\"end\":0.8,\"kind\":\"noise\",\"note\":\"B\",\"amount\":\"normal\",\"keep\":[\"melody\",\"timing\"],\"status\":\"resolved\",\"chosen_candidate_id\":\"cards-s2\",\"created\":\"2026-12-14T10:00:00Z\",\"updated\":\"2026-12-14T10:00:00Z\"}]}",
+                new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(root, "candidates.json"),
+                "{\"schema_version\":1,\"candidates\":[{\"id\":\"cards-s1\",\"mark_id\":\"s1\",\"file\":\"candidates/cards-s1.wav\",\"label\":\"fx1\",\"created\":\"2026-12-14T10:00:00Z\",\"rendered_mark\":{\"start\":0.1,\"end\":0.2}},{\"id\":\"cards-s2\",\"mark_id\":\"s2\",\"file\":\"candidates/cards-s2.wav\",\"label\":\"fx2\",\"created\":\"2026-12-14T10:00:00Z\",\"rendered_mark\":{\"start\":0.5,\"end\":0.6}}]}",
+                new UTF8Encoding(false));
+            core.Command(new { type = "OpenProject", dir = root });
+            Check(Refuses(() => core.StartMaster(true, null, editedOnReloaded,
+                [new JsonObject { ["mark_id"] = "s1", ["candidate_id"] = "cards-s1" }]), "stale_fixes"),
+                "StartMaster rejects unapproved stale marker s2");
             File.WriteAllText(Path.Combine(root, "marks.json"), "{");
             Check(Refuses(core.StartMaster, "invalid_argument") && File.ReadAllText(Path.Combine(root, "marks.json")) == "{",
                   "StartMaster preserves unreadable marks");

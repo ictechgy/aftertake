@@ -64,6 +64,7 @@ public sealed partial class MainWindow
         _selectingMarks = false;
         _selectedMarkIds.Clear();
         _directEditSubpageMarkId = null;
+        _editingNoteMarkId = null;
         _compareAiOpen = _compareDirectOpen = _workingDirectOpen = false;
     }
 
@@ -314,6 +315,7 @@ public sealed partial class MainWindow
             {
                 CommitNoteDraft();
                 _directEditSubpageMarkId = null;
+                _editingNoteMarkId = null;
                 _core.DeleteMarks(removeIds, expectedRevisions);
                 _selectingMarks = false;
                 _selectedMarkIds.Clear();

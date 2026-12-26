@@ -1389,3 +1389,342 @@ fn set_card_emits_engine_started_and_live_jobs_survives_close_project() {
     assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64(), Some(0));
     unsafe { aftertake_core_destroy(h) };
 }
+
+#[derive(Clone, Copy)]
+struct SendHandle(*mut AfterTakeCoreHandle);
+impl SendHandle {
+    fn ptr(self) -> *mut AfterTakeCoreHandle {
+        self.0
+    }
+}
+// SAFETY: Core implements Send + Sync and documents concurrent ABI calls as permitted.
+unsafe impl Send for SendHandle {}
+unsafe impl Sync for SendHandle {}
+
+#[test]
+fn pump_get_state_and_poll_events_never_deadlock() {
+    let Some(py) = python() else { return };
+    for state_first in [true, false] {
+        let dir = TempDir::new(if state_first { "no-deadlock-state" } else { "no-deadlock-poll" });
+        let root = &dir.0;
+        make_project(root);
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+        let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake],"poll_ms":0}).to_string()).unwrap();
+        // SAFETY: headless handle destroyed after all worker threads join.
+        let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        ok(h, json!({"type":"Play"}));
+        let started = ok(h, json!({"type":"RunEngine","args":["progress"]}));
+        let job_id = started["job"].as_u64().unwrap();
+        std::thread::sleep(Duration::from_millis(450));
+
+        let sh = SendHandle(h);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let tx1 = done_tx.clone();
+        let t_pump = std::thread::spawn(move || {
+            let _ = ok(sh.ptr(), json!({"type":"Pump","frames":4194304}));
+            tx1.send("Pump").unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(6));
+
+        let tx2 = done_tx.clone();
+        let tx3 = done_tx;
+        let t_second = if state_first {
+            std::thread::spawn(move || {
+                let _ = ok(sh.ptr(), json!({"type":"GetState"}));
+                tx2.send("GetState").unwrap();
+            })
+        } else {
+            std::thread::spawn(move || {
+                let _ = events(sh.ptr());
+                tx2.send("PollEvents").unwrap();
+            })
+        };
+        std::thread::sleep(Duration::from_millis(6));
+        let t_third = if state_first {
+            std::thread::spawn(move || {
+                let _ = events(sh.ptr());
+                tx3.send("PollEvents").unwrap();
+            })
+        } else {
+            std::thread::spawn(move || {
+                let _ = ok(sh.ptr(), json!({"type":"GetState"}));
+                tx3.send("GetState").unwrap();
+            })
+        };
+
+        let mut completed = Vec::new();
+        for _ in 0..3 {
+            let label = done_rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| {
+                panic!("deadlock detected (state_first={state_first}); completed={completed:?}")
+            });
+            completed.push(label);
+        }
+        t_pump.join().unwrap();
+        t_second.join().unwrap();
+        t_third.join().unwrap();
+        let mut saw_done = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !saw_done && Instant::now() < deadline {
+            if events(h).iter().any(|e| e["type"] == "engine_done" && e["job"] == job_id) {
+                saw_done = true;
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64(), Some(0));
+        unsafe { aftertake_core_destroy(h) };
+    }
+}
+
+#[test]
+fn checked_delete_clears_hidden_band_solo_on_conflict() {
+    let dir = TempDir::new("band-solo-conflict");
+    let root = &dir.0;
+    make_project(root);
+    let config = CString::new(json!({"output":"headless","poll_ms":0}).to_string()).unwrap();
+    // SAFETY: headless handle destroyed below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    ok(h, json!({"type":"SongSetSelection","range":[0.5,0.6]}));
+    ok(h, json!({"type":"SongSetSelectionBand","band":[900.0,4000.0]}));
+    let id = ok(h, json!({"type":"AddMark"}))["mark_id"].as_str().unwrap().to_string();
+    ok(h, json!({"type":"ToggleBandSolo"}));
+    assert!(ok(h, json!({"type":"GetState"}))["band"].is_array());
+    let rev = ok(h, json!({"type":"GetAppState"}))["marks"][0]["revision"].as_str().unwrap().to_string();
+
+    // Externally remove the selected banded marker without polling first.
+    let empty_doc = json!({"schema_version":1,"marks":[]});
+    std::fs::write(root.join("marks.json"), serde_json::to_vec(&empty_doc).unwrap()).unwrap();
+    refused(h, json!({"type":"DeleteMarks","ids":[id],"expected_revisions":{id:rev}}), "invalid_argument");
+
+    let app_state = ok(h, json!({"type":"GetAppState"}));
+    assert!(app_state["selected_mark"].is_null());
+    assert_eq!(app_state["band_solo"], false);
+    assert!(ok(h, json!({"type":"GetState"}))["band"].is_null(), "deck band solo must clear after conflict reconciliation");
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn concurrent_poll_events_cannot_steal_command_job_id() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("poll-no-steal-job");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake],"poll_ms":0}).to_string()).unwrap();
+    // SAFETY: headless handle destroyed after pollers stop.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+
+    let sh = SendHandle(h);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut pollers = Vec::new();
+    for _ in 0..3 {
+        let stop_c = stop.clone();
+        pollers.push(std::thread::spawn(move || {
+            while !stop_c.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = events(sh.ptr());
+                std::thread::yield_now();
+            }
+        }));
+    }
+
+    for i in 0..10 {
+        let reply = ok(h, json!({"type":"RunCheckup"}));
+        let job_id = reply["job"].as_u64().unwrap_or_else(|| panic!("iteration {i} missing job id: {reply}"));
+        assert!(job_id > 0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap_or(1) > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for t in pollers {
+        t.join().unwrap();
+    }
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn queued_render_survives_close_project_and_completes_both_jobs() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("close-keeps-queued-render");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","250"],"poll_ms":0}).to_string()).unwrap();
+    // SAFETY: headless handle destroyed below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+
+    let first = ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.5,"render":true}));
+    let job1 = first["job"].as_u64().expect("first render must return job id");
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.8,"render":true}));
+    assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 2);
+
+    ok(h, json!({"type":"CloseProject"}));
+    assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 2);
+
+    let mut done_marks = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while done_marks.len() < 2 && Instant::now() < deadline {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" {
+                assert_eq!(ev["ok"], true, "{ev}");
+                done_marks.push((ev["job"].as_u64().unwrap(), ev["mark_id"].as_str().unwrap().to_string()));
+            }
+        }
+        if done_marks.len() < 2 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert_eq!(done_marks.len(), 2, "both active and queued renders must finish: {done_marks:?}");
+    assert_eq!(done_marks[0], (job1, a));
+    assert_eq!(done_marks[1].1, b);
+    assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64(), Some(0));
+
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    assert!(ok(h, json!({"type":"GetAppState"}))["rendering_mark"].is_null());
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn checked_delete_and_settings_never_lose_concurrent_external_writes() {
+    // 1. Checked DeleteMarks with concurrent replacement on marks.json (with padding to widen publish window).
+    for trial in 0..8 {
+        let dir = TempDir::new(&format!("atomic-del-{trial}"));
+        let root = &dir.0;
+        make_project(root);
+        let config = CString::new(json!({"output":"headless","poll_ms":0}).to_string()).unwrap();
+        // SAFETY: headless handle destroyed after thread joins.
+        let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+        let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+        let c = ok(h, json!({"type":"MarkRange","start":1.0,"end":1.1}))["mark_id"].as_str().unwrap().to_string();
+        // Add padding to marks.json so serialization takes measurable time.
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+        doc["pad"] = json!("x".repeat(400_000));
+        std::fs::write(root.join("marks.json"), serde_json::to_vec(&doc).unwrap()).unwrap();
+
+        let state = ok(h, json!({"type":"GetAppState"}));
+        let rev_a = state["marks"].as_array().unwrap().iter().find(|m| m["id"] == a).unwrap()["revision"].as_str().unwrap().to_string();
+        let rev_b = state["marks"].as_array().unwrap().iter().find(|m| m["id"] == b).unwrap()["revision"].as_str().unwrap().to_string();
+        let mut ext_doc = doc.clone();
+        for m in ext_doc["marks"].as_array_mut().unwrap() {
+            if m["id"] == b {
+                m["note"] = json!("external-edit");
+            }
+        }
+        let ext_path = root.join(".ext-marks.tmp");
+        std::fs::write(&ext_path, serde_json::to_vec(&ext_doc).unwrap()).unwrap();
+        let dst_path = root.join("marks.json");
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis((trial % 4) as u64 * 2));
+            std::fs::rename(&ext_path, &dst_path).unwrap();
+        });
+
+        let reply = command(h, json!({"type":"DeleteMarks","ids":[a,b],"expected_revisions":{a.clone():rev_a,b.clone():rev_b}}));
+        writer.join().unwrap();
+        let disk: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+        let disk_marks = disk["marks"].as_array().unwrap();
+        // Either rejected atomically with all 3 marks and external-edit intact, or completed cleanly BEFORE external write replaced disk.
+        assert_ne!(reply["deleted"]["count"], json!(1), "partial deletion is forbidden: {reply}");
+        assert!(disk_marks.iter().any(|m| m["id"] == b && m["note"] == "external-edit"), "external-edit was lost on trial {trial}: reply={reply}");
+        assert!(disk_marks.iter().any(|m| m["id"] == c), "unrelated mark C missing on trial {trial}");
+        unsafe { aftertake_core_destroy(h) };
+    }
+
+    // 2. Checked SetMasterSettings with concurrent replacement on app.json.
+    for trial in 0..8 {
+        let dir = TempDir::new(&format!("atomic-set-{trial}"));
+        let root = &dir.0;
+        make_project(root);
+        let initial_app = json!({
+            "schema_version": 1,
+            "lyrics_offset": 0.0,
+            "master": {"denoise":false,"soften":false,"polish":false,"loudness":true,"target":-14.0,"ceiling":-1.0,"loudness_mode":"gain","lra":11.0},
+            "pad": "y".repeat(400_000)
+        });
+        std::fs::write(root.join("app.json"), serde_json::to_vec(&initial_app).unwrap()).unwrap();
+        let config = CString::new(json!({"output":"headless","poll_ms":0}).to_string()).unwrap();
+        // SAFETY: headless handle destroyed after thread joins.
+        let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        let initial = ok(h, json!({"type":"GetAppState"}))["master_settings"].clone();
+        let mut edited = initial.clone();
+        edited["denoise"] = json!(true);
+
+        let ext_app = json!({
+            "schema_version": 1,
+            "lyrics_offset": 2.4,
+            "other": "new",
+            "master": {"denoise":false,"soften":false,"polish":false,"loudness":true,"target":-11.0,"ceiling":-1.0,"loudness_mode":"gain","lra":11.0}
+        });
+        let ext_path = root.join(".ext-app.tmp");
+        std::fs::write(&ext_path, serde_json::to_vec(&ext_app).unwrap()).unwrap();
+        let dst_path = root.join("app.json");
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis((trial % 4) as u64 * 2));
+            std::fs::rename(&ext_path, &dst_path).unwrap();
+        });
+
+        let _ = command(h, json!({"type":"SetMasterSettings","settings":edited,"expected_settings":initial}));
+        writer.join().unwrap();
+        let disk: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+        assert_eq!(disk["master"]["target"], json!(-11.0), "concurrent app.json write lost on trial {trial}");
+        assert_eq!(disk["lyrics_offset"], json!(2.4), "lyrics_offset lost on trial {trial}");
+        assert_eq!(disk["other"], json!("new"), "extension field lost on trial {trial}");
+        unsafe { aftertake_core_destroy(h) };
+    }
+}
+
+#[test]
+fn start_master_binds_stale_approval_to_mark_and_candidate_ids() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("stale-consent-binding");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake],"poll_ms":0}).to_string()).unwrap();
+    // SAFETY: headless handle destroyed below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    std::fs::create_dir_all(root.join("candidates")).unwrap();
+    std::fs::copy(root.join("audio.wav"), root.join("candidates/cards-m1.wav")).unwrap();
+    std::fs::copy(root.join("audio.wav"), root.join("candidates/cards-m2.wav")).unwrap();
+    let marks = json!({"schema_version":1,"marks":[
+        {"id":"m1","start":0.2,"end":0.3,"kind":"noise","note":"A","amount":"normal","keep":["melody","timing"],"status":"resolved","chosen_candidate_id":"cards-m1","created":"2026-12-14T10:00:00Z","updated":"2026-12-14T10:00:00Z"},
+        {"id":"m2","start":0.7,"end":0.8,"kind":"noise","note":"B","amount":"normal","keep":["melody","timing"],"status":"resolved","chosen_candidate_id":"cards-m2","created":"2026-12-14T10:00:00Z","updated":"2026-12-14T10:00:00Z"}
+    ]});
+    let cands = json!({"schema_version":1,"candidates":[
+        {"id":"cards-m1","mark_id":"m1","file":"candidates/cards-m1.wav","label":"fx1","created":"2026-12-14T10:00:00Z","rendered_mark":{"start":0.1,"end":0.2}},
+        {"id":"cards-m2","mark_id":"m2","file":"candidates/cards-m2.wav","label":"fx2","created":"2026-12-14T10:00:00Z","rendered_mark":{"start":0.5,"end":0.6}}
+    ]});
+    std::fs::write(root.join("marks.json"), serde_json::to_vec(&marks).unwrap()).unwrap();
+    std::fs::write(root.join("candidates.json"), serde_json::to_vec(&cands).unwrap()).unwrap();
+    ok(h, json!({"type":"OpenProject","dir":root}));
+
+    let state = ok(h, json!({"type":"GetAppState"}));
+    assert_eq!(state["stale_chosen_items"].as_array().unwrap().len(), 2);
+
+    // Approving only m1 must reject newly stale m2.
+    let refusal = command(h, json!({"type":"StartMaster","allow_stale":true,"allowed_stale_marks":[{"mark_id":"m1","candidate_id":"cards-m1"}]}));
+    assert_eq!(refusal["ok"], false);
+    assert_eq!(refusal["error"]["code"], "stale_fixes");
+    assert_eq!(refusal["error"]["marks"], json!([2]));
+
+    // Approving both passes --allowed-stale-marks-json to the engine.
+    let approved = json!([{"mark_id":"m1","candidate_id":"cards-m1"},{"mark_id":"m2","candidate_id":"cards-m2"}]);
+    ok(h, json!({"type":"StartMaster","allow_stale":true,"allowed_stale_marks":approved}));
+    assert!(until_done(h, 30).iter().any(|e| e["app"] == "master" && e["ok"] == true));
+    let master_args: Vec<String> = serde_json::from_slice(&std::fs::read(root.join("master-args.json")).unwrap()).unwrap();
+    let flag = master_args.iter().position(|a| a == "--allowed-stale-marks-json").expect("missing flag");
+    let passed: Value = serde_json::from_str(&master_args[flag + 1]).unwrap();
+    assert_eq!(passed, approved);
+    unsafe { aftertake_core_destroy(h) };
+}

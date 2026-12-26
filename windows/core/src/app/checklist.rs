@@ -186,6 +186,22 @@ impl SongApp {
             .collect()
     }
 
+    /// Stale chosen fixes whose files exist, in marker order: `(number, mark_id, candidate_id)`.
+    pub fn stale_chosen_details(&self) -> Vec<(usize, String, String)> {
+        let stale_ids = self.stale_chosen_marks();
+        self.chosen_fixes()
+            .into_iter()
+            .filter_map(|(number, id, candidate)| {
+                let c = candidate?;
+                if self.files.as_ref().is_some_and(|f| f.path(&c.file).is_file()) && stale_ids.contains(&id) {
+                    Some((number, id, c.id.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     /// Recheck the actual WAVs even when candidates.json has not changed.
     pub fn master_guards(&self) -> (Vec<usize>, Vec<usize>) {
         let mut missing = Vec::new();

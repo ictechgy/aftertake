@@ -104,7 +104,10 @@ pub struct Core {
     project_access: Arc<ProjectAccess>,
     kind: OutputKind,
     shared: Arc<Shared>,
-    /// shared with the Link server's threads ([`link_host::CoreLinkHost`])
+    /// Lock order: `transition` -> `writer` -> `inner` -> (`link_master` | `retake_jobs` | `shared.jobs` | `shared.events`).
+    /// `retake_jobs`, `shared.jobs`, `shared.events`, `link_master`, and `threads` are leaf locks and must never
+    /// acquire `inner` or each other.
+    /// Shared with the Link server's threads ([`link_host::CoreLinkHost`]).
     inner: Arc<Mutex<Inner>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     // A commit survives both RetakeClose and switching away from its project.
@@ -176,7 +179,7 @@ impl Core {
             project_access: Arc::default(),
             kind,
             shared: Arc::new(Shared { events: Mutex::new(VecDeque::new()), jobs: Mutex::new(HashMap::new()), next_job: AtomicU64::new(1) }),
-            inner: Arc::new(Mutex::new(Inner { session_gen: 0, session: None, beat: None, engine, seq: 0 })),
+            inner: Arc::new(Mutex::new(Inner { session_gen: 0, session: None, beat: None, engine, seq: 0, detached_renders: Vec::new() })),
             threads: Mutex::new(Vec::new()),
             retake_jobs: Mutex::new(HashMap::new()),
             link: Mutex::new(None),

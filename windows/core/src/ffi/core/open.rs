@@ -20,6 +20,7 @@ use crate::link::project::slug_of;
 use crate::model::{ProjectKind, ProjectMeta};
 
 use super::inner::Session;
+use super::jobs::AppJob;
 use super::poll::WATCHED_FILES;
 use super::{invalid, Core};
 
@@ -60,19 +61,31 @@ impl Core {
         let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
         // the song screen reads its files (markers, fixes, the 완성본); the audio it asks for is read below.
         // It is the same screen as before: the same song opened again keeps its undo, as on the Mac.
-        let mut app = {
+        let (mut app, saved_old_renders) = {
             let mut inner = self.lock();
             match inner.session.as_mut() {
                 Some(old) => {
+                    let keep_renders = !force || !old.app.has_unsaved_marks();
                     old.app.release_with_force(&old.transport, force)?;
-                    std::mem::take(&mut old.app)
+                    let active_render = keep_renders.then(|| {
+                        old.app_jobs.iter().find_map(|(id, job)| match job {
+                            AppJob::Render { mark_id } => Some((*id, mark_id.clone())),
+                            _ => None,
+                        })
+                    }).flatten();
+                    let queued = if keep_renders { old.app.take_pending_render_queue() } else { Vec::new() };
+                    let old_root = old.root.clone();
+                    (std::mem::take(&mut old.app), Some((old_root, active_render, queued)))
                 }
-                None => SongApp::new(),
+                None => (SongApp::new(), None),
             }
         };
         if let Err(e) = app.open_with_force(dir, &mut transport, force) {
             // the song on screen stays: its screen goes back to it
             if let Some(old) = self.lock().session.as_mut() {
+                if let Some((_, active_render, queued)) = saved_old_renders {
+                    app.adopt_detached_renders(active_render.map(|(_, m)| m), queued);
+                }
                 let root = old.root.clone();
                 let _ = app.open_with_force(&root, &mut old.transport, true);
                 old.app = app;
@@ -86,7 +99,7 @@ impl Core {
         for name in WATCHED_FILES {
             files.changed(name);
         }
-        let session = Session {
+        let mut session = Session {
             root: dir.to_path_buf(),
             files,
             meta,
@@ -100,12 +113,27 @@ impl Core {
             link_print: 0,
             link_revision: None,
         };
-        let reply = json!({"project": session.state()["project"], "frames": frames});
         let (old, old_beat) = {
             let mut inner = self.lock();
+            if let Some((old_root, active_render, queued)) = saved_old_renders {
+                Self::detach_render_state(&mut inner, &old_root, active_render, queued);
+            }
+            if let Some(pos) = inner.detached_renders.iter().position(|q| q.root == dir) {
+                let q = inner.detached_renders.remove(pos);
+                let active_mark = if let (Some(job_id), Some(mark_id)) = (q.active_job, q.active_mark_id) {
+                    session.app_jobs.insert(job_id, AppJob::Render { mark_id: mark_id.clone() });
+                    Some(mark_id)
+                } else {
+                    None
+                };
+                session.app.adopt_detached_renders(active_mark, q.pending_marks.into_iter().collect());
+            }
             inner.session_gen += 1;
-            (inner.session.replace(session), inner.beat.take())
+            let reply = json!({"project": session.state()["project"], "frames": frames});
+            let replaced = (inner.session.replace(session), inner.beat.take());
+            (replaced, reply)
         };
+        let ((old, old_beat), reply) = (old, old_beat);
         self.reset_file_poll_clock();
         drop(old_beat);
         if let Some(mut old) = old {
@@ -115,6 +143,7 @@ impl Core {
                 server.broadcast_change(Some(&slug_of(&old.root)));
             }
         }
+        self.drain_detached_renders();
         self.drain_app();
         self.sync_link();
         Ok(reply)
@@ -132,6 +161,7 @@ impl Core {
         self.close_project_locked(force)?;
         self.lock().beat = Some(beat);
         self.reset_file_poll_clock();
+        self.drain_detached_renders();
         self.drain_app();
         self.sync_link();
         Ok(json!({"project": project, "kind": "beat", "beat": state}))
@@ -139,7 +169,9 @@ impl Core {
 
     pub(super) fn close_project(&self, force: bool) -> Result<()> {
         let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
-        self.close_project_locked(force)
+        self.close_project_locked(force)?;
+        self.drain_detached_renders();
+        Ok(())
     }
 
     fn close_project_locked(&self, force: bool) -> Result<()> {
@@ -154,6 +186,20 @@ impl Core {
                         ));
                     }
                 }
+            }
+            let detached = inner.session.as_mut().and_then(|s| {
+                if force && s.app.has_unsaved_marks() {
+                    return None;
+                }
+                let active_render = s.app_jobs.iter().find_map(|(id, job)| match job {
+                    AppJob::Render { mark_id } => Some((*id, mark_id.clone())),
+                    _ => None,
+                });
+                let queued = s.app.take_pending_render_queue();
+                (active_render.is_some() || !queued.is_empty()).then(|| (s.root.clone(), active_render, queued))
+            });
+            if let Some((old_root, active_render, queued)) = detached {
+                Self::detach_render_state(&mut inner, &old_root, active_render, queued);
             }
             inner.session_gen += 1;
             (inner.session.take(), inner.beat.take())

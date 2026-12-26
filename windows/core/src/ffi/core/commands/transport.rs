@@ -150,13 +150,31 @@ impl Core {
 
     pub(super) fn get_state(&self) -> Result<Value> {
         let inner = self.lock();
-        let active_handles = self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).len();
-        let retake_handles = self.retake_jobs.lock().unwrap_or_else(|e| e.into_inner()).len();
-        let (session_jobs, has_pending_renders) = inner
-            .session
-            .as_ref()
-            .map_or((0, false), |s| (s.app_jobs.len(), s.app.has_pending_renders()));
-        let live_jobs = active_handles.max(retake_handles).max(session_jobs) + usize::from(has_pending_renders);
+        let mut live_ids = std::collections::HashSet::<u64>::new();
+        let mut session_queued_renders = 0usize;
+        let mut rendering_active = false;
+        if let Some(s) = inner.session.as_ref() {
+            live_ids.extend(s.app_jobs.keys().copied());
+            session_queued_renders = s.app.queued_render_count();
+            rendering_active = s.app.rendering_mark_id().is_some();
+        }
+        let mut detached_pending_marks = 0usize;
+        for q in &inner.detached_renders {
+            if let Some(id) = q.active_job {
+                live_ids.insert(id);
+            }
+            detached_pending_marks += q.pending_marks.len();
+        }
+        // Strict lock order: inner -> (retake_jobs | shared.jobs), never held together.
+        {
+            let retake = self.retake_jobs.lock().unwrap_or_else(|e| e.into_inner());
+            live_ids.extend(retake.keys().copied());
+        }
+        {
+            let jobs = self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            live_ids.extend(jobs.keys().copied());
+        }
+        let live_jobs = live_ids.len().max(usize::from(rendering_active)) + session_queued_renders + detached_pending_marks;
         let mut state = if let Some(beat) = &inner.beat {
             beat.state_json()
         } else {

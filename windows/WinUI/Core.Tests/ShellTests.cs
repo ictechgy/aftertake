@@ -149,6 +149,32 @@ internal static partial class Program
             File.WriteAllText(file, "{\"last_seen\":\"" + now.ToString("O") + "\"}");
             Check(SetupGuideLogic.Status(file, now.AddMinutes(30)) == Connection.Connected &&
                 SetupGuideLogic.Status(file, now.AddSeconds(1801)) == Connection.SeenBefore, "MCP inclusive 30 minute threshold");
+
+            // StemRunnerRecovery backup preserves exact corrupt bytes and recovers cleanly.
+            string runnerDir = Directory.CreateDirectory(Path.Combine(root, "runner-recovery")).FullName;
+            string runnerPath = Path.Combine(runnerDir, "stem_runners.json");
+            File.WriteAllText(runnerPath, "{bad");
+            Check(StemRunnerRecovery.ResolvePath(k => k == "AFTERTAKE_STEM_RUNNERS" ? runnerPath : null) == runnerPath,
+                "StemRunnerRecovery respects AFTERTAKE_STEM_RUNNERS");
+            string backupPath = StemRunnerRecovery.BackupAndReset(runnerPath);
+            Check(!File.Exists(runnerPath) && File.Exists(backupPath) && File.ReadAllText(backupPath) == "{bad",
+                "StemRunnerRecovery preserves exact corrupt bytes in backup");
+            File.WriteAllText(runnerPath, "{bad2");
+            string backupPath2 = StemRunnerRecovery.BackupAndReset(runnerPath);
+            Check(backupPath2 != backupPath && File.ReadAllText(backupPath2) == "{bad2",
+                "StemRunnerRecovery picks a unique backup filename");
+            string linkPath = Path.Combine(runnerDir, "link_runners.json");
+            bool symlinkMade = false;
+            try { File.CreateSymbolicLink(linkPath, backupPath); symlinkMade = true; }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            if (symlinkMade)
+            {
+                bool refused = false;
+                try { StemRunnerRecovery.BackupAndReset(linkPath); }
+                catch (InvalidOperationException) { refused = true; }
+                Check(refused, "StemRunnerRecovery refuses symlinked stem_runners.json");
+            }
         }
         finally { Directory.Delete(root, true); }
     }

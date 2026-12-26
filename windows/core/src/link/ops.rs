@@ -136,6 +136,10 @@ fn record_id_remap(raw_op: &LinkOp, canonical: Option<&str>, id_map: &mut HashMa
 /// A batch for a project that is not open in the app: its files are read, changed and written here. None
 /// when the folder holds no project.
 pub fn apply_closed(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option<LinkOpBatchResponse>> {
+    crate::app::file_tx::with_project_write_lock(dir, || apply_closed_inner(dir, request))
+}
+
+fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option<LinkOpBatchResponse>> {
     let mut f = ProjectFiles::new(dir);
     let revision = || state_of_folder(dir).map(|s| s.revision).unwrap_or_default();
     let Some(receipts_file) = read_receipts(&f) else {

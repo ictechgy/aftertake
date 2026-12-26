@@ -100,8 +100,8 @@ pub enum Step {
     Delete { snapshot: Mark, expected_epoch: u64 },
     /// markers put back by a batch undo go again together when unchanged from the restored snapshots
     DeleteBatch { snapshots: Vec<(Mark, u64)> },
-    /// AI marks that came in go (their receipts stay)
-    RemoveAIMarks { ids: BTreeSet<String> },
+    /// AI marks that came in go if they still match their imported snapshot and epoch (their receipts stay)
+    RemoveAIMarks { snapshots: Vec<(Mark, u64)> },
     /// AI marks taken back come in again
     PutBackAIMarks { marks: Vec<Mark> },
     /// fixes put away (`archive` true) or taken out
@@ -191,6 +191,23 @@ impl UndoStack {
 
     pub(crate) fn pop_redo(&mut self) -> Option<Entry> {
         self.redo.pop()
+    }
+
+    fn entry_matches_restore_token(e: &Entry, token: u64) -> bool {
+        match &e.step {
+            Step::Restore(d) => d.token == token,
+            Step::RestoreBatch { token: t, .. } => *t == token,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn top_is_restore_token(&self, token: u64) -> bool {
+        self.undo.last().is_some_and(|e| Self::entry_matches_restore_token(e, token))
+    }
+
+    pub(crate) fn retire_restore_token(&mut self, token: u64) {
+        self.undo.retain(|e| !Self::entry_matches_restore_token(e, token));
+        self.redo.retain(|e| !Self::entry_matches_restore_token(e, token));
     }
 
     pub fn clear(&mut self) {

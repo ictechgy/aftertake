@@ -383,9 +383,11 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             json!({"deleted": deleted.map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "token": d.token}))})
         }
         C::DeleteMarks { ids, expected_revisions } => {
-            let deleted = app
-                .delete_marks_checked(&ids, expected_revisions.as_ref(), deck)
-                .map_err(|_| invalid("marks_changed"))?;
+            let deleted = match app.delete_marks_checked(&ids, expected_revisions.as_ref(), deck) {
+                Ok(d) => d,
+                Err("marks_changed") => return Err(invalid("marks_changed")),
+                Err(_) => return Err(CoreError::io("marks.json", std::io::Error::other("marks.json could not be saved"))),
+            };
             json!({"deleted": deleted.map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "token": d.token}))})
         }
         C::UndoDelete => {
@@ -406,6 +408,7 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
         }
         C::EndMarkDrag { id } => {
             app.end_mark_drag(&id);
+            app.sync_deck(deck);
             json!({})
         }
         C::SetMarkTiming { id, start, end } => {

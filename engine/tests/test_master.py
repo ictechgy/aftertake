@@ -965,3 +965,41 @@ def test_cli_master_and_export_enforce_expected_settings_json(song, tmp_path, ca
     assert "valid JSON" in capsys.readouterr().err
     assert cli.main(["master", "p", "--expected-settings-json", "[]"]) == 1
     assert "JSON object" in capsys.readouterr().err
+
+
+def test_allowed_stale_marks_json_approves_only_listed_pairs(song, tmp_path, capsys):
+    import json as _json
+    from aftertake_engine import cli
+
+    _card_fix(song, mark_id="m1")
+    _card_fix(song, mark_id="m2")
+    m1 = next(m for m in song.marks if m["id"] == "m1")
+    m2 = next(m for m in song.marks if m["id"] == "m2")
+    _move(song, "m1", start=m1["start"] + 0.4, end=m1["end"] + 0.4)
+    _move(song, "m2", start=m2["start"] + 0.4, end=m2["end"] + 0.4)
+
+    only_m1 = [{"mark_id": "m1", "candidate_id": "cards-m1"}]
+    both = [{"mark_id": "m1", "candidate_id": "cards-m1"}, {"mark_id": "m2", "candidate_id": "cards-m2"}]
+
+    with pytest.raises(ProjectError, match="마커 2"):
+        M.build(song, allow_stale=True, allowed_stale_marks=only_m1)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    with pytest.raises(ProjectError, match="마커 2"):
+        M.export(song, dest, allow_stale=True, allowed_stale_marks=only_m1)
+    assert list(dest.iterdir()) == []
+
+    # Matching wrong candidate_id is also refused.
+    wrong_cid = [{"mark_id": "m1", "candidate_id": "other"}, {"mark_id": "m2", "candidate_id": "cards-m2"}]
+    with pytest.raises(ProjectError, match="마커 1"):
+        M.build(song, allow_stale=True, allowed_stale_marks=wrong_cid)
+
+    capsys.readouterr()
+    assert cli.main(["master", "p", "--allow-stale", "--allowed-stale-marks-json", _json.dumps(only_m1)]) == 1
+    assert "마커 2" in capsys.readouterr().err
+    assert cli.main(["master", "p", "--allow-stale", "--allowed-stale-marks-json", "{"]) == 1
+    assert "valid JSON" in capsys.readouterr().err
+    assert cli.main(["master", "p", "--allow-stale", "--allowed-stale-marks-json", _json.dumps([{"mark_id": "m1"}])]) == 1
+    assert "candidate_id" in capsys.readouterr().err
+
+    assert cli.main(["master", "p", "--allow-stale", "--allowed-stale-marks-json", _json.dumps(both)]) == 0

@@ -43,6 +43,7 @@ impl Core {
         allow_stale: bool,
         export_folder: Option<String>,
         expected_settings: Option<crate::model::MasterSettings>,
+        allowed_stale_marks: Option<Vec<super::AllowedStaleMark>>,
     ) -> Result<Value> {
         let id = self.next_job();
         let (generation, root) = self.begin_load(|s| {
@@ -64,7 +65,22 @@ impl Core {
             }
             let (missing, stale) = s.app.master_guards();
             if !missing.is_empty() { return Err(CoreError::MissingFixes(missing)); }
-            if !allow_stale && !stale.is_empty() { return Err(CoreError::StaleFixes(stale)); }
+            if let Some(ref approved) = allowed_stale_marks {
+                let unapproved: Vec<usize> = s
+                    .app
+                    .stale_chosen_details()
+                    .into_iter()
+                    .filter(|(_, mid, cid)| {
+                        !allow_stale || !approved.iter().any(|a| a.mark_id == *mid && a.candidate_id == *cid)
+                    })
+                    .map(|(num, _, _)| num)
+                    .collect();
+                if !unapproved.is_empty() {
+                    return Err(CoreError::StaleFixes(unapproved));
+                }
+            } else if !allow_stale && !stale.is_empty() {
+                return Err(CoreError::StaleFixes(stale));
+            }
             s.app.say_key("완성본 만드는 중…");
             s.absorb_own_writes();
             s.app_jobs.insert(id, AppJob::Master);
@@ -75,7 +91,15 @@ impl Core {
             Some(folder) => vec!["export-master".into(), path, folder, "--json".into()],
             None => vec!["master".into(), path],
         };
-        if allow_stale { args.push("--allow-stale".into()); }
+        if allow_stale {
+            args.push("--allow-stale".into());
+            if let Some(ref approved) = allowed_stale_marks {
+                let serialized = serde_json::to_string(approved)
+                    .map_err(|e| invalid(format!("allowed_stale_marks could not be serialized: {e}")))?;
+                args.push("--allowed-stale-marks-json".into());
+                args.push(serialized);
+            }
+        }
         if let Some(ref exp) = expected_settings {
             let normalized = exp.normalized();
             let serialized = serde_json::to_string(&normalized)

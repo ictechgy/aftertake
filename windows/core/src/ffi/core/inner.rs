@@ -1,7 +1,7 @@
 //! What a handle holds behind its lock: the open song (`Session`) or beat, the engine, and who may write
 //! a project's files while Link is serving it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Instant;
@@ -100,6 +100,14 @@ impl Session {
     }
 }
 
+/// Render work detached when a song closes or switches while a render is active or queued.
+pub(super) struct DetachedRenderQueue {
+    pub(super) root: PathBuf,
+    pub(super) active_job: Option<u64>,
+    pub(super) active_mark_id: Option<String>,
+    pub(super) pending_marks: VecDeque<String>,
+}
+
 pub(super) struct Inner {
     // Advanced under the same lock as the session replacement, even for a reopen of the same path.
     pub(super) session_gen: u64,
@@ -107,6 +115,7 @@ pub(super) struct Inner {
     pub(super) beat: Option<BeatApp>,
     pub(super) engine: Option<Engine>,
     pub(super) seq: u64,
+    pub(super) detached_renders: Vec<DetachedRenderQueue>,
 }
 
 /// Lock order: transition, project writer, then Inner. Never wait for a writer while

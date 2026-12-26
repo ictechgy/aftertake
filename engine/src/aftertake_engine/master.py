@@ -276,14 +276,24 @@ def require_chosen_files(fixes: list[dict]) -> None:
                               marks=", ".join(missing)))
 
 
-def refuse_stale(project: Project, allow_stale: bool) -> None:
-    """A ProjectError naming the stale marks (stale_chosen_marks), unless `allow_stale`."""
-    if allow_stale:
+def refuse_stale(project: Project, allow_stale: bool,
+                 allowed_stale_marks: list[dict] | None = None) -> None:
+    """A ProjectError naming the stale marks (stale_chosen_marks), unless approved by `allow_stale`
+    (and, when supplied, matching `allowed_stale_marks` by mark_id and candidate_id)."""
+    stale = stale_chosen_marks(project)
+    if not stale:
         return
-    if stale := stale_chosen_marks(project):
+    if not allow_stale:
         raise ProjectError(tr("마커 {marks}의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 그 마커에서 "
                               "다시 만든 뒤 저장하거나, 예전 수정본 그대로 저장하려면 그렇게 고른 뒤 다시 시도해 주세요.",
                               marks=", ".join(str(s["number"]) for s in stale)))
+    if allowed_stale_marks is not None:
+        allowed = {(str(item["mark_id"]), str(item["candidate_id"])) for item in allowed_stale_marks}
+        unapproved = [str(s["number"]) for s in stale if (s["mark_id"], s["candidate_id"]) not in allowed]
+        if unapproved:
+            raise ProjectError(tr("마커 {marks}의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 그 마커에서 "
+                                  "다시 만든 뒤 저장하거나, 예전 수정본 그대로 저장하려면 그렇게 고른 뒤 다시 시도해 주세요.",
+                                  marks=", ".join(unapproved)))
 
 
 def inputs(project: Project) -> dict:
@@ -741,7 +751,8 @@ def status(project: Project) -> dict | None:
     return {**m, "out_of_date": recorded != now}
 
 
-def build(project: Project, allow_stale: bool = False, expected_settings: dict | None = None) -> dict:
+def build(project: Project, allow_stale: bool = False, expected_settings: dict | None = None,
+          allowed_stale_marks: list[dict] | None = None) -> dict:
     """Make the 완성본 from the chosen fixes and the app's settings (read once, at the start): master-<id>.wav
     (24-bit), then master.json. The previous one is removed after. A chosen card fix whose mark moved or changed
     since it was made (stale_chosen_marks) is refused unless `allow_stale` (the user chose to keep the old fix
@@ -750,13 +761,15 @@ def build(project: Project, allow_stale: bool = False, expected_settings: dict |
         frozen = _Frozen(project)
         _require_expected_settings(frozen, expected_settings)
         require_chosen_files(chosen(frozen))
-        refuse_stale(frozen, allow_stale)
+        refuse_stale(frozen, allow_stale, allowed_stale_marks=allowed_stale_marks)
         return _build(frozen)
 
 
-def make_master(project: Project, allow_stale: bool = False, expected_settings: dict | None = None) -> dict:
+def make_master(project: Project, allow_stale: bool = False, expected_settings: dict | None = None,
+                allowed_stale_marks: list[dict] | None = None) -> dict:
     """build() by the name the app and the MCP tool use."""
-    return build(project, allow_stale=allow_stale, expected_settings=expected_settings)
+    return build(project, allow_stale=allow_stale, expected_settings=expected_settings,
+                 allowed_stale_marks=allowed_stale_marks)
 
 
 def _stem_part_of(c: dict) -> str | None:
@@ -1211,7 +1224,8 @@ def _encode_export_audio(wav_src: Path, folder: Path, name: str, sr: int, ch: in
 
 def export(project: Project, dest: str | Path, export_daw: str | None = None,
            export_format: str | None = None, allow_stale: bool = False,
-           expected_settings: dict | None = None) -> dict:
+           expected_settings: dict | None = None,
+           allowed_stale_marks: list[dict] | None = None) -> dict:
     """Write `<dest>/<title>-<date>/`: the 완성본 WAV (plus optional ALAC/AAC Apple delivery copy), lyrics
     (TXT, LRC, TTML; none without lyrics) and how it was made (README.md, aftertake.json). Makes the 완성본
     first when there is none or it is out of date. `export_daw="reaper"` adds a REAPER project with markers,
@@ -1229,7 +1243,7 @@ def export(project: Project, dest: str | Path, export_daw: str | None = None,
         frozen = _Frozen(project)
         _require_expected_settings(frozen, expected_settings)
         require_chosen_files(chosen(frozen))
-        refuse_stale(frozen, allow_stale)
+        refuse_stale(frozen, allow_stale, allowed_stale_marks=allowed_stale_marks)
         st = status(frozen)
         m = _build(frozen) if st is None or st["out_of_date"] else {k: v for k, v in st.items() if k != "out_of_date"}
         return _export(frozen, base, m, export_daw, export_format)
@@ -1237,10 +1251,12 @@ def export(project: Project, dest: str | Path, export_daw: str | None = None,
 
 def export_master(project: Project, dest: str | Path, export_daw: str | None = None,
                   export_format: str | None = None, allow_stale: bool = False,
-                  expected_settings: dict | None = None) -> dict:
+                  expected_settings: dict | None = None,
+                  allowed_stale_marks: list[dict] | None = None) -> dict:
     """export() by the name the app and the MCP tool use."""
     return export(project, dest, export_daw=export_daw, export_format=export_format,
-                  allow_stale=allow_stale, expected_settings=expected_settings)
+                  allow_stale=allow_stale, expected_settings=expected_settings,
+                  allowed_stale_marks=allowed_stale_marks)
 
 
 def _export(project: Project, base: Path, m: dict, export_daw: str | None,

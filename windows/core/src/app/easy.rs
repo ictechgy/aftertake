@@ -380,7 +380,7 @@ impl SongApp {
         action_name: &'static str,
         expected: Option<(MarkKind, MarkAmount, Option<Vec<ChainCard>>, String, u64)>,
     ) {
-        let cur = if let Some((exp_kind, exp_amount, exp_chain, exp_note, exp_epoch)) = expected {
+        let (cur, epoch_before) = if let Some((exp_kind, exp_amount, exp_chain, exp_note, exp_epoch)) = expected {
             self.reconcile_marks_from_disk();
             if super::marks::id_counts(&self.marks).get(mark_id) != Some(&1)
                 || self.mark_external_epoch(mark_id) != exp_epoch
@@ -391,13 +391,35 @@ impl SongApp {
             if m.kind != exp_kind || m.amount != exp_amount || m.chain != exp_chain || m.note != exp_note {
                 return;
             }
-            m
+            (m, exp_epoch)
         } else {
+            if super::marks::id_counts(&self.marks).get(mark_id) != Some(&1) {
+                return;
+            }
             let Some(m) = self.mark(mark_id).cloned() else { return };
-            m
+            (m, self.mark_external_epoch(mark_id))
         };
         let prev_baseline = self.strength_baselines.get(mark_id).cloned();
         if cur.kind == kind && cur.amount == amount && cur.chain == chain && cur.note == note && prev_baseline == baseline {
+            return;
+        }
+        let next_chain = chain.clone();
+        let next_note = note.clone();
+        self.update_mark(mark_id, |m| {
+            m.kind = kind;
+            m.amount = amount;
+            m.chain = next_chain.clone();
+            m.note = next_note.clone();
+        });
+        let accepted = self.mark_external_epoch(mark_id) == epoch_before
+            && super::marks::id_counts(&self.marks).get(mark_id) == Some(&1)
+            && self.mark(mark_id).is_some_and(|updated| {
+                updated.kind == kind
+                    && updated.amount == amount
+                    && updated.chain == next_chain
+                    && updated.note == next_note
+            });
+        if !accepted {
             return;
         }
         if cur.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
@@ -408,14 +430,6 @@ impl SongApp {
         } else {
             self.strength_baselines.remove(mark_id);
         }
-        let next_chain = chain.clone();
-        let next_note = note.clone();
-        self.update_mark(mark_id, |m| {
-            m.kind = kind;
-            m.amount = amount;
-            m.chain = next_chain.clone();
-            m.note = next_note.clone();
-        });
         if self.selected_mark_id.as_deref() == Some(mark_id) {
             self.session_dirty = true;
         }
@@ -424,7 +438,6 @@ impl SongApp {
         }
         let prev_render = cur.chain.as_ref().is_some_and(|c| c.iter().any(ChainCard::is_active))
             || (self.card_candidate(mark_id).is_some() && cur.chain != chain);
-        let expected_epoch = self.mark_external_epoch(mark_id);
         self.register_field_undo(
             action_name,
             Step::EasyMark {
@@ -439,7 +452,7 @@ impl SongApp {
                 expected_amount: amount,
                 expected_chain: next_chain,
                 expected_note: next_note,
-                expected_epoch,
+                expected_epoch: epoch_before,
             },
         );
     }

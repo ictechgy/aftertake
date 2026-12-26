@@ -2203,3 +2203,105 @@ fn unsaved_marks_block_close_and_switch_while_clean_unreadable_closes_cleanly() 
     assert_eq!(clean_model.app.root(), None);
     assert_eq!(std::fs::read(clean_bad.join("marks.json")).unwrap(), b"{not valid json");
 }
+
+#[test]
+fn local_edits_and_drags_overridden_by_external_merge_never_claim_external_undo() {
+    // 1. Unpolled external timing move wins during SetMarkTiming -> Undo must NOT reset external range.
+    let d = make_project("r4-p1-02-timing");
+    write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None)]);
+    let mut model = Model::new();
+    model.open(&d);
+    let mut disk = saved_marks(&d);
+    let ext = disk.marks.iter_mut().find(|m| m.id == "m2").unwrap();
+    ext.start = 0.75;
+    ext.end = 0.95;
+    d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+
+    model.app.set_mark_timing("m2", 0.61, 0.81, &mut model.deck);
+    close(model.app.mark("m2").unwrap().start, 0.75, 1e-6);
+    assert!(!model.app.can_undo());
+    close(saved_marks(&d).marks.iter().find(|m| m.id == "m2").unwrap().start, 0.75, 1e-6);
+
+    // 2. Drag started -> external edit polled before EndMarkDrag -> EndMarkDrag must NOT register Undo.
+    let d_drag = make_project("r4-p1-02-drag");
+    write_marks5(&d_drag, &[("m2", 0.5, 0.6, "open", None)]);
+    let mut m_drag = Model::new();
+    m_drag.open(&d_drag);
+    m_drag.app.begin_mark_drag("m2");
+    m_drag.app.move_mark("m2", 0.61, &mut m_drag.deck);
+    let mut disk_drag = saved_marks(&d_drag);
+    let ext_drag = disk_drag.marks.iter_mut().find(|m| m.id == "m2").unwrap();
+    ext_drag.start = 0.75;
+    ext_drag.end = 0.95;
+    d_drag.write("marks.json", &serde_json::to_string(&disk_drag).unwrap());
+    m_drag.poll();
+    m_drag.app.end_mark_drag("m2");
+    assert!(!m_drag.app.can_undo());
+    close(m_drag.app.mark("m2").unwrap().start, 0.75, 1e-6);
+}
+
+#[test]
+fn ai_import_undo_preserves_externally_replaced_marker_with_same_id() {
+    let d = make_project("r4-p1-03-ai-undo");
+    write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None)]);
+    let ai_doc = serde_json::json!({
+        "schema_version": 1,
+        "marks": [{"id":"m1a2b3c4d","start":0.75,"end":0.95,"kind":"noise","note":"ai-orig","amount":"normal","keep":["melody","timing"],"created":"2026-11-23T10:00:00.000+09:00"}]
+    });
+    d.write("ai_marks.json", &ai_doc.to_string());
+    let mut model = Model::new();
+    model.open(&d);
+    model.poll();
+    assert!(model.app.mark("m1a2b3c4d").is_some());
+
+    model.app.delete_marks(&["m1".into(), "m1a2b3c4d".into()], &mut model.deck);
+    assert!(model.app.mark("m1a2b3c4d").is_none());
+
+    // Externally re-create same ID with different source/note, keeping receipts.
+    let mut disk = saved_marks(&d);
+    let mut repl = blank_mark_for_test("m1a2b3c4d", 0.75, 0.95);
+    repl.source = Some("ios".into());
+    repl.note = "replacement".into();
+    disk.marks.push(repl);
+    d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+
+    assert!(model.app.undo_step(&mut model.deck)); // Undo batch delete -> restores m1, keeps replacement
+    assert_eq!(model.app.mark("m1a2b3c4d").unwrap().note, "replacement");
+    assert!(model.app.undo_step(&mut model.deck)); // Undo AI import -> must NOT delete replacement
+    let kept = model.app.mark("m1a2b3c4d").expect("externally replaced marker must survive AI import undo");
+    assert_eq!(kept.source.as_deref(), Some("ios"));
+    assert_eq!(kept.note, "replacement");
+}
+
+#[test]
+fn banner_restore_retires_token_so_later_undo_never_resurrects_deleted_mark() {
+    for batch in [false, true] {
+        let d = make_project(if batch { "r4-p1-04-batch" } else { "r4-p1-04-single" });
+        write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None), ("m3", 1.0, 1.1, "open", None)]);
+        let mut model = Model::new();
+        model.open(&d);
+        if batch {
+            model.app.delete_marks(&["m1".into(), "m2".into()], &mut model.deck);
+        } else {
+            model.app.delete_mark("m2", &mut model.deck);
+        }
+        model.app.set_mark_timing("m3", 1.25, 1.35, &mut model.deck);
+        assert_eq!(model.app.deleted_mark().map(|x| x.command_z), Some(false));
+        model.app.undo_delete(&mut model.deck);
+        assert!(model.app.mark("m2").is_some());
+
+        // Externally delete m2, then undo twice.
+        let mut disk = saved_marks(&d);
+        disk.marks.retain(|m| m.id != "m2");
+        d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+
+        assert!(model.app.undo_step(&mut model.deck)); // Undoes m3 timing
+        close(model.app.mark("m3").unwrap().start, 1.0, 1e-6);
+        assert!(!model.app.undo_step(&mut model.deck), "retired restore token must not remain on undo stack (batch={batch})");
+        assert!(model.app.mark("m2").is_none(), "externally deleted m2 must not resurrect (batch={batch})");
+    }
+}
+
+fn blank_mark_for_test(id: &str, start: f64, end: f64) -> Mark {
+    super::marks::blank_mark(id, start, end, MarkKind::Noise)
+}

@@ -122,6 +122,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         if (_selectedMark != id)
         {
             _directEditSubpageMarkId = null;
+            _editingNoteMarkId = null;
             _soundPickerMarkId = null;
             _showManualTools = false;
             _compareAiOpen = false;
@@ -1362,40 +1363,51 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         int version = _projectVersion;
         if (export)
         {
-            JsonObject state = await _core.GetAppStateAsync();
-            if (_disposed || version != _projectVersion) return;
-            SaveSongOutcome? outcome = await SaveSongDialog.ShowAsync(this, state);
-            if (outcome is null || _disposed || version != _projectVersion) return;
-            string? targetFolder = outcome.SaveToFolder ? outcome.Destination : null;
-            JsonObject exportedJob;
-            try
+            while (true)
             {
-                if (outcome.SettingsEdited)
-                    _core.SetMasterSettings(outcome.ApprovedSettings, outcome.InitialSettings);
-                exportedJob = await BlockingCommandAsync(() =>
-                    _core.StartMaster(outcome.AllowStale, targetFolder, outcome.ApprovedSettings));
-            }
-            catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_settings_changed", StringComparison.Ordinal))
-            {
+                JsonObject state = await _core.GetAppStateAsync();
+                if (_disposed || version != _projectVersion) return;
+                SaveSongOutcome? outcome = await SaveSongDialog.ShowAsync(this, state);
+                if (outcome is null || _disposed || version != _projectVersion) return;
+                string? targetFolder = outcome.SaveToFolder ? outcome.Destination : null;
+                JsonObject exportedJob;
+                try
+                {
+                    if (outcome.SettingsEdited)
+                        _core.SetMasterSettings(outcome.ApprovedSettings, outcome.InitialSettings);
+                    exportedJob = await BlockingCommandAsync(() =>
+                        _core.StartMaster(outcome.AllowStale, targetFolder, outcome.ApprovedSettings, outcome.AllowStale ? outcome.ApprovedStaleMarks : null));
+                }
+                catch (CoreException e) when (e.Code == "stale_fixes")
+                {
+                    await RefreshStateAsync();
+                    string numbers = string.Join(", ", e.Marks);
+                    await Alert(Strings.T("고친 곡 저장하기"),
+                        Strings.T("마커 %@의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 지금 저장하면 예전 위치·설정의 소리가 들어가요. 다시 만들거나, 예전 수정본 그대로 저장한다고 골라야 저장할 수 있어요.", numbers));
+                    continue;
+                }
+                catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_settings_changed", StringComparison.Ordinal))
+                {
+                    await RefreshStateAsync();
+                    await Alert(Strings.T("고친 곡 저장하기"), Strings.T("마스터 설정이 바뀌어 저장을 취소했어요. 설정을 확인한 뒤 다시 저장해 주세요."));
+                    return;
+                }
+                catch (CoreException)
+                {
+                    await RefreshStateAsync();
+                    throw;
+                }
+                if (EngineJobs.JobOf(exportedJob) is long exportJobId)
+                {
+                    _jobs.Begin(Strings.T("완성본 만드는 중…"));
+                    _jobs.Track(exportJobId);
+                    _exportedFolder = null;
+                    _exportJob = outcome.SaveToFolder ? exportJobId : null;
+                }
+                UpdateFooter();
                 await RefreshStateAsync();
-                await Alert(Strings.T("고친 곡 저장하기"), Strings.T("마스터 설정이 바뀌어 저장을 취소했어요. 설정을 확인한 뒤 다시 저장해 주세요."));
                 return;
             }
-            catch (CoreException)
-            {
-                await RefreshStateAsync();
-                throw;
-            }
-            if (EngineJobs.JobOf(exportedJob) is long exportJobId)
-            {
-                _jobs.Begin(Strings.T("완성본 만드는 중…"));
-                _jobs.Track(exportJobId);
-                _exportedFolder = null;
-                _exportJob = outcome.SaveToFolder ? exportJobId : null;
-            }
-            UpdateFooter();
-            await RefreshStateAsync();
-            return;
         }
         JsonObject previewState = await _core.GetAppStateAsync();
         if (_disposed || version != _projectVersion) return;
@@ -1421,10 +1433,11 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
         if (_disposed || version != _projectVersion) return;
         JsonObject? expectedPreview = previewState["master_settings"] as JsonObject;
+        var approvedPreviewStale = keepOld ? SaveSongDialog.ExtractStaleIdentities(previewState) : null;
         JsonObject job;
         try
         {
-            job = await BlockingCommandAsync(() => _core.StartMaster(keepOld, null, expectedPreview));
+            job = await BlockingCommandAsync(() => _core.StartMaster(keepOld, null, expectedPreview, approvedPreviewStale));
         }
         catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_settings_changed", StringComparison.Ordinal))
         {

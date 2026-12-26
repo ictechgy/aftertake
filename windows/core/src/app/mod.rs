@@ -22,6 +22,7 @@ pub mod ai;
 pub mod checklist;
 pub mod deck;
 pub mod easy;
+pub(crate) mod file_tx;
 pub mod folds;
 pub mod marks;
 pub mod retake;
@@ -276,8 +277,8 @@ pub struct SongApp {
     pub(crate) session_dirty: bool,
     /// The person's words for the texts written into memos (`easy::note_keys`), by catalogue key.
     pub(crate) note_words: BTreeMap<String, String>,
-    /// A marker being dragged on the timeline: where it was when the drag began (one undo step per drag).
-    pub(crate) mark_drag_start: BTreeMap<String, (f64, f64)>,
+    /// A marker being dragged on the timeline: where it was when the drag began and its external epoch (one undo step per drag).
+    pub(crate) mark_drag_start: BTreeMap<String, (f64, f64, u64)>,
     /// Incremented per mark ID whenever an external disk read changes that mark's content or multiplicity.
     pub(crate) mark_external_epoch: BTreeMap<String, u64>,
 }
@@ -733,7 +734,11 @@ impl SongApp {
             "project.json" => self.reload_project_meta(),
             "lyrics.json" => self.reload_lyrics(),
             "candidates.json" => self.reload_candidates(deck),
-            "marks.json" => self.reload_marks(),
+            "marks.json" => {
+                self.reload_marks();
+                self.push_mark_to_deck(deck);
+                self.apply_band(deck);
+            }
             "app.json" => self.reload_settings(),
             "checkup.json" => self.reload_checkup(),
             "suggestions.json" => self.reload_suggestions(),
@@ -743,7 +748,11 @@ impl SongApp {
             "tempo.json" => self.reload_tempo(),
             "master.json" => self.reload_master(deck),
             "codec.json" => self.reload_codec(deck),
-            "ai_marks.json" => self.reload_ai_marks(),
+            "ai_marks.json" => {
+                self.reload_ai_marks();
+                self.push_mark_to_deck(deck);
+                self.apply_band(deck);
+            }
             _ => {}
         }
     }
@@ -799,13 +808,13 @@ impl SongApp {
 
     /// Updates `self.settings.master` atomically against the current `app.json` on disk.
     /// Preserves unrelated fields from disk, never overwrites an unreadable file, and refuses
-    /// when `expected` does not match the current master settings.
+    /// when `expected` does not match the current master settings or disk changed mid-publish.
     pub(crate) fn set_master_settings_checked(
         &mut self,
         settings: crate::model::MasterSettings,
         expected: Option<&crate::model::MasterSettings>,
     ) -> std::result::Result<(), &'static str> {
-        let Some(files) = self.files.as_ref() else {
+        let Some(root) = self.root.clone() else {
             if let Some(exp) = expected {
                 if self.master_settings().normalized() != exp.normalized() {
                     return Err("master_settings_changed");
@@ -814,36 +823,76 @@ impl SongApp {
             self.settings.master = Some(settings);
             return Ok(());
         };
-        let disk_opt = match files.read_checked::<AppSettingsFile>("app.json") {
-            Ok(d) => d,
-            Err(_) => return Err("app_json_unreadable"),
-        };
-        let mut disk = disk_opt.unwrap_or_default();
-        if let Some(exp) = expected {
-            let exp_norm = exp.normalized();
-            let disk_master = disk.master.clone().unwrap_or_default().normalized();
-            if disk_master != exp_norm {
-                self.reload_settings();
-                return Err("master_settings_changed");
+        if self.files.is_none() {
+            if let Some(exp) = expected {
+                if self.master_settings().normalized() != exp.normalized() {
+                    return Err("master_settings_changed");
+                }
             }
-        }
-        disk.master = (settings.normalized() != crate::model::MasterSettings::default()).then_some(settings);
-        let Some(files_mut) = self.files.as_mut() else {
-            return Err("app_json_write_failed");
+            self.settings.master = Some(settings);
+            return Ok(());
         };
-        if files_mut.write("app.json", &disk).is_err() {
-            return Err("app_json_write_failed");
+        let app_path = self.files.as_ref().expect("checked").path("app.json");
+        enum SettingsTx {
+            Published(AppSettingsFile),
+            Conflict,
+            Unreadable,
+            WriteFailed,
         }
-        self.link_revision += 1;
-        self.lyrics_offset = disk.lyrics_offset;
-        self.dismissed_findings = disk.dismissed_findings.iter().flatten().cloned().collect();
-        self.dismissed_suggestions = disk.dismissed_suggestions.iter().flatten().cloned().collect();
-        self.archived = disk.archived_candidates.iter().flatten().cloned().collect();
-        self.settings = disk;
-        self.rebuild_words();
-        self.sync_spectrum_preference();
-        self.sync_take_fold();
-        Ok(())
+        let outcome = file_tx::with_project_write_lock(&root, || {
+            let before = match file_tx::read_raw_optional(&app_path) {
+                Ok(b) => b,
+                Err(_) => return Ok(SettingsTx::Unreadable),
+            };
+            let mut disk = match before.as_deref() {
+                None => AppSettingsFile::default(),
+                Some(bytes) => {
+                    if file_tx::check_schema_version_bytes("app.json", bytes).is_err() {
+                        return Ok(SettingsTx::WriteFailed);
+                    }
+                    match serde_json::from_slice::<AppSettingsFile>(bytes) {
+                        Ok(d) => d,
+                        Err(_) => return Ok(SettingsTx::Unreadable),
+                    }
+                }
+            };
+            if let Some(exp) = expected {
+                let exp_norm = exp.normalized();
+                let disk_master = disk.master.clone().unwrap_or_default().normalized();
+                if disk_master != exp_norm {
+                    return Ok(SettingsTx::Conflict);
+                }
+            }
+            disk.master = (settings.normalized() != crate::model::MasterSettings::default()).then_some(settings);
+            match file_tx::publish_json_if_unchanged(&app_path, "app.json", before.as_deref(), &disk) {
+                Ok(file_tx::PublishOutcome::Published) => Ok(SettingsTx::Published(disk)),
+                Ok(file_tx::PublishOutcome::Conflict) => Ok(SettingsTx::Conflict),
+                Err(_) => Ok(SettingsTx::WriteFailed),
+            }
+        });
+        match outcome {
+            Ok(SettingsTx::Published(disk)) => {
+                if let Some(files_mut) = self.files.as_mut() {
+                    files_mut.mark_seen("app.json");
+                }
+                self.link_revision += 1;
+                self.lyrics_offset = disk.lyrics_offset;
+                self.dismissed_findings = disk.dismissed_findings.iter().flatten().cloned().collect();
+                self.dismissed_suggestions = disk.dismissed_suggestions.iter().flatten().cloned().collect();
+                self.archived = disk.archived_candidates.iter().flatten().cloned().collect();
+                self.settings = disk;
+                self.rebuild_words();
+                self.sync_spectrum_preference();
+                self.sync_take_fold();
+                Ok(())
+            }
+            Ok(SettingsTx::Conflict) => {
+                self.reload_settings();
+                Err("master_settings_changed")
+            }
+            Ok(SettingsTx::Unreadable) => Err("app_json_unreadable"),
+            Ok(SettingsTx::WriteFailed) | Err(_) => Err("app_json_write_failed"),
+        }
     }
 
     /// Verifies that `app.json` master settings match the snapshot the user approved before launching the engine.
@@ -890,8 +939,15 @@ impl SongApp {
         if s.master.as_ref().is_some_and(|m| m.normalized() == crate::model::MasterSettings::default()) {
             s.master = None;
         }
-        let Some(f) = self.files.as_mut() else { return false };
-        let ok = f.write("app.json", &s).is_ok();
+        let Some(root) = self.root.clone() else { return false };
+        if self.files.is_none() { return false; }
+        let ok = file_tx::with_project_write_lock(&root, || {
+            let Some(f) = self.files.as_mut() else {
+                return Err(CoreError::NoProject);
+            };
+            f.write("app.json", &s)
+        })
+        .is_ok();
         if ok {
             self.settings = s;
         }
@@ -1172,48 +1228,65 @@ impl SongApp {
             if self.marks_unreadable { return false; }
             if !self.marks_dirty && self.marks == self.marks_on_disk { return true; }
         }
-        let Some(files) = self.files.as_ref() else { return false };
-        // A polling interval may not have elapsed yet. Read once, even if the stamp and
-        // length are unchanged. Use the same three-way conflict policy as recovery.
-        let disk = match files.read_checked::<MarksFile>("marks.json") {
-            Ok(file) => file,
-            Err(_) => {
+        let Some(root) = self.root.clone() else { return false };
+        enum WriteTx {
+            Written,
+            DecodeError,
+            WriteError,
+        }
+        let tx = file_tx::with_project_write_lock(&root, || {
+            let Some(files) = self.files.as_ref() else { return Ok(WriteTx::WriteError) };
+            // A polling interval may not have elapsed yet. Read once, even if the stamp and
+            // length are unchanged. Use the same three-way conflict policy as recovery.
+            let disk = match files.read_checked::<MarksFile>("marks.json") {
+                Ok(file) => file,
+                Err(_) => return Ok(WriteTx::DecodeError),
+            };
+            let mut extra = Default::default();
+            match disk {
+                Some(disk) => {
+                    if disk.marks != self.marks_on_disk {
+                        self.note_external_mark_changes(&disk.marks);
+                        self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
+                        self.after_marks_changed();
+                    }
+                    for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
+                        self.taken_ai_marks.entry(key).or_insert(value);
+                    }
+                    extra = disk.extra;
+                }
+                None => {
+                    if !self.marks_on_disk.is_empty() {
+                        self.note_external_mark_changes(&[]);
+                        self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
+                        self.marks_on_disk.clear();
+                        self.after_marks_changed();
+                    }
+                }
+            }
+            let mut file = self.marks_file();
+            file.extra = extra;
+            let ok = self.files.as_mut().is_some_and(|f| f.write("marks.json", &file).is_ok());
+            if ok {
+                self.marks_on_disk = self.marks.clone();
+                self.marks_dirty = false;
+                Ok(WriteTx::Written)
+            } else {
+                Ok(WriteTx::WriteError)
+            }
+        });
+        match tx {
+            Ok(WriteTx::Written) => true,
+            Ok(WriteTx::DecodeError) => {
+                // Reload outside `.app-write.lock` so recovery writes cannot re-enter the lock.
                 self.reload_marks();
-                return false;
+                false
             }
-        };
-        let mut extra = Default::default();
-        match disk {
-            Some(disk) => {
-                if disk.marks != self.marks_on_disk {
-                    self.note_external_mark_changes(&disk.marks);
-                    self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
-                    self.after_marks_changed();
-                }
-                for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
-                    self.taken_ai_marks.entry(key).or_insert(value);
-                }
-                extra = disk.extra;
-            }
-            None => {
-                if !self.marks_on_disk.is_empty() {
-                    self.note_external_mark_changes(&[]);
-                    self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
-                    self.marks_on_disk.clear();
-                    self.after_marks_changed();
-                }
+            Ok(WriteTx::WriteError) | Err(_) => {
+                self.say_key("marks.json을 저장하지 못했어요");
+                false
             }
         }
-        let mut file = self.marks_file();
-        file.extra = extra;
-        let ok = self.files.as_mut().is_some_and(|f| f.write("marks.json", &file).is_ok());
-        if ok {
-            self.marks_on_disk = self.marks.clone();
-            self.marks_dirty = false;
-        } else {
-            self.say_key("marks.json을 저장하지 못했어요");
-        }
-        ok
     }
 
     /// marks.json broke since the last look: a write now would go over it unseen, so saving stops.
@@ -1318,6 +1391,11 @@ impl SongApp {
             self.band_solo = false;
         }
         deck.set_band(if self.band_solo { self.solo_band() } else { None });
+    }
+
+    pub fn sync_deck(&mut self, deck: &mut dyn Deck) {
+        self.push_mark_to_deck(deck);
+        self.apply_band(deck);
     }
 
     /// The selection on the timeline (a drag), or none. A new range lets a picked note go unless it is its span.

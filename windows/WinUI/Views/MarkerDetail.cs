@@ -26,6 +26,8 @@ public sealed partial class MainWindow
     private (string Mark, TextBox Box, string Saved)? _note;
     private (string Mark, double Cents, double ShiftMs, bool Formant)? _pitchDraft;
     private string? _directEditSubpageMarkId;
+    private string? _editingNoteMarkId;
+    private bool _noteMountedThisPage;
     private bool _compareAiOpen;
     private bool _compareDirectOpen;
     private bool _workingDirectOpen;
@@ -161,6 +163,7 @@ public sealed partial class MainWindow
         bool inDirectSubpage = _directEditSubpageMarkId == markId;
         bool isChosenMissing = mark["state"]?.GetValue<string>() == "chosen_missing";
         bool rendering = _state?["rendering_mark"]?.GetValue<string>() == markId;
+        _noteMountedThisPage = false;
 
         MarkerHead(panel, mark, markId, inDirectSubpage);
         BandAndNoteMeta(panel, mark, markId);
@@ -179,6 +182,7 @@ public sealed partial class MainWindow
         if (inDirectSubpage)
         {
             DirectEditSubpageBody(panel, mark, markId, open, cards, fixes, rendering, outside || canRetake);
+            MaybeAddStandaloneNoteCard(panel, markId, show: _editingNoteMarkId == markId);
             return null;
         }
 
@@ -231,7 +235,16 @@ public sealed partial class MainWindow
         if (_showManualTools && !hasComparable)
             ManualPart(panel, mark, markId, open, cards, outside);
 
+        MaybeAddStandaloneNoteCard(panel, markId, show: resolved || _editingNoteMarkId == markId);
         return ShouldHideDecisionBar(mark, markId, fixes.Length, shelved, cards) ? null : DecisionBar(mark, markId);
+    }
+
+    private void MaybeAddStandaloneNoteCard(StackPanel panel, string markId, bool show)
+    {
+        if (!show || _noteMountedThisPage) return;
+        panel.Children.Add(StudioCard(Column(6,
+            Label(T("메모"), 12, true, "AfterTakeSubBrush"),
+            BuildMarkNoteBox(markId, T("무엇이 거슬리나요? (비워 두어도 돼요)"))), 10));
     }
 
     private void CloseOpenMark()
@@ -241,6 +254,7 @@ public sealed partial class MainWindow
         _soundPickerMarkId = null;
         _showManualTools = false;
         _directEditSubpageMarkId = null;
+        _editingNoteMarkId = null;
         _compareAiOpen = false;
         _compareDirectOpen = false;
         _workingDirectOpen = false;
@@ -300,6 +314,14 @@ public sealed partial class MainWindow
             kindSub.Items.Add(item);
         }
         menu.Items.Add(kindSub);
+        menu.Items.Add(MenuItem(T("메모 고치기"), () =>
+        {
+            _editingNoteMarkId = markId;
+            if (!_noteMountedThisPage || _note?.Mark != markId)
+                RefreshSidePanel();
+            _note?.Box.Focus(FocusState.Programmatic);
+            return Task.CompletedTask;
+        }));
         menu.Items.Add(MenuItem(T("직접 다시 부르기…"), () => ShowVocalRetakeAsync(markId, mark)));
         menu.Items.Add(MenuItem(T("이펙트로 직접 고치기"), () =>
         {
@@ -409,6 +431,7 @@ public sealed partial class MainWindow
                 e.Handled = _sideFirst?.Focus(FocusState.Programmatic) == true;
         };
         _note = (markId, note, saved);
+        _noteMountedThisPage = true;
         return note;
     }
 
@@ -435,6 +458,8 @@ public sealed partial class MainWindow
             bool linked = SetupGuideDialog.Status() == Connection.Connected;
             inner.Children.Add(Caption(T(linked ? "목록에 담고, 연결한 AI에게 고쳐 달라고 말하면 돼요." : "Claude Code나 Codex를 연결하면 이 마커를 맡길 수 있어요.")));
             inner.Children.Add(BuildMarkNoteBox(markId, T("무엇이 거슬리나요? (비워 두어도 돼요)")));
+            if (!showHeader && !hasChain)
+                inner.Children.Add(Row(8, Caption(T("강도")), BuildAmountMenu(mark, markId)));
 
             string addTitle = T(hasFixes ? "다시 요청" : "요청 목록에 추가");
             void Add() => _ = Safe(() => ChangeSong(() =>
@@ -461,12 +486,15 @@ public sealed partial class MainWindow
         else
         {
             bool waiting = !hasFixes;
+            bool hasChain = mark["has_chain"]?.GetValue<bool>() == true;
             bool seenByAi = waiting && mark["request_seen"]?.GetValue<bool>() == true;
             var statusText = !waiting ? T("수정본 도착") : seenByAi ? T("AI가 읽었어요") : T("요청 대기");
             var pill = StatusPill(statusText, !waiting || seenByAi ? "AfterTakeHeardTextBrush" : "AfterTakeMarkToneBrush");
             AutomationProperties.SetAutomationId(pill, "RequestStatus");
             if (showHeader)
                 inner.Children.Add(Across(8, (Label(T("AI에게 요청"), 15, true), -1), (pill, 0)));
+            else if (!hasChain)
+                inner.Children.Add(Across(8, (pill, 0), (new Border(), -1), (BuildAmountMenu(mark, markId), 0)));
             else
                 inner.Children.Add(Across(8, (pill, 0), (new Border(), -1)));
 
@@ -491,9 +519,7 @@ public sealed partial class MainWindow
             }
             else
             {
-                string memo = UiText.Lines(Strings.Render(mark["note"]) ?? "");
-                if (!string.IsNullOrEmpty(memo))
-                    inner.Children.Add(StudioCard(Label(memo, 13), 10));
+                inner.Children.Add(BuildMarkNoteBox(markId, T("무엇이 거슬리나요? (비워 두어도 돼요)")));
                 inner.Children.Add(Caption(T(seenByAi ? "수정본이 도착하면 이 자리에서 바로 비교할 수 있어요." : "이제 연결한 AI 창에 이 말을 붙여 넣으세요.")));
                 var promptCopy = PrimaryButton(T("\"요청한 곳 고쳐 줘\" 복사"), () =>
                 {

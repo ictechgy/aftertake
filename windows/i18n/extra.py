@@ -467,6 +467,26 @@ T: "dict[str, tuple[str, str, str]]" = {
         "外部ステムランナー一覧を読み込めませんでした。「12ステム外部ランナー…」で設定を確認してください。",
         "无法读取外部运行器列表。请在“12 轨外部运行器…”中检查设置。",
     ),
+    "외부 스템 러너 설정 파일(stem_runners.json)을 읽지 못했어요. 손상된 파일은 백업해 두고 새 목록으로 시작하거나 폴더를 열어 직접 확인해 주세요.": (
+        "Couldn't read the external stem runner settings file (stem_runners.json). Back up the damaged file to start fresh, or open the folder to inspect it.",
+        "外部ステムランナー設定ファイル（stem_runners.json）を読み込めませんでした。破損したファイルをバックアップして新規作成するか、フォルダーを開いて確認してください。",
+        "无法读取外部运行器配置文件（stem_runners.json）。请备份损坏的文件后重新开始，或打开文件夹直接查看。",
+    ),
+    "백업 후 초기화": (
+        "Back up and reset",
+        "バックアップして初期化",
+        "备份并重置",
+    ),
+    "다시 읽기": (
+        "Reload",
+        "再読み込み",
+        "重新加载",
+    ),
+    "손상된 설정 파일을 백업하고 새 목록을 준비했어요: %@": (
+        "Backed up the damaged settings file and prepared a fresh list: %@",
+        "破損した設定ファイルをバックアップして新しい一覧を準備しました: %@",
+        "已备份损坏的配置文件并准备好新列表: %@",
+    ),
     "스템 분리 전 모델·용량·라이선스를 요약 카드로 정리하고, 고친 곡 저장 대화상자와 정밀 보기 전환 시 흔들림을 깔끔하게 다듬었어요.": (
         "Summarizes stem model, size, and license before splitting, refreshes the Save Song dialog, and stabilizes the Detail view toggle.",
         "分離前のモデル・容量・ライセンスを要約カードに整理し、保存ダイアログと詳細ビュー切り替え時の揺れを整えました。",

@@ -268,12 +268,28 @@ internal sealed class StemsDialog
         var runners = new List<JsonObject>();
         string? currentId = null;
         bool updatingList = false;
+        bool registryBroken = false;
+        string runnersPath = StemRunnerRecovery.ResolvePath();
+        ContentDialog? dialog = null;
 
         var selector = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(selector, T("등록된 러너"));
         var deleteBtn = OutlineButton(T("삭제"));
         deleteBtn.IsEnabled = false;
         var selectorRow = Across(8, (selector, -1), (deleteBtn, 0));
+
+        var registryErrorDetail = Label("", 11.5, color: "AfterTakeSubBrush");
+        var registryPathLabel = Label(runnersPath, 11, color: "AfterTakeSubBrush");
+        var openFolderBtn = OutlineButton(T("폴더 열기"));
+        var backupResetBtn = OutlineButton(T("백업 후 초기화"));
+        var retryReadBtn = OutlineButton(T("다시 읽기"));
+        var registryErrorCard = StudioCard(Column(8,
+            Label(T("외부 스템 러너 설정 파일(stem_runners.json)을 읽지 못했어요. 손상된 파일은 백업해 두고 새 목록으로 시작하거나 폴더를 열어 직접 확인해 주세요."),
+                12, true, "AfterTakeAccentTextBrush"),
+            registryPathLabel,
+            registryErrorDetail,
+            Row(8, backupResetBtn, openFolderBtn, retryReadBtn)), 12);
+        registryErrorCard.Visibility = Visibility.Collapsed;
 
         TextBox Field(string name, string hint)
         {
@@ -340,19 +356,38 @@ internal sealed class StemsDialog
             deleteBtn.IsEnabled = !string.IsNullOrEmpty(currentId);
         }
 
+        void SyncRegistryUi()
+        {
+            selector.IsEnabled = !registryBroken;
+            deleteBtn.IsEnabled = !registryBroken && !string.IsNullOrEmpty(currentId);
+            if (dialog is not null)
+            {
+                dialog.IsPrimaryButtonEnabled = !registryBroken;
+                dialog.IsSecondaryButtonEnabled = !registryBroken;
+            }
+        }
+
         void ReloadRunners(string? selectId = null)
         {
             updatingList = true;
             try
             {
                 runners.Clear();
-                if (_core.ListStemRunners()["runners"] is JsonArray arr)
+                JsonObject reply = _core.ListStemRunners();
+                if (reply["path"]?.GetValue<string>() is { Length: > 0 } p)
+                {
+                    runnersPath = p;
+                    registryPathLabel.Text = p;
+                }
+                if (reply["runners"] is JsonArray arr)
                 {
                     foreach (JsonNode? node in arr)
                     {
                         if (node is JsonObject obj) runners.Add(obj);
                     }
                 }
+                registryBroken = false;
+                registryErrorCard.Visibility = Visibility.Collapsed;
                 var labels = new List<string> { T("새 러너…") };
                 foreach (var r in runners)
                 {
@@ -371,11 +406,63 @@ internal sealed class StemsDialog
                 if (idx > 0) LoadRunnerIntoFields(runners[idx - 1]);
                 else ClearFields();
             }
+            catch (CoreException ex)
+            {
+                registryBroken = true;
+                runners.Clear();
+                selector.ItemsSource = new List<string> { T("새 러너…") };
+                selector.SelectedIndex = 0;
+                ClearFields();
+                registryErrorDetail.Text = EngineJobs.ErrorMessage(ex);
+                registryErrorCard.Visibility = Visibility.Visible;
+            }
             finally
             {
                 updatingList = false;
+                SyncRegistryUi();
             }
         }
+
+        openFolderBtn.Click += (_, _) =>
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(runnersPath);
+                if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dir) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                statusText.Foreground = Ui.Brush("AfterTakeAccentTextBrush");
+                statusText.Text = EngineJobs.ErrorMessage(ex);
+                statusText.Visibility = Visibility.Visible;
+            }
+        };
+        backupResetBtn.Click += (_, _) =>
+        {
+            try
+            {
+                string backup = StemRunnerRecovery.BackupAndReset(runnersPath);
+                ReloadRunners(null);
+                if (!registryBroken)
+                {
+                    statusText.Foreground = Ui.Brush("AfterTakeSubBrush");
+                    statusText.Text = T("손상된 설정 파일을 백업하고 새 목록을 준비했어요: %@", Path.GetFileName(backup));
+                    statusText.Visibility = Visibility.Visible;
+                }
+            }
+            catch (Exception ex)
+            {
+                statusText.Foreground = Ui.Brush("AfterTakeAccentTextBrush");
+                statusText.Text = EngineJobs.ErrorMessage(ex);
+                statusText.Visibility = Visibility.Visible;
+            }
+        };
+        retryReadBtn.Click += (_, _) =>
+        {
+            statusText.Visibility = Visibility.Collapsed;
+            ReloadRunners(null);
+        };
 
         selector.SelectionChanged += (_, _) =>
         {
@@ -388,7 +475,7 @@ internal sealed class StemsDialog
 
         deleteBtn.Click += (_, _) =>
         {
-            if (string.IsNullOrEmpty(currentId)) return;
+            if (registryBroken || string.IsNullOrEmpty(currentId)) return;
             try
             {
                 _core.DeleteStemRunner(currentId);
@@ -452,6 +539,7 @@ internal sealed class StemsDialog
 
         string? SaveCurrent(bool showSavedNote)
         {
+            if (registryBroken) return null;
             if (!int.TryParse(timeoutBox.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int timeoutSeconds)
                 || timeoutSeconds is < LeastSeconds or > MostSeconds)
             {
@@ -506,13 +594,14 @@ internal sealed class StemsDialog
 
         ReloadRunners(null);
 
-        var dialog = new ContentDialog
+        dialog = new ContentDialog
         {
             Title = T("외부 스템 러너"),
             Content = new ScrollViewer
             {
                 MaxHeight = 560,
                 Content = Column(12,
+                    registryErrorCard,
                     Label(T("audio-separator·Demucs·사용자 Python 스크립트 같은 로컬 스템 분리 CLI를 등록하고 실행해요"), color: "AfterTakeSubBrush"),
                     Label(T("셸 없이 인자를 그대로 넘겨 실행해요. 외부 도구와 모델의 라이선스는 직접 확인해 주세요."), 12, color: "AfterTakeSubBrush"),
                     Part(T("등록된 러너"), selectorRow), Part(T("템플릿 채우기"), presetRow), Part(T("이름"), nameBox),
@@ -523,16 +612,22 @@ internal sealed class StemsDialog
             SecondaryButtonText = T("저장"),
             CloseButtonText = T("닫기"),
         };
+        SyncRegistryUi();
         static StackPanel Part(string name, UIElement control) => Column(5, Label(name), control);
 
         string? runId = null;
         dialog.SecondaryButtonClick += (_, args) =>
         {
             args.Cancel = true;
-            SaveCurrent(showSavedNote: true);
+            if (!registryBroken) SaveCurrent(showSavedNote: true);
         };
         dialog.PrimaryButtonClick += (_, args) =>
         {
+            if (registryBroken)
+            {
+                args.Cancel = true;
+                return;
+            }
             string? savedId = SaveCurrent(showSavedNote: false);
             if (string.IsNullOrEmpty(savedId))
             {

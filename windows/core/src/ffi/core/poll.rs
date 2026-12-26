@@ -113,6 +113,7 @@ impl Core {
         }
         let mut events: Vec<Value> = self.shared.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
         self.finish_engine_jobs(&mut events);
+        self.drain_detached_renders();
         self.start_link_master();
         self.drain_app();
         self.sync_link();

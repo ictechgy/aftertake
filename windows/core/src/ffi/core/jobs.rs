@@ -14,7 +14,7 @@ use crate::engine::{CancelHandle, Engine, EngineCommand, EngineJob};
 use crate::error::{CoreError, Result};
 use crate::files::Host;
 
-use super::inner::Session;
+use super::inner::{DetachedRenderQueue, Inner, Session};
 use super::{error_value, invalid, Core};
 
 /// An engine command the song screen asked for, waiting for its `engine_done`.
@@ -43,22 +43,30 @@ impl Core {
     // Undo the reservation on launch failure. A completed child can be polled immediately.
     pub(super) fn spawn_registered(&self, generation: u64, id: u64, args: Vec<String>) -> Result<Value> {
         self.spawn_engine(id, args, None, None).inspect_err(|err| {
-            let _ = self.with_current(generation, |s| {
-                if let Some(job) = s.app_jobs.remove(&id) {
-                    Self::app_job_done(s, &job, false, false, &err.to_string());
-                    s.absorb_own_writes();
+            let mut inner = self.lock();
+            if inner.session_gen == generation {
+                if let Some(s) = inner.session.as_mut() {
+                    if let Some(job) = s.app_jobs.remove(&id) {
+                        Self::app_job_done(s, &job, false, false, &err.to_string());
+                        s.absorb_own_writes();
+                    }
                 }
-                Ok(())
-            });
+            } else {
+                for q in &mut inner.detached_renders {
+                    if q.active_job == Some(id) {
+                        q.active_job = None;
+                        q.active_mark_id = None;
+                        break;
+                    }
+                }
+                inner.detached_renders.retain(|q| q.active_job.is_some() || !q.pending_marks.is_empty());
+            }
         })
     }
 
-    /// What the song screen asked for meanwhile: audio read into slots (with the lock let go while it is
-    /// read), then the engine commands started.
-    pub(super) fn drain_app(&self) -> Vec<u64> {
-        let mut started = Vec::new();
+    pub(super) fn drain_loads(&self) {
         for _ in 0..LOAD_ROUNDS {
-            let Ok((generation, loads)) = self.begin_load(|s| Ok(s.app.take_loads())) else { return started };
+            let Ok((generation, loads)) = self.begin_load(|s| Ok(s.app.take_loads())) else { return };
             if loads.is_empty() {
                 break;
             }
@@ -69,8 +77,8 @@ impl Core {
                 }
                 let read = self.read_audio(generation, &load.file, load.raw.map(|r| r.0), load.raw.map(|r| r.1));
                 let mut inner = self.lock();
-                if inner.session_gen != generation { return started; }
-                let Some(s) = inner.session.as_mut() else { return started };
+                if inner.session_gen != generation { return; }
+                let Some(s) = inner.session.as_mut() else { return };
                 match read {
                     // a newer ask for the slot meanwhile: this audio is not what it wants now
                     Ok(pcm) if s.app.wants_load(load.slot, &load.file) => {
@@ -86,7 +94,14 @@ impl Core {
                 s.absorb_own_writes();
             }
         }
-        let Ok((generation, requests)) = self.begin_load(|s| Ok(s.app.take_engine_requests())) else { return started };
+    }
+
+    pub(super) fn reserve_engine_requests(s: &mut Session, mut next_job: impl FnMut() -> u64) -> Vec<(u64, Vec<String>)> {
+        let requests = s.app.take_engine_requests();
+        if requests.is_empty() {
+            return Vec::new();
+        }
+        let mut reserved = Vec::with_capacity(requests.len());
         for request in requests {
             let (args, job) = match request {
                 EngineRequest::Render { mark_id, args } => (args, AppJob::Render { mark_id }),
@@ -97,17 +112,98 @@ impl Core {
                 EngineRequest::StemsRestore { args } => (args, AppJob::StemsRestore),
                 EngineRequest::StemsImport { args } => (args, AppJob::StemsImport),
             };
-            let id = self.next_job();
-            if self.with_current(generation, |s| {
-                s.app_jobs.insert(id, job);
-                s.absorb_own_writes();
-                Ok(())
-            }).is_err() { return started; }
+            let id = next_job();
+            s.app_jobs.insert(id, job);
+            reserved.push((id, args));
+        }
+        s.absorb_own_writes();
+        reserved
+    }
+
+    pub(super) fn spawn_reserved(&self, generation: u64, reserved: Vec<(u64, Vec<String>)>) -> Vec<u64> {
+        let mut started = Vec::new();
+        for (id, args) in reserved {
             if self.spawn_registered(generation, id, args).is_ok() {
                 started.push(id);
             }
         }
         started
+    }
+
+    /// What the song screen asked for meanwhile: audio read into slots (with the lock let go while it is
+    /// read), then the engine commands started.
+    pub(super) fn drain_app(&self) -> Vec<u64> {
+        self.drain_loads();
+        let Ok((generation, reserved)) = self.begin_load(|s| Ok(Self::reserve_engine_requests(s, || self.next_job()))) else {
+            return Vec::new();
+        };
+        self.spawn_reserved(generation, reserved)
+    }
+
+    pub(super) fn detach_render_state(
+        inner: &mut Inner,
+        root: &Path,
+        active_render: Option<(u64, String)>,
+        queued: Vec<String>,
+    ) {
+        if active_render.is_none() && queued.is_empty() {
+            return;
+        }
+        if let Some(q) = inner.detached_renders.iter_mut().find(|q| q.root == root) {
+            if let Some((job_id, mark_id)) = active_render {
+                q.active_job = Some(job_id);
+                q.active_mark_id = Some(mark_id);
+            }
+            for mark_id in queued {
+                if !q.pending_marks.iter().any(|x| x == &mark_id) {
+                    q.pending_marks.push_back(mark_id);
+                }
+            }
+        } else {
+            let (active_job, active_mark_id) = match active_render {
+                Some((job_id, mark_id)) => (Some(job_id), Some(mark_id)),
+                None => (None, None),
+            };
+            inner.detached_renders.push(DetachedRenderQueue {
+                root: root.to_path_buf(),
+                active_job,
+                active_mark_id,
+                pending_marks: queued.into_iter().collect(),
+            });
+        }
+    }
+
+    pub(super) fn drain_detached_renders(&self) {
+        loop {
+            let next = {
+                let mut inner = self.lock();
+                inner.detached_renders.retain(|q| q.active_job.is_some() || !q.pending_marks.is_empty());
+                let Some(q) = inner.detached_renders.iter_mut().find(|q| q.active_job.is_none()) else {
+                    break;
+                };
+                let Some(mark_id) = q.pending_marks.pop_front() else {
+                    continue;
+                };
+                let id = self.next_job();
+                q.active_job = Some(id);
+                q.active_mark_id = Some(mark_id.clone());
+                let root = q.root.clone();
+                (id, root, mark_id)
+            };
+            let (id, root, mark_id) = next;
+            let args = vec!["render".into(), root.to_string_lossy().into_owned(), mark_id];
+            if self.spawn_engine(id, args, None, None).is_err() {
+                let mut inner = self.lock();
+                for q in &mut inner.detached_renders {
+                    if q.active_job == Some(id) {
+                        q.active_job = None;
+                        q.active_mark_id = None;
+                        break;
+                    }
+                }
+                inner.detached_renders.retain(|q| q.active_job.is_some() || !q.pending_marks.is_empty());
+            }
+        }
     }
 
     fn app_job_done(s: &mut Session, job: &AppJob, ok: bool, cancelled: bool, output: &str) {
@@ -191,26 +287,53 @@ impl Core {
     /// the event says what it was), then the screen takes each result.
     pub(super) fn finish_engine_jobs(&self, events: &mut [Value]) {
         if events.iter().any(|e| e["type"] == "engine_done") {
-            let mut jobs = self.retake_jobs.lock().unwrap_or_else(|e| e.into_inner());
             let mut inner = self.lock();
-            for event in events.iter_mut().filter(|e| e["type"] == "engine_done") {
-                if let Some(id) = event["job"].as_u64() {
-                    if let Some((root, job)) = jobs.remove(&id) {
-                        if let Some(s) = inner.session.as_mut().filter(|s| s.root == root) {
-                            s.app_jobs.insert(id, job);
-                        } else if let AppJob::Retake { mark_id, staged_wav } = job {
-                            let _ = std::fs::remove_file(staged_wav);
-                            event["app"] = json!("retake");
-                            event["mark_id"] = json!(mark_id);
+            let mut stale_wavs: Vec<PathBuf> = Vec::new();
+            // Strict lock order: inner -> retake_jobs; unlink staged WAVs after both guards drop.
+            {
+                let mut jobs = self.retake_jobs.lock().unwrap_or_else(|e| e.into_inner());
+                for event in events.iter_mut().filter(|e| e["type"] == "engine_done") {
+                    if let Some(id) = event["job"].as_u64() {
+                        if let Some((root, job)) = jobs.remove(&id) {
+                            if let Some(s) = inner.session.as_mut().filter(|s| s.root == root) {
+                                s.app_jobs.insert(id, job);
+                            } else if let AppJob::Retake { mark_id, staged_wav } = job {
+                                stale_wavs.push(staged_wav);
+                                event["app"] = json!("retake");
+                                event["mark_id"] = json!(mark_id);
+                            }
                         }
                     }
                 }
+            }
+            for event in events.iter_mut().filter(|e| e["type"] == "engine_done") {
+                let mut matched_session = false;
                 if let Some(s) = inner.session.as_mut() {
+                    matched_session = event["job"].as_u64().is_some_and(|id| s.app_jobs.contains_key(&id));
                     Self::take_app_job(s, event);
                 }
+                if !matched_session {
+                    if let Some(id) = event["job"].as_u64() {
+                        for q in &mut inner.detached_renders {
+                            if q.active_job == Some(id) {
+                                q.active_job = None;
+                                if let Some(mark_id) = q.active_mark_id.take() {
+                                    event["app"] = json!("render");
+                                    event["mark_id"] = json!(mark_id);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
             }
+            inner.detached_renders.retain(|q| q.active_job.is_some() || !q.pending_marks.is_empty());
             if let Some(s) = inner.session.as_mut() {
                 s.absorb_own_writes();
+            }
+            drop(inner);
+            for wav in stale_wavs {
+                let _ = std::fs::remove_file(wav);
             }
         }
     }

@@ -1,6 +1,7 @@
 // SaveSongDialog.cs: clean save/export dialog matching Mac v0.2.0 SaveSongSheet.
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -23,7 +24,8 @@ internal sealed record SaveSongOutcome(
     bool AllowStale,
     JsonObject InitialSettings,
     JsonObject ApprovedSettings,
-    bool SettingsEdited);
+    bool SettingsEdited,
+    IReadOnlyList<JsonObject>? ApprovedStaleMarks = null);
 
 internal static class SaveSongDialog
 {
@@ -33,6 +35,7 @@ internal static class SaveSongDialog
         int chosenCount = marks.Count(m => m["chosen"]?.GetValue<string>() is { Length: > 0 } c && c != "original");
         string missingNums = string.Join(", ", (state["missing_chosen_marks"] as JsonArray ?? []).Select(n => n!.GetValue<int>()));
         string staleNums = string.Join(", ", (state["stale_chosen_marks"] as JsonArray ?? []).Select(n => n!.GetValue<int>()));
+        var approvedStaleItems = ExtractStaleIdentities(state);
         string unchosenNums = string.Join(", ", marks.Where(m => m["state"]?.GetValue<string>() == "fixes").Select(m => m["number"]?.GetValue<int>()));
         string songTitle = Strings.Render(state["project"]?["title"]) ?? "AfterTake";
 
@@ -263,10 +266,36 @@ internal static class SaveSongDialog
         RefreshButtons();
 
         ContentDialogResult answer = await host.ShowDialogAsync(dialog);
+        IReadOnlyList<JsonObject>? approvedStale = allowStale ? approvedStaleItems : null;
         if (answer == ContentDialogResult.Primary)
-            return new SaveSongOutcome(true, false, selectedFolder, allowStale, initialSettings, draft, originalDiffers);
+            return new SaveSongOutcome(true, false, selectedFolder, allowStale, initialSettings, draft, originalDiffers, approvedStale);
         if (answer == ContentDialogResult.Secondary)
-            return new SaveSongOutcome(false, true, null, allowStale, initialSettings, draft, originalDiffers);
+            return new SaveSongOutcome(false, true, null, allowStale, initialSettings, draft, originalDiffers, approvedStale);
         return null;
+    }
+
+    internal static List<JsonObject> ExtractStaleIdentities(JsonObject state)
+    {
+        var items = new List<JsonObject>();
+        if (state["stale_chosen_items"] is JsonArray arr && arr.Count > 0)
+        {
+            foreach (JsonObject entry in arr.OfType<JsonObject>())
+            {
+                string? mid = entry["mark_id"]?.GetValue<string>();
+                string? cid = entry["candidate_id"]?.GetValue<string>();
+                if (!string.IsNullOrEmpty(mid) && !string.IsNullOrEmpty(cid))
+                    items.Add(new JsonObject { ["mark_id"] = mid, ["candidate_id"] = cid });
+            }
+            return items;
+        }
+        foreach (JsonObject mark in (state["marks"] as JsonArray)?.OfType<JsonObject>() ?? [])
+        {
+            if (mark["stale"]?.GetValue<bool>() != true) continue;
+            string? mid = mark["id"]?.GetValue<string>();
+            string? cid = mark["chosen"]?.GetValue<string>();
+            if (!string.IsNullOrEmpty(mid) && !string.IsNullOrEmpty(cid) && cid != "original")
+                items.Add(new JsonObject { ["mark_id"] = mid, ["candidate_id"] = cid });
+        }
+        return items;
     }
 }

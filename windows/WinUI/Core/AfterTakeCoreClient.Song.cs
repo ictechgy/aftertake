@@ -208,8 +208,19 @@ public sealed partial class AfterTakeCoreClient
     /// <summary>Save the open song's marks and start a master job that refuses stale fixes.</summary>
     public JsonObject StartMaster() => StartMaster(allowStale: false);
 
-    public JsonObject StartMaster(bool allowStale, string? exportFolder = null, JsonObject? expectedSettings = null) =>
-        Command(new { type = "StartMaster", allow_stale = allowStale, export_folder = exportFolder, expected_settings = expectedSettings });
+    public JsonObject StartMaster(
+        bool allowStale,
+        string? exportFolder = null,
+        JsonObject? expectedSettings = null,
+        IReadOnlyList<JsonObject>? allowedStaleMarks = null) =>
+        Command(new
+        {
+            type = "StartMaster",
+            allow_stale = allowStale,
+            export_folder = exportFolder,
+            expected_settings = expectedSettings,
+            allowed_stale_marks = allowedStaleMarks,
+        });
 
     // the checkup (곡 점검)
 

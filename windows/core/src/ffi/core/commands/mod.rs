@@ -23,6 +23,13 @@ mod transport;
 
 pub use self::beat::BeatCommand;
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedStaleMark {
+    pub mark_id: String,
+    pub candidate_id: String,
+}
+
 /// What the caller asks for. `{"type":"Seek","time":12.5}`.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
@@ -137,6 +144,8 @@ pub enum Command {
         export_folder: Option<String>,
         #[serde(default)]
         expected_settings: Option<crate::model::MasterSettings>,
+        #[serde(default)]
+        allowed_stale_marks: Option<Vec<AllowedStaleMark>>,
     },
     /// Starts an engine command and answers at once with its job number; its lines and its end come as events.
     RunEngine {
@@ -275,8 +284,8 @@ impl Core {
                 self.compute_spectrogram(slot, &analysis::spectrogram_options(fft_size, hop, rows, f_min, f_max, floor_db))
             }
             // the engine (engine.rs)
-            C::StartMaster { allow_stale, export_folder, expected_settings } => {
-                self.start_master(None, allow_stale, export_folder, expected_settings)
+            C::StartMaster { allow_stale, export_folder, expected_settings, allowed_stale_marks } => {
+                self.start_master(None, allow_stale, export_folder, expected_settings, allowed_stale_marks)
             }
             C::RunEngine { args, stdin, timeout_seconds } => self.run_engine(args, stdin, timeout_seconds),
             C::CancelEngine { job } => self.cancel_engine(job),
@@ -317,13 +326,18 @@ impl Core {
     // MARK: the song screen
 
     fn song(&self, command: SongCommand) -> Result<Value> {
-        let mut reply = self.with_session(|s| {
-            let reply = song::run(&mut s.app, &mut s.transport, command);
+        let (generation, mut reply, reserved) = {
+            let mut inner = self.lock();
+            let generation = inner.session_gen;
+            let s = inner.session.as_mut().ok_or(crate::error::CoreError::NoProject)?;
+            let reply = song::run(&mut s.app, &mut s.transport, command)?;
             s.app.write_session_if_needed(&s.transport);
+            let reserved = Self::reserve_engine_requests(s, || self.next_job());
             s.absorb_own_writes();
-            reply
-        })?;
-        let jobs = self.drain_app();
+            (generation, reply, reserved)
+        };
+        let jobs = self.spawn_reserved(generation, reserved);
+        self.drain_loads();
         if jobs.len() == 1 {
             if let Some(map) = reply.as_object_mut() {
                 map.entry("job").or_insert_with(|| json!(jobs[0]));

@@ -373,6 +373,11 @@ impl SongApp {
             "has_lyrics": self.has_lyrics(),
         });
         let (missing, stale) = self.master_guards();
+        let stale_items: Vec<Value> = self
+            .stale_chosen_details()
+            .into_iter()
+            .map(|(number, mark_id, candidate_id)| json!({"number": number, "mark_id": mark_id, "candidate_id": candidate_id}))
+            .collect();
         let deleted_mark = self.deleted_mark.as_ref().map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "title": text_json(&d.title), "token": d.token, "command_z": d.command_z}));
         let mut state = json!({
             "open": true,
@@ -428,6 +433,7 @@ impl SongApp {
         state["master_settings"] = json!(self.master_settings());
         state["missing_chosen_marks"] = json!(missing);
         state["stale_chosen_marks"] = json!(stale);
+        state["stale_chosen_items"] = json!(stale_items);
         state["lyrics_offset"] = json!(self.lyrics_offset);
         state["tempo"] = self.tempo_json();
         state["melody"] = self.melody_json();

@@ -193,16 +193,20 @@ public sealed partial class AfterTakeCoreClient : IDisposable
         throw Failure(parsed["error"]?.ToJsonString(), "the command failed");
     }
 
-    /// <summary>Returns true when the native core reports any active, retake, or pending-render jobs.</summary>
+    /// <summary>Returns true when the native core reports any active, retake, or pending-render jobs.
+    /// Fails closed (returns true) when status cannot be determined so live work is never disposed.</summary>
     public bool HasLiveJobs()
     {
         try
         {
-            return (Command(new { type = "GetState" })["live_jobs"]?.GetValue<int>() ?? 0) > 0;
+            JsonNode? node = Command(new { type = "GetState" })["live_jobs"];
+            if (node is JsonValue v && v.TryGetValue(out int count))
+                return count > 0;
+            return true;
         }
         catch (CoreException)
         {
-            return false;
+            return true;
         }
     }
 
