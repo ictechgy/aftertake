@@ -713,7 +713,7 @@ fn a_deleted_marker_comes_back_with_everything_it_had() {
     // and Ctrl+Z then has nothing left that would delete it again. (On the Mac that step is the shell's typing,
     // another target of its UndoManager; here the shell keeps its own text undo, so a step of the list stands in.)
     model.app.delete_mark(&id, &mut model.deck);
-    model.app.undo.register("Typing", Step::Findings { dismissed: BTreeSet::new() });
+    model.app.undo.register("Typing", Step::FindingsDelta { ids: BTreeSet::new(), dismissed: false });
     model.app.undo_delete(&mut model.deck);
     assert_eq!(model.app.mark(&id), Some(&before));
     assert_ne!(model.app.undo_name(), Some("마커 삭제"));
@@ -2420,4 +2420,180 @@ fn field_undo_after_unpolled_external_delete_clears_deck_band() {
     assert_eq!(model.app.selected_mark_id(), None);
     assert!(!model.app.band_solo);
     assert_eq!(model.deck.player().soloed_band(), None);
+}
+
+#[test]
+fn reopening_same_project_with_unreadable_marks_preserves_markers_on_repair() {
+    for (idx, (prior_poll, close_recover)) in [(false, false), (false, true), (true, false), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let d = make_project(&format!("r6-p1-01-reopen-{idx}"));
+        write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None)]);
+        let original = std::fs::read_to_string(d.path().join("marks.json")).unwrap();
+        let mut model = Model::new();
+        model.open(&d);
+        assert_eq!(model.app.marks().len(), 2);
+
+        std::fs::write(d.path().join("marks.json"), b"{broken").unwrap();
+        if prior_poll {
+            model.app.poll_files(&mut model.deck);
+            assert!(model.app.marks_unreadable);
+        }
+        model.app.release_with_force(&model.deck, true).unwrap();
+        model.app.open_with_force(d.path(), &mut model.deck, false).unwrap();
+        assert!(model.app.marks_unreadable);
+        assert_eq!(model.app.marks().len(), 2, "case {idx}: marks lost on reopen while unreadable");
+
+        std::fs::write(d.path().join("marks.json"), &original).unwrap();
+        if close_recover {
+            model.app.close_project(&mut model.deck, false).unwrap();
+        } else {
+            model.app.poll_files(&mut model.deck);
+            assert!(!model.app.marks_unreadable);
+            assert_eq!(model.app.marks().len(), 2, "case {idx}: marks erased on repair poll");
+        }
+        let after = saved_marks(&d);
+        let ids: Vec<&str> = after.marks.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["m1", "m2"], "case {idx}: disk marks corrupted on repair");
+    }
+}
+
+#[test]
+fn dirty_merge_preserves_distinct_nearby_marker_and_restores_chronological_order() {
+    let base = vec![
+        blank_mark_for_test("a", 0.1, 0.2),
+        blank_mark_for_test("b", 0.5, 0.6),
+        blank_mark_for_test("c", 1.0, 1.1),
+    ];
+    // Local distinct mark D placed 6 ms from unchanged baseline mark C.
+    let mut mine = base.clone();
+    mine.push(blank_mark_for_test("d", 1.006, 1.106));
+
+    // Case 1: file == base -> D must survive.
+    let merged_same = crate::app::merge_after_stop(&base, &mine, &base);
+    assert!(merged_same.iter().any(|m| m.id == "d"), "distinct nearby local mark D dropped when disk unchanged");
+
+    // Case 2: external edit touches A only, C unchanged -> D must still survive.
+    let mut file_a_edited = base.clone();
+    file_a_edited[0].note = "external".into();
+    let merged_a = crate::app::merge_after_stop(&base, &mine, &file_a_edited);
+    assert!(merged_a.iter().any(|m| m.id == "d"), "distinct nearby local mark D dropped when unrelated A changed");
+    assert_eq!(merged_a.iter().find(|m| m.id == "a").unwrap().note, "external");
+
+    // Case 3 (P2-06): dirty move of C before B merged while A is deleted keeps chronological order [C, B].
+    let mut moved_mine = base.clone();
+    moved_mine[2].start = 0.25;
+    moved_mine[2].end = 0.35;
+    let file_no_a = vec![base[1].clone(), base[2].clone()];
+    let merged_order = crate::app::merge_after_stop(&base, &moved_mine, &file_no_a);
+    let ids: Vec<&str> = merged_order.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["c", "b"], "merged marks must stay chronologically sorted");
+}
+
+#[test]
+fn reset_dismissed_findings_undo_preserves_other_sessions_dismissal() {
+    let d = make_project("r6-p2-05-findings-delta");
+    let mut h1 = Model::new();
+    let mut h2 = Model::new();
+    h1.open(&d);
+    h2.open(&d);
+
+    h1.app.dismiss_finding("A");
+    assert!(h1.app.dismissed_findings.contains("A"));
+    h1.app.reset_dismissed_findings();
+    assert!(h1.app.dismissed_findings.is_empty());
+
+    // Other session dismisses B concurrently after H1's reset.
+    h2.app.dismiss_finding("B");
+    assert!(h2.app.dismissed_findings.contains("B"));
+
+    let read_dismissed = || -> BTreeSet<String> {
+        let s: crate::model::AppSettingsFile =
+            serde_json::from_str(&std::fs::read_to_string(d.path().join("app.json")).unwrap()).unwrap();
+        s.dismissed_findings.unwrap_or_default().into_iter().collect()
+    };
+
+    // H1 Undo restores only A, keeping B.
+    assert!(h1.app.undo_step(&mut h1.deck));
+    assert_eq!(read_dismissed(), BTreeSet::from(["A".to_string(), "B".to_string()]));
+
+    // H1 Redo removes only A, keeping B.
+    assert!(h1.app.redo_step(&mut h1.deck));
+    assert_eq!(read_dismissed(), BTreeSet::from(["B".to_string()]));
+}
+
+#[test]
+fn ai_receipt_remap_survives_stale_session_unrelated_save() {
+    use std::collections::BTreeMap;
+    let d = make_project("r6-p2-03-receipt-merge");
+    let mut f = crate::model::MarksFile::new(vec![
+        blank_mark_for_test("m1", 0.1, 0.2),
+        blank_mark_for_test("m2", 0.5, 0.6),
+    ]);
+    f.taken_ai_marks = Some(BTreeMap::from([("x".to_string(), "x".to_string())]));
+    d.write("marks.json", &serde_json::to_string(&f).unwrap());
+
+    let mut h1 = Model::new();
+    let mut h2 = Model::new();
+    h1.open(&d);
+    h2.open(&d);
+
+    // H1 remaps receipt x -> y on disk.
+    let mut h1_file = saved_marks(&d);
+    h1_file.taken_ai_marks = Some(BTreeMap::from([("x".to_string(), "y".to_string())]));
+    d.write("marks.json", &serde_json::to_string(&h1_file).unwrap());
+    h1.app.poll_files(&mut h1.deck);
+    assert_eq!(h1.app.taken_ai_marks().get("x").map(String::as_str), Some("y"));
+
+    // Unpolled stale H2 saves an unrelated note edit.
+    h2.app.set_note("m1", "note from stale h2");
+    assert_eq!(
+        saved_marks(&d).taken_ai_marks.as_ref().and_then(|t| t.get("x")).map(String::as_str),
+        Some("y"),
+        "stale H2 note save must not revert H1's receipt remap"
+    );
+
+    // Reset H2 back to stale x->x receipt state and test checked delete too.
+    let mut h3 = Model::new();
+    let mut stale_disk = saved_marks(&d);
+    stale_disk.taken_ai_marks = Some(BTreeMap::from([("x".to_string(), "x".to_string())]));
+    d.write("marks.json", &serde_json::to_string(&stale_disk).unwrap());
+    h3.open(&d);
+    let m2_rev = crate::app::marks::mark_revision(h3.app.mark("m2").unwrap());
+    let mut remapped_disk = saved_marks(&d);
+    remapped_disk.taken_ai_marks = Some(BTreeMap::from([("x".to_string(), "y".to_string())]));
+    d.write("marks.json", &serde_json::to_string(&remapped_disk).unwrap());
+
+    let revs = BTreeMap::from([("m2".to_string(), m2_rev)]);
+    h3.app.delete_marks_checked(&["m2".to_string()], Some(&revs), &mut h3.deck).unwrap();
+    assert_eq!(
+        saved_marks(&d).taken_ai_marks.as_ref().and_then(|t| t.get("x")).map(String::as_str),
+        Some("y"),
+        "stale H3 checked delete must not revert H1's receipt remap"
+    );
+}
+
+#[test]
+fn poll_vanished_selection_cleanup_never_clears_next_selected_mark() {
+    let d = make_project("r6-p2-01-vanished-select");
+    write_marks5(&d, &[("a", 0.1, 0.2, "open", None), ("b", 0.5, 0.6, "open", None)]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("a"));
+    model.app.set_looping(true, &mut model.deck);
+    assert!(model.looping());
+
+    let mut disk = saved_marks(&d);
+    disk.marks.retain(|m| m.id != "a");
+    d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+
+    model.app.poll_files(&mut model.deck);
+    assert_eq!(model.app.selected_mark_id(), None);
+    assert!(!model.looping(), "poll_files must clear loop of externally deleted selection immediately");
+    assert!(model.app.pending_vanished_marks.is_empty());
+    assert!(model.app.pending_vanished_open_id.is_none());
+
+    model.select(Some("b"));
+    assert_eq!(model.app.selected_mark_id(), Some("b"));
 }

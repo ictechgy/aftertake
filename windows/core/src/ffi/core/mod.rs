@@ -179,7 +179,7 @@ impl Core {
             project_access: Arc::default(),
             kind,
             shared: Arc::new(Shared { events: Mutex::new(VecDeque::new()), jobs: Mutex::new(HashMap::new()), next_job: AtomicU64::new(1) }),
-            inner: Arc::new(Mutex::new(Inner { session_gen: 0, session: None, beat: None, engine, seq: 0, detached_renders: Vec::new() })),
+            inner: Arc::new(Mutex::new(Inner { session_gen: 0, session: None, beat: None, engine, seq: 0, detached_renders: Vec::new(), pending_unarchive: Vec::new() })),
             threads: Mutex::new(Vec::new()),
             retake_jobs: Mutex::new(HashMap::new()),
             link: Mutex::new(None),

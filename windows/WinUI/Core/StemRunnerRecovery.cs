@@ -96,7 +96,7 @@ public static class StemRunnerRecovery
                 && verElem.ValueKind == JsonValueKind.Number
                 && verElem.TryGetInt64(out long schemaVer))
             {
-                if (schemaVer > 1)
+                if (schemaVer < 1 || schemaVer > 1)
                     throw new InvalidOperationException("unsupported_schema_version");
                 if (schemaVer == 1
                     && doc.RootElement.TryGetProperty("runners", out JsonElement runnersElem)

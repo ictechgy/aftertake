@@ -85,8 +85,8 @@ pub enum Step {
     },
     /// one 곡 점검 place dismissed or shown again
     FindingDismissed { id: String, dismissed: bool },
-    /// the dismissed places as a whole (제외한 항목 다시 보기)
-    Findings { dismissed: BTreeSet<String> },
+    /// delta of dismissed 곡 점검 places (제외한 항목 다시 보기 / undo / redo)
+    FindingsDelta { ids: BTreeSet<String>, dismissed: bool },
     /// a deleted marker comes back
     Restore(Box<DeletedMark>),
     /// a batch of deleted markers comes back together

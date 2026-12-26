@@ -173,6 +173,14 @@ internal static partial class Program
             try { StemRunnerRecovery.BackupAndReset(runnerPath); }
             catch (InvalidOperationException ex) when (ex.Message == "unsupported_schema_version") { schemaRefused = true; }
             Check(schemaRefused && File.Exists(runnerPath), "StemRunnerRecovery refuses newer schema version");
+            foreach (string futureJson in new[] { "{\"schema_version\":2,\"future\":true,\"runners\":[]}", "{\"schema_version\":2,\"runners\":{\"id\":\"x\"}}" })
+            {
+                File.WriteAllText(runnerPath, futureJson);
+                bool futureRefused = false;
+                try { StemRunnerRecovery.BackupAndReset(runnerPath); }
+                catch (InvalidOperationException ex) when (ex.Message == "unsupported_schema_version") { futureRefused = true; }
+                Check(futureRefused && File.ReadAllText(runnerPath) == futureJson, "StemRunnerRecovery refuses future schema with unknown fields or object runners");
+            }
             File.WriteAllText(runnerPath, "{bad3");
             string? badHash = StemRunnerRecovery.TryHashFile(runnerPath);
             bool hashRefused = false;

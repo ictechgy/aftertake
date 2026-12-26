@@ -63,7 +63,7 @@ impl Core {
         // It is the same screen as before: the same song opened again keeps its undo, as on the Mac.
         let (mut app, saved_old_renders) = {
             let mut inner = self.lock();
-            match inner.session.as_mut() {
+            let extracted = match inner.session.as_mut() {
                 Some(old) => {
                     let keep_renders = !force || !old.app.has_unsaved_marks();
                     old.app.release_with_force(&old.transport, force)?;
@@ -74,8 +74,20 @@ impl Core {
                         })
                     }).flatten();
                     let queued = if keep_renders { old.app.take_pending_render_queue() } else { Vec::new() };
+                    let pending_unarchive = old.app.take_pending_unarchives();
                     let old_root = old.root.clone();
-                    (std::mem::take(&mut old.app), Some((old_root, active_render, queued)))
+                    Some((std::mem::take(&mut old.app), old_root, active_render, queued, pending_unarchive))
+                }
+                None => None,
+            };
+            match extracted {
+                Some((taken_app, old_root, active_render, queued, pending_unarchive)) => {
+                    for cid in pending_unarchive {
+                        if !inner.pending_unarchive.iter().any(|(r, c)| r == &old_root && c == &cid) {
+                            inner.pending_unarchive.push((old_root.clone(), cid));
+                        }
+                    }
+                    (taken_app, Some((old_root, active_render, queued)))
                 }
                 None => (SongApp::new(), None),
             }
@@ -108,6 +120,7 @@ impl Core {
             meta,
             transport,
             looked: Instant::now(),
+            last_deferred_retry: Instant::now() - std::time::Duration::from_secs(1),
             peaks: HashMap::new(),
             spectrograms: HashMap::new(),
             app,
@@ -133,6 +146,20 @@ impl Core {
                     None
                 };
                 session.app.adopt_detached_renders(active_mark, q.pending_marks.into_iter().collect());
+            }
+            let mut adopt_unarchive = Vec::new();
+            inner.pending_unarchive.retain(|(r, cid)| {
+                if r == dir {
+                    adopt_unarchive.push(cid.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if !adopt_unarchive.is_empty() {
+                session.app.adopt_pending_unarchives(adopt_unarchive);
+                session.app.retry_pending_unarchives();
+                session.absorb_own_writes();
             }
             inner.session_gen += 1;
             let reply = json!({"project": session.state()["project"], "frames": frames});
@@ -194,17 +221,25 @@ impl Core {
                 }
             }
             let detached = inner.session.as_mut().and_then(|s| {
+                let pending_unarchive = s.app.take_pending_unarchives();
+                let old_root = s.root.clone();
                 if force && s.app.has_unsaved_marks() {
-                    return None;
+                    return (!pending_unarchive.is_empty()).then_some((old_root, None, Vec::new(), pending_unarchive));
                 }
                 let active_render = s.app_jobs.iter().find_map(|(id, job)| match job {
                     AppJob::Render { mark_id } => Some((*id, mark_id.clone())),
                     _ => None,
                 });
                 let queued = s.app.take_pending_render_queue();
-                (active_render.is_some() || !queued.is_empty()).then(|| (s.root.clone(), active_render, queued))
+                (active_render.is_some() || !queued.is_empty() || !pending_unarchive.is_empty())
+                    .then_some((old_root, active_render, queued, pending_unarchive))
             });
-            if let Some((old_root, active_render, queued)) = detached {
+            if let Some((old_root, active_render, queued, pending_unarchive)) = detached {
+                for cid in pending_unarchive {
+                    if !inner.pending_unarchive.iter().any(|(r, c)| r == &old_root && c == &cid) {
+                        inner.pending_unarchive.push((old_root.clone(), cid));
+                    }
+                }
                 Self::detach_render_state(&mut inner, &old_root, active_render, queued);
             }
             inner.session_gen += 1;

@@ -10,9 +10,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::{CoreError, Result};
-use crate::files::atomic::{replace, temp_path, to_json_text, unlink};
+use crate::files::atomic::{temp_path, to_json_text, unlink};
 #[cfg(windows)]
-use crate::files::atomic::{TRIES, WAIT};
+use crate::files::atomic::{replace, TRIES, WAIT};
 use crate::model::{guard_schema_version, AppSettingsFile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +23,7 @@ pub(crate) enum PublishOutcome {
 
 enum SwapOutcome {
     Swapped(PathBuf),
+    #[cfg_attr(windows, allow(dead_code))]
     Replaced,
     Conflict,
 }
@@ -281,6 +282,10 @@ fn publish_create_exclusive(path: &Path, tmp: &Path) -> Result<PublishOutcome> {
     }
 }
 
+fn recovery_backup_err(path: &Path, bak: &Path, detail: impl std::fmt::Display) -> CoreError {
+    CoreError::io(path, io::Error::other(format!("{detail}; competing copy preserved at {}", bak.display())))
+}
+
 fn publish_replace_with_ops(
     path: &Path,
     tmp: &Path,
@@ -290,7 +295,7 @@ fn publish_replace_with_ops(
     wait: Duration,
     is_held_err: impl Fn(&io::Error) -> bool,
     mut swap_or_backup: impl FnMut(&Path, &Path) -> io::Result<SwapOutcome>,
-    mut rollback: impl FnMut(&Path, &Path, &[u8]),
+    mut rollback: impl FnMut(&Path, &Path, &[u8]) -> io::Result<()>,
 ) -> Result<PublishOutcome> {
     let total = tries.max(1);
     for attempt in 0..total {
@@ -318,11 +323,37 @@ fn publish_replace_with_ops(
                     let _ = unlink(&bak);
                     return Ok(PublishOutcome::Published);
                 }
-                if read_raw_optional_io(path).ok().flatten().as_deref() == Some(new_bytes) {
-                    rollback(&bak, path, new_bytes);
+                match read_raw_optional_io(path) {
+                    Ok(Some(ref cur)) if cur.as_slice() != new_bytes => {
+                        let _ = unlink(&bak);
+                        return Ok(PublishOutcome::Conflict);
+                    }
+                    Ok(None) => match move_file_exclusive(&bak, path) {
+                        Ok(()) => return Ok(PublishOutcome::Conflict),
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists || matches!(e.raw_os_error(), Some(17 | 80 | 183)) => {
+                            match read_raw_optional_io(path) {
+                                Ok(Some(ref cur)) if cur.as_slice() != new_bytes => {
+                                    let _ = unlink(&bak);
+                                    return Ok(PublishOutcome::Conflict);
+                                }
+                                _ => return Err(recovery_backup_err(path, &bak, format!("could not restore after conflict ({e})"))),
+                            }
+                        }
+                        Err(e) => return Err(recovery_backup_err(path, &bak, format!("could not restore after conflict ({e})"))),
+                    },
+                    Ok(Some(_)) => match rollback(&bak, path, new_bytes) {
+                        Ok(()) => {
+                            let _ = unlink(&bak);
+                            return Ok(PublishOutcome::Conflict);
+                        }
+                        Err(e) => {
+                            return Err(recovery_backup_err(path, &bak, format!("rollback failed ({e})")));
+                        }
+                    },
+                    Err(e) => {
+                        return Err(recovery_backup_err(path, &bak, format!("could not verify destination after conflict ({e})")));
+                    }
                 }
-                let _ = unlink(&bak);
-                return Ok(PublishOutcome::Conflict);
             }
             Ok(SwapOutcome::Replaced) => return Ok(PublishOutcome::Published),
             Ok(SwapOutcome::Conflict) => {
@@ -396,17 +427,29 @@ fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: 
                 _ => Err(os_err),
             }
         },
-        |bak, dst, expected_new| {
+        |bak, _dst, expected_new| {
             // SAFETY: both pointers remain valid NUL-terminated paths.
             let back = unsafe {
                 libc::renameatx_np(libc::AT_FDCWD, tmp_c.as_ptr(), libc::AT_FDCWD, target_c.as_ptr(), libc::RENAME_SWAP)
             };
-            if back == 0 {
-                let post = fs::read(bak);
-                if post.as_deref().ok() != Some(expected_new) {
-                    // An even newer external write arrived during rollback; let it win.
-                    let _ = replace(bak, dst);
+            if back != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            match fs::read(bak) {
+                Ok(post) if post.as_slice() == expected_new => Ok(()),
+                Ok(_) => {
+                    // An even newer external write arrived during rollback; swap it back atomically.
+                    // SAFETY: both pointers remain valid NUL-terminated paths.
+                    let fwd = unsafe {
+                        libc::renameatx_np(libc::AT_FDCWD, tmp_c.as_ptr(), libc::AT_FDCWD, target_c.as_ptr(), libc::RENAME_SWAP)
+                    };
+                    if fwd == 0 {
+                        Ok(())
+                    } else {
+                        Err(io::Error::last_os_error())
+                    }
                 }
+                Err(e) => Err(e),
             }
         },
     )
@@ -441,7 +484,7 @@ fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: 
             fs::rename(src, dst)?;
             Ok(SwapOutcome::Replaced)
         },
-        |_, _, _| {},
+        |_, _, _| Ok(()),
     )
 }
 
@@ -555,17 +598,22 @@ mod win32 {
         }
     }
 
-    pub(super) fn rollback_from_backup(bak: &Path, dst: &Path, expected_new: &[u8]) {
+    pub(super) fn rollback_from_backup(bak: &Path, dst: &Path, expected_new: &[u8]) -> io::Result<()> {
         for attempt in 0..TRIES {
             let cur = read_raw_optional_io(dst);
             match cur {
                 Ok(Some(bytes)) if bytes == expected_new => {}
-                Ok(_) => return,
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) => match move_exclusive(bak, dst) {
+                    Ok(()) => return Ok(()),
+                    Err(e) if is_exists(&e) => continue,
+                    Err(e) => return Err(e),
+                },
                 Err(e) if is_held_replace(&e) && attempt + 1 < TRIES => {
                     std::thread::sleep(WAIT);
                     continue;
                 }
-                Err(_) => return,
+                Err(e) => return Err(e),
             }
             let rb_bak = temp_path(dst);
             let dst_w = wide(dst);
@@ -583,25 +631,61 @@ mod win32 {
                 )
             };
             if ok != 0 {
-                if fs::read(&rb_bak).as_deref().ok() != Some(expected_new) {
-                    // An even newer external write landed during rollback; restore it.
-                    let _ = replace(&rb_bak, dst);
+                match fs::read(&rb_bak) {
+                    Ok(post) if post.as_slice() == expected_new => {
+                        let _ = unlink(&rb_bak);
+                        return Ok(());
+                    }
+                    Ok(_) => {
+                        // An even newer external write landed during rollback; restore it.
+                        match replace(&rb_bak, dst) {
+                            Ok(()) => return Ok(()),
+                            Err(e) => {
+                                return Err(io::Error::other(format!(
+                                    "nested rollback restore failed ({e}); newer copy preserved at {}",
+                                    rb_bak.display()
+                                )));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        return Err(io::Error::other(format!(
+                            "could not verify rollback backup ({e}); copy preserved at {}",
+                            rb_bak.display()
+                        )));
+                    }
                 }
-                let _ = unlink(&rb_bak);
-                return;
             }
             let err = io::Error::last_os_error();
-            let _ = unlink(&rb_bak);
+            if err.raw_os_error() == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) {
+                if rb_bak.exists() && !dst.exists() {
+                    if let Err(move_err) = move_exclusive(&rb_bak, dst) {
+                        return Err(io::Error::other(format!(
+                            "rollback replace failed ({err}) and restoring backup failed ({move_err}); copy preserved at {}",
+                            rb_bak.display()
+                        )));
+                    }
+                    return Err(err);
+                }
+                if rb_bak.exists() {
+                    return Err(io::Error::other(format!(
+                        "rollback replace failed ({err}); copy preserved at {}",
+                        rb_bak.display()
+                    )));
+                }
+            } else {
+                let _ = unlink(&rb_bak);
+            }
             if matches!(err.raw_os_error(), Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)) {
-                let _ = move_exclusive(bak, dst);
-                return;
+                continue;
             }
             if is_held_replace(&err) && attempt + 1 < TRIES {
                 std::thread::sleep(WAIT);
                 continue;
             }
-            return;
+            return Err(err);
         }
+        Err(io::Error::other("rollback retries exhausted"))
     }
 }
 
@@ -681,6 +765,7 @@ mod tests {
                 rolled_back = true;
                 assert_eq!(fs::read(dst).unwrap(), expected_new);
                 fs::rename(backup, dst).unwrap();
+                Ok(())
             },
         )
         .unwrap();
@@ -690,6 +775,71 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"other-save");
         assert!(!tmp.exists());
         assert!(!bak.exists());
+    }
+
+    #[test]
+    fn failed_rollback_preserves_backup_and_returns_error() {
+        let dir = TestDir::new("file-tx-rollback-fail");
+        let path = dir.path().join("marks.json");
+        let tmp = temp_path(&path);
+        let bak = temp_path(&path);
+        fs::write(&path, b"orig").unwrap();
+        fs::write(&tmp, b"mine").unwrap();
+
+        let err = publish_replace_with_ops(
+            &path,
+            &tmp,
+            b"orig",
+            b"mine",
+            1,
+            Duration::ZERO,
+            |_| false,
+            |src, dst| {
+                fs::write(&bak, b"other-save").unwrap();
+                fs::rename(src, dst)?;
+                Ok(SwapOutcome::Swapped(bak.clone()))
+            },
+            |_backup, _dst, _expected_new| Err(io::Error::other("simulated reverse swap failure")),
+        )
+        .unwrap_err();
+
+        let msg = err.to_string();
+        assert!(msg.contains(&bak.display().to_string()), "error must preserve backup path: {msg}");
+        assert_eq!(fs::read(&bak).unwrap(), b"other-save");
+    }
+
+    #[test]
+    fn unreadable_destination_after_swap_preserves_backup() {
+        let dir = TestDir::new("file-tx-dest-unreadable");
+        let path = dir.path().join("marks.json");
+        let tmp = temp_path(&path);
+        let bak = temp_path(&path);
+        fs::write(&path, b"orig").unwrap();
+        fs::write(&tmp, b"mine").unwrap();
+
+        let err = publish_replace_with_ops(
+            &path,
+            &tmp,
+            b"orig",
+            b"mine",
+            1,
+            Duration::ZERO,
+            |_| false,
+            |_src, dst| {
+                fs::write(&bak, b"other-save").unwrap();
+                // Replace destination with a directory so read_raw_optional_io fails.
+                fs::remove_file(dst)?;
+                fs::create_dir(dst)?;
+                Ok(SwapOutcome::Swapped(bak.clone()))
+            },
+            |_, _, _| panic!("rollback must not run when destination cannot be verified"),
+        )
+        .unwrap_err();
+
+        let msg = err.to_string();
+        assert!(msg.contains(&bak.display().to_string()), "error must preserve backup path: {msg}");
+        assert_eq!(fs::read(&bak).unwrap(), b"other-save");
+        fs::remove_dir(&path).unwrap();
     }
 
     #[cfg(windows)]

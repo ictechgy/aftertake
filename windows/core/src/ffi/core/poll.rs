@@ -117,6 +117,28 @@ impl Core {
                 self.last_file_poll_us.store(now_us, std::sync::atomic::Ordering::Relaxed);
             }
         }
+        {
+            let mut inner = self.lock();
+            let session_gen = inner.session_gen;
+            if let Some(s) = inner.session.as_mut() {
+                if s.app.has_deferred_renders() && s.last_deferred_retry.elapsed() >= Duration::from_millis(50) {
+                    s.last_deferred_retry = Instant::now();
+                    s.app.retry_deferred_renders();
+                    let r = Self::reserve_engine_requests(s, || self.next_job());
+                    s.absorb_own_writes();
+                    if !r.is_empty() {
+                        match polled_reserved.as_mut() {
+                            Some((_, existing)) => existing.extend(r),
+                            None => polled_reserved = Some((session_gen, r)),
+                        }
+                    }
+                }
+                if !s.app.pending_unarchive.is_empty() {
+                    s.app.retry_pending_unarchives();
+                    s.absorb_own_writes();
+                }
+            }
+        }
         if let Some((generation, reserved)) = polled_reserved {
             self.spawn_reserved(generation, reserved);
         }
@@ -125,6 +147,7 @@ impl Core {
             self.spawn_reserved(generation, reserved);
         }
         self.drain_detached_renders();
+        self.retry_detached_unarchives();
         self.start_link_master();
         self.drain_app();
         self.sync_link();

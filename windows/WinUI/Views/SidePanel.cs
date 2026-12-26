@@ -34,7 +34,7 @@ public sealed partial class MainWindow
     private ulong? _deletedToken;
     private DateTime _deletedUntil;
     private bool _selectingMarks;
-    private readonly HashSet<string> _selectedMarkIds = [];
+    private readonly Dictionary<string, string> _selectedMarkIds = new(StringComparer.Ordinal);
 
     private void SwitchPane(Pane pane)
     {
@@ -250,10 +250,12 @@ public sealed partial class MainWindow
 
     // MARK: the markers
 
-    private async Task ConfirmDeleteMarksAsync(IReadOnlyList<string> ids)
+    private async Task ConfirmDeleteMarksAsync(IReadOnlyList<string> ids, IReadOnlyDictionary<string, string>? selectedRevisions = null)
     {
-        CommitNoteDraft();
+        int version = _projectVersion;
+        string? committedNoteMark = CommitNoteDraft();
         await RefreshStateAsync();
+        if (_disposed || version != _projectVersion) return;
         string[] requested = ids.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).ToArray();
         if (requested.Length == 0) return;
         var requestedSet = requested.ToHashSet(StringComparer.Ordinal);
@@ -263,21 +265,47 @@ public sealed partial class MainWindow
             .ToArray();
         if (grouped.Length != requested.Length || grouped.Any(g => g.Count() > 1))
         {
+            if (selectedRevisions is not null)
+            {
+                var validIds = grouped.Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+                foreach (string id in requested)
+                    if (!validIds.Contains(id)) _selectedMarkIds.Remove(id);
+                RefreshSidePanel();
+            }
             Notify(T("마커 목록이 바뀌어서 삭제를 취소했어요. 다시 확인해 주세요."));
             return;
         }
         var targets = grouped.Select(g => g.First()).ToArray();
         var expectedRevisions = new Dictionary<string, string>(StringComparer.Ordinal);
+        var changedIds = new List<string>();
         foreach (var target in targets)
         {
             string id = target["id"]!.GetValue<string>();
             string? rev = target["revision"]?.GetValue<string>();
             if (string.IsNullOrEmpty(rev))
             {
-                Notify(T("마커 목록이 바뀌어서 삭제를 취소했어요. 다시 확인해 주세요."));
-                return;
+                changedIds.Add(id);
+                continue;
+            }
+            if (selectedRevisions is not null
+                && (!selectedRevisions.TryGetValue(id, out string? pickedRev)
+                    || string.IsNullOrEmpty(pickedRev)
+                    || (rev != pickedRev && id != committedNoteMark)))
+            {
+                changedIds.Add(id);
+                continue;
             }
             expectedRevisions[id] = rev;
+        }
+        if (changedIds.Count > 0)
+        {
+            if (selectedRevisions is not null)
+            {
+                foreach (string id in changedIds) _selectedMarkIds.Remove(id);
+                RefreshSidePanel();
+            }
+            Notify(T("마커 목록이 바뀌어서 삭제를 취소했어요. 다시 확인해 주세요."));
+            return;
         }
         string title;
         string message;
@@ -305,7 +333,6 @@ public sealed partial class MainWindow
             CloseButtonText = T("취소"),
             DefaultButton = ContentDialogButton.Close,
         };
-        int version = _projectVersion;
         if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
         if (_disposed || version != _projectVersion) return;
         string[] removeIds = expectedRevisions.Keys.ToArray();
@@ -337,21 +364,35 @@ public sealed partial class MainWindow
             panel.Children.Add(StudioCard(Column(12, Label(T("파형에서 거슬리는 부분을 끌어 표시하세요."), 15, true),
                 Button("곡 점검 시작", CheckupAsync))));
         }
-        var liveIds = marks.Select(m => m["id"]?.GetValue<string>()).OfType<string>().ToHashSet();
-        _selectedMarkIds.IntersectWith(liveIds);
+        var liveRevs = marks
+            .Select(m => (Id: m["id"]?.GetValue<string>(), Rev: m["revision"]?.GetValue<string>()))
+            .Where(x => !string.IsNullOrEmpty(x.Id))
+            .GroupBy(x => x.Id!, StringComparer.Ordinal)
+            .Where(g => g.Count() == 1)
+            .ToDictionary(g => g.Key, g => g.First().Rev ?? string.Empty, StringComparer.Ordinal);
+        foreach (var pair in _selectedMarkIds.ToArray())
+        {
+            if (!liveRevs.TryGetValue(pair.Key, out string? curRev) || string.IsNullOrEmpty(curRev) || curRev != pair.Value)
+                _selectedMarkIds.Remove(pair.Key);
+        }
 
         if (_selectingMarks && marks.Length > 0)
         {
-            bool allSelected = _selectedMarkIds.Count == marks.Length;
+            bool allSelected = liveRevs.Count > 0 && _selectedMarkIds.Count == liveRevs.Count;
             var selectAll = OutlineButton(T(allSelected ? "전체 해제" : "전체 선택"), () =>
             {
                 if (allSelected) _selectedMarkIds.Clear();
-                else foreach (var id in liveIds) _selectedMarkIds.Add(id);
+                else
+                {
+                    _selectedMarkIds.Clear();
+                    foreach (var (mid, mrev) in liveRevs)
+                        if (!string.IsNullOrEmpty(mrev)) _selectedMarkIds[mid] = mrev;
+                }
                 RefreshSidePanel();
             });
             AutomationProperties.SetAutomationId(selectAll, "SelectAllMarks");
             var del = OutlineButton(_selectedMarkIds.Count > 0 ? T("삭제 (%lld)", _selectedMarkIds.Count) : T("삭제"),
-                () => _ = Safe(() => ConfirmDeleteMarksAsync(_selectedMarkIds.ToArray())));
+                () => _ = Safe(() => ConfirmDeleteMarksAsync(_selectedMarkIds.Keys.ToArray(), new Dictionary<string, string>(_selectedMarkIds, StringComparer.Ordinal))));
             del.IsEnabled = _selectedMarkIds.Count > 0;
             del.Foreground = Ui.Brush("AfterTakeAccentTextBrush");
             AutomationProperties.SetAutomationId(del, "DeleteSelectedMarks");
@@ -410,13 +451,14 @@ public sealed partial class MainWindow
         at.FontFamily = new FontFamily("Consolas");
         var words = Row(6, at);
         if (mark["source"]?.GetValue<string>() == "ai") words.Children.Add(Caption("AI"));
-        bool checkedForDelete = _selectingMarks && _selectedMarkIds.Contains(id);
+        bool checkedForDelete = _selectingMarks && _selectedMarkIds.ContainsKey(id);
 
         void OnRowClick()
         {
             if (_selectingMarks)
             {
-                if (!_selectedMarkIds.Remove(id)) _selectedMarkIds.Add(id);
+                if (!_selectedMarkIds.Remove(id) && mark["revision"]?.GetValue<string>() is { Length: > 0 } rev)
+                    _selectedMarkIds[id] = rev;
                 RefreshSidePanel();
                 return;
             }
@@ -458,7 +500,7 @@ public sealed partial class MainWindow
                 flyout.Items.Add(new MenuFlyoutSeparator());
                 flyout.Items.Add(MenuItem(
                     _selectedMarkIds.Count == 1 ? T("선택한 마커 삭제…") : T("선택한 마커 %lld개 삭제…", _selectedMarkIds.Count),
-                    () => ConfirmDeleteMarksAsync(_selectedMarkIds.ToArray())));
+                    () => ConfirmDeleteMarksAsync(_selectedMarkIds.Keys.ToArray(), new Dictionary<string, string>(_selectedMarkIds, StringComparer.Ordinal))));
             }
         }
         else
@@ -469,7 +511,7 @@ public sealed partial class MainWindow
                 {
                     _selectingMarks = true;
                     _selectedMarkIds.Clear();
-                    _selectedMarkIds.Add(id);
+                    if (mark["revision"]?.GetValue<string>() is { Length: > 0 } rev) _selectedMarkIds[id] = rev;
                     RefreshSidePanel();
                     return Task.CompletedTask;
                 }));

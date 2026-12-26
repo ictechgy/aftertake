@@ -9,6 +9,37 @@ use crate::error::{CoreError, Result};
 use crate::ffi::core::jobs::AppJob;
 use crate::ffi::core::{invalid, Core};
 
+fn check_runners_schema_version(path: &Path, bytes: &[u8]) -> Result<()> {
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(bytes) else {
+        return Ok(());
+    };
+    let Some(v) = map.get("schema_version") else {
+        return Ok(());
+    };
+    let file = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "stem_runners.json".into());
+    if let Some(n) = v.as_i64() {
+        if !(1..=crate::files::runners::SCHEMA_VERSION).contains(&n) {
+            return Err(CoreError::UnsupportedSchemaVersion {
+                file,
+                found: n,
+                supported: crate::files::runners::SCHEMA_VERSION,
+            });
+        }
+    } else if let Some(u) = v.as_u64() {
+        if u > crate::files::runners::SCHEMA_VERSION as u64 {
+            return Err(CoreError::UnsupportedSchemaVersion {
+                file,
+                found: i64::try_from(u).unwrap_or(i64::MAX),
+                supported: crate::files::runners::SCHEMA_VERSION,
+            });
+        }
+    }
+    Ok(())
+}
+
 impl Core {
     pub(super) fn run_engine(&self, args: Vec<String>, stdin: Option<String>, timeout_seconds: Option<f64>) -> Result<Value> {
         self.spawn_engine(self.next_job(), args, stdin, timeout_seconds)
@@ -21,6 +52,14 @@ impl Core {
 
     pub(super) fn list_stem_runners(&self) -> Result<Value> {
         let path = self.stem_runners_path();
+        crate::files::runners::ensure_no_symlink(&path)?;
+        match std::fs::read(&path) {
+            Ok(bytes) => check_runners_schema_version(&path, &bytes)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(json!({"runners": [], "path": path.to_string_lossy()}));
+            }
+            Err(e) => return Err(CoreError::io(&path, e)),
+        }
         let runners = crate::files::runners::load_runners(&path)?;
         Ok(json!({"runners": runners, "path": path.to_string_lossy()}))
     }
@@ -80,6 +119,7 @@ impl Core {
                 return Err(invalid("stem_runners_changed"));
             }
         }
+        check_runners_schema_version(&path, &bytes)?;
         match crate::files::runners::load_runners(&path) {
             Ok(_) => return Err(invalid("stem_runners_repaired")),
             Err(e @ CoreError::UnsupportedSchemaVersion { .. }) => return Err(e),
@@ -105,7 +145,13 @@ impl Core {
                 continue;
             }
             match crate::app::file_tx::move_file_exclusive(&path, &backup) {
-                Ok(()) => return Ok(json!({"backup": backup.to_string_lossy()})),
+                Ok(()) => {
+                    if std::fs::read(&backup).ok().as_deref() != Some(bytes.as_slice()) {
+                        let _ = crate::app::file_tx::move_file_exclusive(&backup, &path);
+                        return Err(invalid("stem_runners_changed"));
+                    }
+                    return Ok(json!({"backup": backup.to_string_lossy()}));
+                }
                 Err(e)
                     if e.kind() == std::io::ErrorKind::AlreadyExists
                         || matches!(e.raw_os_error(), Some(17 | 80 | 183)) =>

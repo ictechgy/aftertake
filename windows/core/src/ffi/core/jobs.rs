@@ -194,7 +194,19 @@ impl Core {
                 (id, root, mark_id)
             };
             let (id, root, mark_id) = next;
-            let _ = crate::app::file_tx::unarchive_candidate_on_disk(&root, &format!("cards-{mark_id}"));
+            let cid = format!("cards-{mark_id}");
+            match crate::app::file_tx::unarchive_candidate_on_disk(&root, &cid) {
+                Ok(_) => {
+                    let mut inner = self.lock();
+                    inner.pending_unarchive.retain(|(r, c)| !(r == &root && c == &cid));
+                }
+                Err(_) => {
+                    let mut inner = self.lock();
+                    if !inner.pending_unarchive.iter().any(|(r, c)| r == &root && c == &cid) {
+                        inner.pending_unarchive.push((root.clone(), cid));
+                    }
+                }
+            }
             let args = vec!["render".into(), root.to_string_lossy().into_owned(), mark_id];
             if self.spawn_engine(id, args, None, None).is_err() {
                 let mut inner = self.lock();
@@ -207,6 +219,26 @@ impl Core {
                 }
                 inner.detached_renders.retain(|q| q.active_job.is_some() || !q.pending_marks.is_empty());
             }
+        }
+    }
+
+    pub(super) fn retry_detached_unarchives(&self) {
+        let pending = {
+            let inner = self.lock();
+            if inner.pending_unarchive.is_empty() {
+                return;
+            }
+            inner.pending_unarchive.clone()
+        };
+        let mut succeeded = Vec::new();
+        for (root, cid) in pending {
+            if crate::app::file_tx::unarchive_candidate_on_disk(&root, &cid).is_ok() {
+                succeeded.push((root, cid));
+            }
+        }
+        if !succeeded.is_empty() {
+            let mut inner = self.lock();
+            inner.pending_unarchive.retain(|pair| !succeeded.iter().any(|s| s == pair));
         }
     }
 
@@ -313,10 +345,15 @@ impl Core {
                 }
             }
         }
-        for event in events.iter_mut().filter(|e| e["type"] == "engine_done") {
+        let mut unarchive_checks: Vec<(usize, PathBuf, String, bool)> = Vec::new();
+        for (idx, event) in events.iter_mut().enumerate().filter(|(_, e)| e["type"] == "engine_done") {
             let mut matched_session = false;
+            let mut event_root: Option<PathBuf> = None;
             if let Some(s) = inner.session.as_mut() {
                 matched_session = event["job"].as_u64().is_some_and(|id| s.app_jobs.contains_key(&id));
+                if matched_session {
+                    event_root = Some(s.root.clone());
+                }
                 Self::take_app_job(s, event);
             }
             if !matched_session {
@@ -324,12 +361,27 @@ impl Core {
                     for q in &mut inner.detached_renders {
                         if q.active_job == Some(id) {
                             q.active_job = None;
+                            event_root = Some(q.root.clone());
                             if let Some(mark_id) = q.active_mark_id.take() {
                                 event["app"] = json!("render");
                                 event["mark_id"] = json!(mark_id);
                             }
                             break;
                         }
+                    }
+                }
+            }
+            if event["app"] == "render" {
+                if let (Some(root), Some(mark_id)) = (event_root, event["mark_id"].as_str()) {
+                    let cid = format!("cards-{mark_id}");
+                    let still_pending_session = matched_session
+                        && inner
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.root == root && s.app.pending_unarchive.contains(&cid));
+                    let still_pending_detached = inner.pending_unarchive.iter().any(|(r, c)| r == &root && c == &cid);
+                    if still_pending_session || still_pending_detached {
+                        unarchive_checks.push((idx, root, cid, matched_session));
                     }
                 }
             }
@@ -342,6 +394,30 @@ impl Core {
             (!r.is_empty()).then_some((session_gen, r))
         });
         drop(inner);
+        if !unarchive_checks.is_empty() {
+            let mut cleared = Vec::new();
+            for (idx, root, cid, matched_session) in unarchive_checks {
+                match crate::app::file_tx::unarchive_candidate_on_disk(&root, &cid) {
+                    Ok(updated) => cleared.push((root, cid, matched_session, updated)),
+                    Err(e) => {
+                        events[idx]["unarchive_error"] = error_value(&e);
+                    }
+                }
+            }
+            if !cleared.is_empty() {
+                let mut inner = self.lock();
+                for (root, cid, _matched_session, _updated) in cleared {
+                    inner.pending_unarchive.retain(|(r, c)| !(r == &root && c == &cid));
+                    if let Some(s) = inner.session.as_mut().filter(|s| s.root == root) {
+                        s.app.pending_unarchive.remove(&cid);
+                        if _updated.is_some() {
+                            s.app.reload("app.json", &mut s.transport);
+                            s.absorb_own_writes();
+                        }
+                    }
+                }
+            }
+        }
         for wav in stale_wavs {
             let _ = std::fs::remove_file(wav);
         }

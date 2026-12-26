@@ -188,6 +188,7 @@ pub struct SongApp {
     pub(crate) marks_unreadable: bool,
     pub(crate) marks_dirty: bool,
     pub(crate) taken_ai_marks: BTreeMap<String, String>,
+    pub(crate) taken_ai_marks_on_disk: BTreeMap<String, String>,
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) numbers: BTreeMap<String, i64>,
     pub(crate) archived: BTreeSet<String>,
@@ -283,7 +284,8 @@ pub struct SongApp {
     pub(crate) mark_external_epoch: BTreeMap<String, u64>,
     /// Marks removed by reconciliation before playback cleanup has run on a `Deck`.
     pub(crate) pending_vanished_marks: BTreeSet<String>,
-    pub(crate) pending_vanished_was_open: bool,
+    pub(crate) pending_vanished_open_id: Option<String>,
+    pub(crate) pending_unarchive: BTreeSet<String>,
     pub(crate) deck_needs_sync: bool,
 }
 
@@ -312,6 +314,7 @@ impl SongApp {
             marks_unreadable: false,
             marks_dirty: false,
             taken_ai_marks: BTreeMap::new(),
+            taken_ai_marks_on_disk: BTreeMap::new(),
             candidates: Vec::new(),
             numbers: BTreeMap::new(),
             archived: BTreeSet::new(),
@@ -385,7 +388,8 @@ impl SongApp {
             mark_drag_start: BTreeMap::new(),
             mark_external_epoch: BTreeMap::new(),
             pending_vanished_marks: BTreeSet::new(),
-            pending_vanished_was_open: false,
+            pending_vanished_open_id: None,
+            pending_unarchive: BTreeSet::new(),
             deck_needs_sync: false,
         }
     }
@@ -518,7 +522,10 @@ impl SongApp {
             }
         }
         let same_root = self.shown_root.as_deref() == Some(dir);
+        let prev_marks = if same_root { self.marks.clone() } else { Vec::new() };
         let prev_on_disk = if same_root { self.marks_on_disk.clone() } else { Vec::new() };
+        let prev_taken = if same_root { self.taken_ai_marks.clone() } else { BTreeMap::new() };
+        let prev_taken_on_disk = if same_root { self.taken_ai_marks_on_disk.clone() } else { BTreeMap::new() };
         self.files = Some(f);
         self.root = Some(dir.to_path_buf());
         self.meta = Some(meta);
@@ -551,7 +558,10 @@ impl SongApp {
         }
         self.reload_lyrics();
         if same_root {
+            self.marks = if force { prev_on_disk.clone() } else { prev_marks };
             self.marks_on_disk = prev_on_disk;
+            self.taken_ai_marks = if force { prev_taken_on_disk.clone() } else { prev_taken };
+            self.taken_ai_marks_on_disk = prev_taken_on_disk;
             self.reload_marks();
         } else {
             self.reload_marks_inner(true);
@@ -595,6 +605,7 @@ impl SongApp {
         self.marks.clear();
         self.lyrics_offset = 0.0;
         self.taken_ai_marks.clear();
+        self.taken_ai_marks_on_disk.clear();
         self.marks_unreadable = false;
         self.marks_dirty = false;
         self.marks_on_disk.clear();
@@ -632,7 +643,8 @@ impl SongApp {
         self.line_spans.clear();
         self.mark_drag_start.clear();
         self.pending_vanished_marks.clear();
-        self.pending_vanished_was_open = false;
+        self.pending_vanished_open_id = None;
+        self.pending_unarchive.clear();
         self.deck_needs_sync = false;
     }
 
@@ -735,6 +747,9 @@ impl SongApp {
         if !changed.contains(&"ai_marks.json") && stopped && !self.marks_unreadable {
             self.reload_ai_marks();
         }
+        if !self.pending_unarchive.is_empty() {
+            self.retry_pending_unarchives();
+        }
         changed
     }
 
@@ -746,8 +761,7 @@ impl SongApp {
             "candidates.json" => self.reload_candidates(deck),
             "marks.json" => {
                 self.reload_marks();
-                self.push_mark_to_deck(deck);
-                self.apply_band(deck);
+                self.sync_deck(deck);
             }
             "app.json" => self.reload_settings(),
             "checkup.json" => self.reload_checkup(),
@@ -760,8 +774,7 @@ impl SongApp {
             "codec.json" => self.reload_codec(deck),
             "ai_marks.json" => {
                 self.reload_ai_marks();
-                self.push_mark_to_deck(deck);
-                self.apply_band(deck);
+                self.sync_deck(deck);
             }
             _ => {}
         }
@@ -806,6 +819,9 @@ impl SongApp {
     fn reload_settings(&mut self) {
         let s: AppSettingsFile = self.read("app.json").unwrap_or_default();
         self.apply_loaded_settings(s, true);
+        if !self.pending_unarchive.is_empty() {
+            self.retry_pending_unarchives();
+        }
     }
 
     fn apply_loaded_settings(&mut self, s: AppSettingsFile, force_rebuild: bool) {
@@ -825,45 +841,77 @@ impl SongApp {
 
     /// Reads `app.json` under `.app-write.lock`, mutates only the caller's fields,
     /// publishes conditionally, and mirrors the resulting disk document into memory.
-    pub(crate) fn mutate_settings(&mut self, mut mutate: impl FnMut(&mut AppSettingsFile) -> bool) -> bool {
+    pub(crate) fn mutate_settings(&mut self, mut mutate: impl FnMut(&mut AppSettingsFile) -> bool) -> Result<bool> {
         let Some(root) = self.root.clone() else {
-            return false;
+            return Ok(false);
         };
         if self.files.is_none() {
             let mut next = self.settings.clone();
             if mutate(&mut next) {
                 self.apply_loaded_settings(next, false);
-                return true;
+                return Ok(true);
             }
-            return false;
+            return Ok(false);
         }
-        match file_tx::update_app_settings_on_disk(&root, mutate) {
-            Ok((written, disk)) => {
-                if written {
-                    if let Some(files_mut) = self.files.as_mut() {
-                        files_mut.mark_seen("app.json");
-                    }
-                }
-                self.apply_loaded_settings(disk, false);
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    /// Removes a candidate ID from `archived_candidates` on disk while preserving other fields.
-    pub(crate) fn unarchive_candidate_for_render(&mut self, candidate_id: &str) {
-        if self.files.is_none() {
-            self.archived.remove(candidate_id);
-            return;
-        }
-        let Some(root) = self.root.clone() else { return };
-        if let Ok(Some(disk)) = file_tx::unarchive_candidate_on_disk(&root, candidate_id) {
+        let (written, disk) = file_tx::update_app_settings_on_disk(&root, mutate)?;
+        if written {
             if let Some(files_mut) = self.files.as_mut() {
                 files_mut.mark_seen("app.json");
             }
-            self.apply_loaded_settings(disk, false);
         }
+        self.apply_loaded_settings(disk, false);
+        if !self.pending_unarchive.is_empty() {
+            self.retry_pending_unarchives();
+        }
+        Ok(written)
+    }
+
+    /// Removes a candidate ID from `archived_candidates` on disk while preserving other fields.
+    pub(crate) fn unarchive_candidate_for_render(&mut self, candidate_id: &str) -> Result<bool> {
+        if self.files.is_none() {
+            let removed = self.archived.remove(candidate_id);
+            self.pending_unarchive.remove(candidate_id);
+            return Ok(removed);
+        }
+        let Some(root) = self.root.clone() else {
+            return Ok(false);
+        };
+        match file_tx::unarchive_candidate_on_disk(&root, candidate_id) {
+            Ok(Some(disk)) => {
+                if let Some(files_mut) = self.files.as_mut() {
+                    files_mut.mark_seen("app.json");
+                }
+                self.apply_loaded_settings(disk, false);
+                self.pending_unarchive.remove(candidate_id);
+                Ok(true)
+            }
+            Ok(None) => {
+                self.pending_unarchive.remove(candidate_id);
+                Ok(false)
+            }
+            Err(e) => {
+                self.pending_unarchive.insert(candidate_id.to_string());
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) fn retry_pending_unarchives(&mut self) {
+        if self.pending_unarchive.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = self.pending_unarchive.iter().cloned().collect();
+        for id in ids {
+            let _ = self.unarchive_candidate_for_render(&id);
+        }
+    }
+
+    pub(crate) fn take_pending_unarchives(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_unarchive).into_iter().collect()
+    }
+
+    pub(crate) fn adopt_pending_unarchives(&mut self, ids: Vec<String>) {
+        self.pending_unarchive.extend(ids);
     }
 
     /// Updates `self.settings.master` atomically against the current `app.json` on disk.
@@ -1017,31 +1065,43 @@ impl SongApp {
 
     /// 가사 타이밍: the words move by `delta` seconds (app.json `lyrics_offset`); the marks stay where they are
     /// and only the words they are described by follow.
-    pub fn nudge_lyrics(&mut self, delta: f64) {
+    pub fn try_nudge_lyrics(&mut self, delta: f64) -> Result<bool> {
         if self.meta.is_none() || !delta.is_finite() {
-            return;
+            return Ok(false);
         }
-        if self.mutate_settings(|disk| {
+        let wrote = self.mutate_settings(|disk| {
             disk.lyrics_offset = round_to(disk.lyrics_offset + delta, 3);
             true
-        }) {
+        })?;
+        if wrote {
             self.say(Text::with("가사 오프셋 %+.2f초", vec![Arg::Float(self.lyrics_offset)]));
         }
+        Ok(wrote)
     }
 
-    pub fn reset_lyrics_offset(&mut self) {
+    pub fn nudge_lyrics(&mut self, delta: f64) {
+        let _ = self.try_nudge_lyrics(delta);
+    }
+
+    pub fn try_reset_lyrics_offset(&mut self) -> Result<bool> {
         if self.meta.is_none() {
-            return;
+            return Ok(false);
         }
-        if self.mutate_settings(|disk| {
+        let wrote = self.mutate_settings(|disk| {
             if disk.lyrics_offset == 0.0 {
                 return false;
             }
             disk.lyrics_offset = 0.0;
             true
-        }) {
+        })?;
+        if wrote {
             self.say(Text::with("가사 오프셋 %+.2f초", vec![Arg::Float(self.lyrics_offset)]));
         }
+        Ok(wrote)
+    }
+
+    pub fn reset_lyrics_offset(&mut self) {
+        let _ = self.try_reset_lyrics_offset();
     }
 
     pub fn lyrics_offset(&self) -> f64 {
@@ -1170,6 +1230,7 @@ impl SongApp {
                     self.marks.clear();
                 }
                 self.marks_on_disk.clear();
+                self.taken_ai_marks_on_disk.clear();
                 self.note_vanished_marks(&before_marks);
                 if !initial && self.marks != before_marks {
                     self.deck_needs_sync = true;
@@ -1183,6 +1244,7 @@ impl SongApp {
             // the file that did not read was moved away: the marks kept meanwhile are the only copy
             self.marks_unreadable = false;
             self.marks_on_disk.clear();
+            self.taken_ai_marks_on_disk.clear();
             self.marks_dirty = true;
             if !self.write_marks() {
                 return;
@@ -1204,15 +1266,14 @@ impl SongApp {
         self.marks_unreadable = false;
         self.marks = merged;
         self.marks_on_disk = file.marks.clone();
-        // a receipt is never taken back: one this app wrote stays even if the file lost it
-        for (k, v) in file.taken_ai_marks.clone().unwrap_or_default() {
-            self.taken_ai_marks.entry(k).or_insert(v);
-        }
+        let disk_taken = file.taken_ai_marks.clone().unwrap_or_default();
+        self.taken_ai_marks = merge_taken_ai_marks(&self.taken_ai_marks_on_disk, &self.taken_ai_marks, &disk_taken);
+        self.taken_ai_marks_on_disk = disk_taken.clone();
         self.note_vanished_marks(&before_marks);
         if !initial && self.marks != before_marks {
             self.deck_needs_sync = true;
         }
-        if preserve_dirty && (self.marks != file.marks || self.taken_ai_marks != file.taken_ai_marks.clone().unwrap_or_default()) {
+        if preserve_dirty && (self.marks != file.marks || self.taken_ai_marks != disk_taken) {
             self.marks_dirty = true;
             self.write_marks();
         } else if had_unsaved {
@@ -1229,7 +1290,7 @@ impl SongApp {
         for m in before {
             if !self.marks.iter().any(|cur| cur.id == m.id) {
                 if self.selected_mark_id.as_deref() == Some(m.id.as_str()) {
-                    self.pending_vanished_was_open = true;
+                    self.pending_vanished_open_id = Some(m.id.clone());
                 }
                 self.pending_vanished_marks.insert(m.id.clone());
                 self.deck_needs_sync = true;
@@ -1281,9 +1342,9 @@ impl SongApp {
                     self.marks_on_disk = disk.marks;
                     changed = true;
                 }
-                for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
-                    self.taken_ai_marks.entry(key).or_insert(value);
-                }
+                let disk_taken = disk.taken_ai_marks.unwrap_or_default();
+                self.taken_ai_marks = merge_taken_ai_marks(&self.taken_ai_marks_on_disk, &self.taken_ai_marks, &disk_taken);
+                self.taken_ai_marks_on_disk = disk_taken;
                 if changed {
                     self.note_vanished_marks(&before_marks);
                     if self.marks != before_marks {
@@ -1303,6 +1364,7 @@ impl SongApp {
                     }
                     self.after_marks_changed();
                 }
+                self.taken_ai_marks_on_disk.clear();
             }
         }
     }
@@ -1357,9 +1419,9 @@ impl SongApp {
                             }
                             self.after_marks_changed();
                         }
-                        for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
-                            self.taken_ai_marks.entry(key).or_insert(value);
-                        }
+                        let disk_taken = disk.taken_ai_marks.unwrap_or_default();
+                        self.taken_ai_marks = merge_taken_ai_marks(&self.taken_ai_marks_on_disk, &self.taken_ai_marks, &disk_taken);
+                        self.taken_ai_marks_on_disk = disk_taken;
                         extra = disk.extra;
                     }
                     None => {
@@ -1373,6 +1435,7 @@ impl SongApp {
                             }
                             self.after_marks_changed();
                         }
+                        self.taken_ai_marks_on_disk.clear();
                     }
                 }
                 let mut file = self.marks_file();
@@ -1380,6 +1443,7 @@ impl SongApp {
                 match file_tx::publish_json_if_unchanged(&marks_path, "marks.json", before.as_deref(), &file) {
                     Ok(file_tx::PublishOutcome::Published) => {
                         self.marks_on_disk = self.marks.clone();
+                        self.taken_ai_marks_on_disk = self.taken_ai_marks.clone();
                         self.marks_dirty = false;
                         if let Some(f) = self.files.as_mut() {
                             f.mark_seen("marks.json");
@@ -1393,7 +1457,10 @@ impl SongApp {
             Ok(WriteTx::WriteError)
         });
         match tx {
-            Ok(WriteTx::Written) => true,
+            Ok(WriteTx::Written) => {
+                self.render_waiting();
+                true
+            }
             Ok(WriteTx::DecodeError) => {
                 // Reload outside `.app-write.lock` so recovery writes cannot re-enter the lock.
                 self.reload_marks();
@@ -1418,12 +1485,47 @@ impl SongApp {
 
     /// Before an engine run that reads marks.json: write it, or say why the run does not start.
     pub(crate) fn marks_written(&mut self) -> bool {
+        if !self.marks_unreadable && !self.has_unsaved_marks() {
+            if let Some(files) = self.files.as_ref() {
+                if let Ok(Some(d)) = files.read_checked::<MarksFile>("marks.json") {
+                    if d.marks == self.marks && d.taken_ai_marks.unwrap_or_default() == self.taken_ai_marks {
+                        return true;
+                    }
+                }
+            }
+        }
         if self.write_marks() {
             return true;
         }
         let key = if self.marks_unreadable { "marks.json을 읽지 못해 저장을 멈췄어요" } else { "marks.json을 저장하지 못했어요" };
         self.say_key(key);
         false
+    }
+
+    pub(crate) fn has_deferred_renders(&self) -> bool {
+        !self.render_after_stop.is_empty()
+    }
+
+    pub(crate) fn retry_deferred_renders(&mut self) {
+        if self.render_after_stop.is_empty() {
+            return;
+        }
+        if self.marks_unreadable {
+            let can_retry = self
+                .files
+                .as_ref()
+                .is_some_and(|f| !f.exists("marks.json") || f.read::<MarksFile>("marks.json").is_some());
+            if !can_retry {
+                return;
+            }
+            self.reload_marks();
+            if self.marks_unreadable {
+                return;
+            }
+        }
+        if !self.render_after_stop.is_empty() && (!self.has_unsaved_marks() || self.write_marks()) {
+            self.render_waiting();
+        }
     }
 
     pub(crate) fn reload_candidates(&mut self, deck: &mut dyn Deck) {
@@ -1511,10 +1613,10 @@ impl SongApp {
     }
 
     pub fn sync_deck(&mut self, deck: &mut dyn Deck) {
-        if !self.pending_vanished_marks.is_empty() {
+        if !self.pending_vanished_marks.is_empty() || self.pending_vanished_open_id.is_some() {
             let vanished = std::mem::take(&mut self.pending_vanished_marks);
-            let was_open = std::mem::take(&mut self.pending_vanished_was_open);
-            self.cleanup_deleted_playback(&vanished, was_open.then_some("vanished"), deck);
+            let was_open_id = std::mem::take(&mut self.pending_vanished_open_id);
+            self.cleanup_deleted_playback(&vanished, was_open_id.as_deref(), deck);
         }
         self.push_mark_to_deck(deck);
         self.apply_band(deck);
@@ -1522,7 +1624,7 @@ impl SongApp {
     }
 
     pub fn sync_deck_if_needed(&mut self, deck: &mut dyn Deck) {
-        if self.deck_needs_sync || !self.pending_vanished_marks.is_empty() {
+        if self.deck_needs_sync || !self.pending_vanished_marks.is_empty() || self.pending_vanished_open_id.is_some() {
             self.sync_deck(deck);
         }
     }
@@ -1711,7 +1813,27 @@ pub fn round_to(x: f64, places: i32) -> f64 {
 /// read or was written (`AppModel.mergeAfterStop`). A mark the file changed since (or added) is taken as the
 /// file has it; one the file left as it was is the app's (its edit, or gone when the app deleted it); marks the
 /// app added keep their place in time unless the file has one with that id or on that spot.
+pub(crate) fn merge_taken_ai_marks(
+    base: &BTreeMap<String, String>,
+    mine: &BTreeMap<String, String>,
+    disk: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut out = mine.clone();
+    for (k, disk_v) in disk {
+        let should_take = !mine.contains_key(k)
+            || base.get(k) == mine.get(k)
+            || base.get(k).is_some_and(|bv| bv != disk_v);
+        if should_take {
+            out.insert(k.clone(), disk_v.clone());
+        }
+    }
+    out
+}
+
 pub fn merge_after_stop(base: &[Mark], mine: &[Mark], file: &[Mark]) -> Vec<Mark> {
+    if file == base {
+        return mine.to_vec();
+    }
     let mut before: BTreeMap<&str, &Mark> = BTreeMap::new();
     for m in base {
         before.entry(m.id.as_str()).or_insert(m);
@@ -1732,11 +1854,16 @@ pub fn merge_after_stop(base: &[Mark], mine: &[Mark], file: &[Mark]) -> Vec<Mark
         }
     }
     for m in mine {
-        if before.contains_key(m.id.as_str()) || out.iter().any(|o| o.id == m.id || marks::is_same_spot(o, m)) {
+        if before.contains_key(m.id.as_str())
+            || out.iter().any(|o| o.id == m.id || (!before.contains_key(o.id.as_str()) && marks::is_same_spot(o, m)))
+        {
             continue;
         }
         let at = out.iter().position(|o| o.start > m.start).unwrap_or(out.len());
         out.insert(at, m.clone());
+    }
+    if !out.windows(2).all(|w| w[0].start <= w[1].start) {
+        out.sort_by(|a, b| a.start.total_cmp(&b.start));
     }
     out
 }

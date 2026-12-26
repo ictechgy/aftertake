@@ -512,7 +512,7 @@ impl SongApp {
     }
 
     /// Dismisses a suggestion (`app.json`), stopping playback preview if auditioning its span.
-    pub fn dismiss_suggestion(&mut self, suggestion_id: &str, deck: &mut dyn Deck) -> bool {
+    pub fn try_dismiss_suggestion(&mut self, suggestion_id: &str, deck: &mut dyn Deck) -> crate::error::Result<bool> {
         let span = self
             .searches
             .iter()
@@ -520,7 +520,7 @@ impl SongApp {
             .find(|s| s.id == suggestion_id)
             .map(|s| (s.start, s.end));
         let Some((start, end)) = span else {
-            return false;
+            return Ok(false);
         };
         let mut changed = false;
         let wrote = self.mutate_settings(|disk| {
@@ -531,14 +531,18 @@ impl SongApp {
                 changed = true;
             }
             changed
-        });
+        })?;
         if !wrote {
-            return false;
+            return Ok(false);
         }
         if self.is_hearing(start, end) {
             self.set_selection(None, deck);
         }
         self.say_key("목록에서 제외함");
-        true
+        Ok(true)
+    }
+
+    pub fn dismiss_suggestion(&mut self, suggestion_id: &str, deck: &mut dyn Deck) -> bool {
+        self.try_dismiss_suggestion(suggestion_id, deck).unwrap_or(false)
     }
 }

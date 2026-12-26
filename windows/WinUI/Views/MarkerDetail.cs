@@ -34,13 +34,14 @@ public sealed partial class MainWindow
 
     /// <summary>The memo as typed, given to the core when it was changed. Called when the box loses focus,
     /// before AI request/copy actions, and before the page, project or window closes.</summary>
-    private void CommitNoteDraft()
+    private string? CommitNoteDraft()
     {
-        if (_note is not var (mark, box, saved) || _projectDir is null) return;
+        if (_note is not var (mark, box, saved) || _projectDir is null) return null;
         string text = Typed(box);
-        if (text == saved) return;
+        if (text == saved) return null;
         _note = (mark, box, text);
         Send(() => _core.SetNote(mark, text));
+        return mark;
     }
 
     /// <summary>The open marker's fix that plays now, or null (also while only the difference plays: it is that fix's).</summary>

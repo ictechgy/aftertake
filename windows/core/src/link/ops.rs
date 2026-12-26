@@ -545,8 +545,10 @@ fn apply_open_op(app: &mut SongApp, deck: &mut dyn Deck, op: &LinkOp, dir: &Path
             if app.mark(&id).and_then(|m| m.chosen_candidate_id.as_deref()) == Some(cid.as_str()) {
                 return rejected(op, Some(&id), "candidate_chosen");
             }
-            app.archive(&[cid]);
-            applied(op, Some(&id))
+            match app.try_archive(&[cid]) {
+                Ok(_) => applied(op, Some(&id)),
+                Err(_) => rejected(op, Some(&id), "settings_write_failed"),
+            }
         }
         LinkOpType::RequestAI => {
             let Some(id) = id else { return not_found() };
@@ -740,5 +742,80 @@ mod tests {
         let receipts_on_disk = read_receipts(&f).unwrap();
         assert!(!receipts_on_disk.applied_ops.contains_key("phone:op-m-busy"));
         assert!(!receipts_on_disk.applied_ops.contains_key("phone:op-m-unreadable"));
+    }
+
+    #[test]
+    fn archive_candidate_failure_is_rejected_without_receipt_so_retry_applies() {
+        let temp = crate::files::atomic::testdir::TestDir::new("link-ops-archive-fail");
+        let root = temp.path().join("song");
+        std::fs::create_dir_all(&root).unwrap();
+        let meta = ProjectMeta {
+            title: "Song".into(),
+            slug: "song".into(),
+            audio: "audio.wav".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            duration: 120.0,
+            audio_sha256: None,
+            kind: None,
+            linked_beat: None,
+            source: None,
+            schema_version: Some(1),
+            extra: Extra::new(),
+        };
+        let mut f = ProjectFiles::new(&root);
+        f.write("project.json", &meta).unwrap();
+        let m = Mark {
+            id: "m1".into(),
+            start: 1.0,
+            end: 2.0,
+            kind: MarkKind::Noise,
+            note: String::new(),
+            amount: MarkAmount::Normal,
+            keep: vec!["melody".into()],
+            anchor: None,
+            status: "open".into(),
+            chosen_candidate_id: None,
+            created: iso::now(),
+            updated: iso::now(),
+            requested: None,
+            fmin: None,
+            fmax: None,
+            chain: None,
+            stem: None,
+            pitch: None,
+            pitch_part: None,
+            harmonics: None,
+            source: None,
+            extra: Extra::new(),
+        };
+        f.write("marks.json", &MarksFile::new(vec![m])).unwrap();
+        std::fs::create_dir_all(root.join("candidates")).unwrap();
+        std::fs::write(root.join("candidates/c1.wav"), b"wav").unwrap();
+        f.write(
+            "candidates.json",
+            &serde_json::json!({"schema_version":1,"candidates":[{"id":"c1","mark_id":"m1","file":"candidates/c1.wav","label":"Fix","created":iso::now()}]}),
+        )
+        .unwrap();
+        let mut app = SongApp::new();
+        let mut deck = crate::app::test_support::deck();
+        app.open(&root, &mut deck).unwrap();
+
+        std::fs::write(root.join("app.json"), b"{broken").unwrap();
+        let req: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [{"op_id": "arch-1", "type": "archive_candidate", "mark_id": "m1", "candidate_id": "c1"}]
+        }))
+        .unwrap();
+        let failed = apply_open(&mut app, &mut deck, &root, &req, false).unwrap();
+        assert_eq!(failed.response.receipts[0].status, "rejected");
+        assert_eq!(failed.response.receipts[0].reason.as_deref(), Some("settings_write_failed"));
+        assert!(!read_receipts(&f).unwrap().applied_ops.contains_key("phone:arch-1"));
+
+        // Repair app.json and replay the same op_id: now it applies cleanly.
+        std::fs::write(root.join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0}"#).unwrap();
+        let ok = apply_open(&mut app, &mut deck, &root, &req, false).unwrap();
+        assert_eq!(ok.response.receipts[0].status, "applied");
+        assert!(archived_in(&root).contains("c1"));
     }
 }

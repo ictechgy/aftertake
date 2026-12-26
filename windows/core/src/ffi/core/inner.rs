@@ -32,6 +32,7 @@ pub(super) struct Session {
     pub(super) transport: Transport,
     /// when the project's files were last looked at
     pub(super) looked: Instant,
+    pub(super) last_deferred_retry: Instant,
     pub(super) peaks: HashMap<usize, (Pcm, Arc<Peaks>)>,
     pub(super) spectrograms: HashMap<usize, (Pcm, Arc<Spectrogram>)>,
     /// the song screen: markers, fixes, folds, undo (`AppModel` on the Mac)
@@ -116,6 +117,7 @@ pub(super) struct Inner {
     pub(super) engine: Option<Engine>,
     pub(super) seq: u64,
     pub(super) detached_renders: Vec<DetachedRenderQueue>,
+    pub(super) pending_unarchive: Vec<(PathBuf, String)>,
 }
 
 /// Lock order: transition, project writer, then Inner. Never wait for a writer while

@@ -423,6 +423,14 @@ internal static partial class Program
             File.WriteAllText(runnersPath, "{\"schema_version\":99,\"runners\":[]}");
             Check(Refuses(() => runnerCore.ResetStemRunners(), "unsupported_schema_version") && File.Exists(runnersPath),
                 "ResetStemRunners refuses newer schema version");
+            foreach (string futureJson in new[] { "{\"schema_version\":2,\"future\":true,\"runners\":[]}", "{\"schema_version\":2,\"runners\":{\"id\":\"x\"}}" })
+            {
+                File.WriteAllText(runnersPath, futureJson);
+                Check(Refuses(() => runnerCore.ListStemRunners(), "unsupported_schema_version")
+                    && Refuses(() => runnerCore.ResetStemRunners(), "unsupported_schema_version")
+                    && File.ReadAllText(runnersPath) == futureJson,
+                    "List/ResetStemRunners refuse future schema with unknown fields or object runners");
+            }
             File.WriteAllText(runnersPath, "{bad");
             string? badSha = StemRunnerRecovery.TryHashFile(runnersPath);
             Check(badSha is { Length: 64 } && Refuses(() => runnerCore.ResetStemRunners("0000"), "invalid_argument") && File.Exists(runnersPath),

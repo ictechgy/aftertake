@@ -477,11 +477,11 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             json!({})
         }
         C::Archive { ids } => {
-            app.archive(&ids);
+            app.try_archive(&ids)?;
             json!({})
         }
         C::Unarchive { ids } => {
-            app.unarchive(&ids);
+            app.try_unarchive(&ids)?;
             json!({})
         }
         C::Undo => json!({"done": app.undo_step(deck)}),
@@ -624,15 +624,15 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
         }
         C::AcceptFinding { id, note } => json!({"mark_id": app.accept_finding(&id, note.as_deref(), deck)}),
         C::DismissFinding { id } => {
-            app.dismiss_finding(&id);
+            app.try_dismiss_finding(&id)?;
             json!({})
         }
         C::ShowFindingAgain { id } => {
-            app.show_finding_again(&id);
+            app.try_show_finding_again(&id)?;
             json!({})
         }
         C::ResetDismissedFindings => {
-            app.reset_dismissed_findings();
+            app.try_reset_dismissed_findings()?;
             json!({})
         }
         C::FindSimilar { mark } => json!({"started": app.find_similar(&mark)}),
@@ -643,7 +643,7 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             if id.trim().is_empty() {
                 return Err(invalid("DismissSuggestion needs a suggestion id"));
             }
-            json!({"dismissed": app.dismiss_suggestion(&id, deck)})
+            json!({"dismissed": app.try_dismiss_suggestion(&id, deck)?})
         }
         C::FindDonors { mark } => json!({"started": app.find_donors(&mark)}),
         C::UseDonor { mark, id } => json!({"used": app.use_donor_by_id(&mark, &id)}),
@@ -734,11 +734,11 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             json!({"out_of_date": app.master_out_of_date()})
         }
         C::NudgeLyrics { delta } => {
-            app.nudge_lyrics(finite("delta", delta)?);
+            app.try_nudge_lyrics(finite("delta", delta)?)?;
             json!({"offset": app.lyrics_offset()})
         }
         C::ResetLyricsOffset => {
-            app.reset_lyrics_offset();
+            app.try_reset_lyrics_offset()?;
             json!({"offset": app.lyrics_offset()})
         }
         C::ReleaseChecklist { similar_matches } => app.checklist_json(similar_matches),
