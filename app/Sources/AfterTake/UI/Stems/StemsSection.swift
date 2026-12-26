@@ -141,7 +141,7 @@ struct StemsSection: View {
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(Color(Theme.ink))
                                 .lineLimit(1)
-                                .truncationMode(.middle)
+                                .truncationMode(.tail)
                             Spacer(minLength: 4)
                             if let pctLabel {
                                 Text(verbatim: pctLabel)
@@ -156,11 +156,23 @@ struct StemsSection: View {
                             .foregroundStyle(Color(Theme.sub))
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
-                        if let job, job.cancellable {
-                            HStack {
+                        if job?.cancellable == true || model.activeStemsTimeHintLabel != nil {
+                            HStack(spacing: 8) {
+                                if let timeHint = model.activeStemsTimeHintLabel {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 11, weight: .medium))
+                                        Text(verbatim: timeHint)
+                                            .font(Theme.digits(11.5, weight: .medium))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(Color(Theme.sub))
+                                }
                                 Spacer(minLength: 0)
-                                Button("분리 취소") { model.cancelJob(job.id) }
-                                    .buttonStyle(OutlineButtonStyle())
+                                if let job, job.cancellable {
+                                    Button("분리 취소") { model.cancelJob(job.id) }
+                                        .buttonStyle(OutlineButtonStyle())
+                                }
                             }
                             .padding(.top, 2)
                         }
@@ -351,6 +363,12 @@ struct StemSplitForm: View {
 
     var body: some View {
         let canSix = SetupGuideSheet.isAppleSilicon
+        let target: StemEstimateTarget = switch count {
+        case .two: .localVocals
+        case .four: .localFour(model: model.stemFourModel)
+        case .six: .localSix
+        }
+        let estimate = model.stemTimeEstimate(for: target)
         VStack(alignment: .leading, spacing: 12) {
             if !flat {
                 Text("몇 개로 나눌까요?")
@@ -369,6 +387,14 @@ struct StemSplitForm: View {
             if count == .four {
                 modelRow
             }
+            HStack(spacing: 5) {
+                Image(systemName: "clock")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text(verbatim: estimate.formSummaryText)
+                    .font(.system(size: 12))
+            }
+            .foregroundStyle(Color(Theme.sub))
+            .fixedSize(horizontal: false, vertical: true)
             Button("이대로 나누기") {
                 model.pendingStemAction = Self.pendingAction(for: count)
             }

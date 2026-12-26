@@ -191,6 +191,8 @@ extension AppModel {
                 p.terminate()
             }
             activeJobs.removeAll { $0.id == id }
+            activeStemEstimateLabels.removeValue(forKey: id)
+            if stemProgressTiming?.jobID == id { stemProgressTiming = nil }
         }
         projectJobIDs.removeAll()
     }
@@ -207,7 +209,12 @@ extension AppModel {
 
     private func updateJobDetail(_ id: UUID, _ line: String) {
         guard let i = activeJobs.firstIndex(where: { $0.id == id }) else { return }
-        if activeJobs[i].detail != line { activeJobs[i].detail = line }
+        if activeJobs[i].detail != line {
+            activeJobs[i].detail = line
+            if activeJobs[i].kind == .stems && !cancelledJobIDs.contains(id) {
+                observeStemJobProgress(jobID: id, detail: line)
+            }
+        }
     }
 
     @discardableResult
@@ -215,6 +222,7 @@ extension AppModel {
         kind: AppJob.Kind,
         title: String,
         initialDetail: String? = nil,
+        initialEstimateHint: String? = nil,
         args: [String],
         extraEnv: [String: String] = [:],
         cancellable: Bool = true,
@@ -235,6 +243,12 @@ extension AppModel {
         dismissError()
         let jobID = UUID()
         activeJobs.append(AppJob(id: jobID, kind: kind, title: title, detail: initialDetail, cancellable: cancellable))
+        if kind == .stems {
+            if let initialEstimateHint {
+                activeStemEstimateLabels[jobID] = initialEstimateHint
+            }
+            observeStemJobProgress(jobID: jobID, detail: initialDetail)
+        }
         if projectFiles != nil { projectJobIDs.insert(jobID) }
 
         let p = Process()
@@ -339,6 +353,8 @@ extension AppModel {
                 self.runningProcesses.removeValue(forKey: jobID)
                 self.projectJobIDs.remove(jobID)
                 self.activeJobs.removeAll { $0.id == jobID }
+                self.activeStemEstimateLabels.removeValue(forKey: jobID)
+                if self.stemProgressTiming?.jobID == jobID { self.stemProgressTiming = nil }
                 let cancelled = self.cancelledJobIDs.remove(jobID) != nil
                 if let projectFiles, self.files !== projectFiles, self.beat?.files !== projectFiles { return }
                 done(ok && !cancelled, cancelled, text)

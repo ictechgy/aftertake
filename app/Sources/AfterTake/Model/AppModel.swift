@@ -84,11 +84,20 @@ final class AppModel: ObservableObject {
     /// 악기별 소리 (stems.json): the parts, which are loaded, and what the user is listening to.
     @Published var stems: StemsFile?
     /// A local split (stems-local) running.
-    @Published var splittingStems = false
+    @Published var splittingStems = false {
+        didSet {
+            if !splittingStems {
+                stemProgressTiming = nil
+                activeStemEstimateLabels.removeAll()
+            }
+        }
+    }
     /// A local AI split (engine `stems-local`, which may download its model first) is running: the one stem job
     /// the 스템 다운로드 안내 is about (not 이전 스템 되돌리기 or a custom runner, which also set `splittingStems`).
     @Published var localModelSplitRunning = false
     @Published var localSplitMode: String? = nil
+    @Published var stemProgressTiming: StemProgressTiming? = nil
+    @Published var activeStemEstimateLabels: [UUID: String] = [:]
     @Published var vocalRetakeMark: Mark?
     /// A MIDI import running.
     @Published var importingMIDI = false

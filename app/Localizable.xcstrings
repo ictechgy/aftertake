@@ -439,6 +439,28 @@
         }
       }
     },
+    "%@ 분리 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Separating with %@…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ で分離中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在使用 %@ 分离…"
+          }
+        }
+      }
+    },
     "%@ 스케일 음을 밝게 표시해요": {
       "localizations": {
         "en": {
@@ -2731,6 +2753,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "第 %lld 步，共 3 步"
+          }
+        }
+      }
+    },
+    "3분 곡 기준 예상 소요 시간: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated for a 3-min song: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3分曲基準の予想所要時間: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3 分钟歌曲预计用时：%@"
           }
         }
       }
@@ -12262,6 +12306,28 @@
         }
       }
     },
+    "곧 완료": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Almost done"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まもなく完了"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "即将完成"
+          }
+        }
+      }
+    },
     "곧게": {
       "localizations": {
         "en": {
@@ -21763,6 +21829,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "需逐个确认模型权重许可 · 首次安装需要 Xcode Command Line Tools"
+          }
+        }
+      }
+    },
+    "모델이 이미 이 Mac에 캐시되어 바로 시작해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model is already cached on this Mac, so separation starts right away"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデルはこの Mac にキャッシュ済みのためすぐ開始します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型已缓存在此 Mac 上，可立即开始"
           }
         }
       }
@@ -31452,6 +31540,28 @@
         }
       }
     },
+    "스템 설정 열기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open stem settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ステム設定を開く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开分轨设置"
+          }
+        }
+      }
+    },
     "스템 솔로: %@": {
       "localizations": {
         "en": {
@@ -33730,6 +33840,234 @@
         }
       }
     },
+    "약 %@~%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%@–%@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "約%@〜%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "약 %1$@~%2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约 %@–%@"
+          }
+        }
+      }
+    },
+    "약 %lld~%lld분": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%lld–%lldm"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "約%lld〜%lld分"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "약 %1$lld~%2$lld분"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约 %lld–%lld 分钟"
+          }
+        }
+      }
+    },
+    "약 %lld~%lld초": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%lld–%llds"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "約%lld〜%lld秒"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "약 %1$lld~%2$lld초"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约 %lld–%lld 秒"
+          }
+        }
+      }
+    },
+    "약 %lld분": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%lldm"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "約%lld分"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约 %lld 分钟"
+          }
+        }
+      }
+    },
+    "약 %lld분 %lld초": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%lldm %llds"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "約%lld分%lld秒"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "약 %1$lld분 %2$lld초"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约 %lld分%lld秒"
+          }
+        }
+      }
+    },
+    "약 %lld분 %lld초 남음": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%lldm %llds left"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残り約%lld分%lld秒"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "약 %1$lld분 %2$lld초 남음"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余约 %lld分%lld秒"
+          }
+        }
+      }
+    },
+    "약 %lld분 남음": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%lldm left"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残り約%lld分"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余约 %lld 分钟"
+          }
+        }
+      }
+    },
+    "약 %lld초": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%llds"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "約%lld秒"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约 %lld 秒"
+          }
+        }
+      }
+    },
+    "약 %lld초 남음": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%llds left"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残り約%lld秒"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余约 %lld 秒"
+          }
+        }
+      }
+    },
     "약간": {
       "localizations": {
         "en": {
@@ -35267,6 +35605,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "例如：凌晨漫步"
+          }
+        }
+      }
+    },
+    "예상 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Est. %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予想 %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预计 %@"
+          }
+        }
+      }
+    },
+    "예상 소요 시간 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated time: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予想所要時間 %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预计用时 %@"
+          }
+        }
+      }
+    },
+    "예상 소요 시간 %@ (3분 곡 기준)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated time: %@ (for a 3-min song)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予想所要時間 %@（3分曲基準）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预计用时 %@（按 3 分钟歌曲）"
+          }
+        }
+      }
+    },
+    "예상 소요 시간 %@ · 최초 다운로드 별도": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated time: %@ · plus first download"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予想所要時間 %@・初回ダウンロード別途"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预计用时 %@ · 首次下载另计"
+          }
+        }
+      }
+    },
+    "예상 시간": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated time"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予想時間"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预计用时"
           }
         }
       }
@@ -39450,6 +39898,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "如果是故意这样结束，就保持原样"
+          }
+        }
+      }
+    },
+    "이 Mac 캐시 폴더에 이미 준비되어 있어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Already cached on this Mac and ready to run"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Mac のキャッシュに準備済みです"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已缓存在此 Mac 上，可直接运行"
           }
         }
       }
@@ -45657,28 +46127,6 @@
         }
       }
     },
-    "진행 보기": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View progress"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "進行を見る"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看进度"
-          }
-        }
-      }
-    },
     "진행 중인 작업을 중단하고 곡 목록으로 돌아갈까요?": {
       "localizations": {
         "en": {
@@ -47079,6 +47527,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅首次从 Hugging Face 下载到本地缓存目录"
+          }
+        }
+      }
+    },
+    "최초 1회 모델 다운로드(%@) 시간은 네트워크에 따라 추가돼요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First-time model download (%@) adds time depending on your network"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "初回モデルダウンロード（%@）の時間は通信環境により追加されます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "首次下载模型（%@）的时间视网络情况另计"
           }
         }
       }
@@ -51576,6 +52046,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "弦乐"
+          }
+        }
+      }
+    },
+    "현재 곡 예상 소요 시간: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated for current song: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在の曲の予想所要時間: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前歌曲预计用时：%@"
           }
         }
       }

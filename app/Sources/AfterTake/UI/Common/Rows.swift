@@ -199,6 +199,7 @@ struct PopoverActionRow: View {
     var verbatimTitle: String? = nil
     var subtitle: LocalizedStringKey? = nil
     var badge: String? = nil
+    var trailingText: String? = nil
     var truncationMode: Text.TruncationMode = .tail
     let action: () -> Void
     @Environment(\.isEnabled) private var enabled
@@ -236,6 +237,13 @@ struct PopoverActionRow: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if let trailingText, !trailingText.isEmpty {
+                    Text(verbatim: trailingText)
+                        .font(Theme.digits(11.5, weight: .medium))
+                        .foregroundStyle(Color(Theme.sub))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, subtitle == nil ? 6 : 8)

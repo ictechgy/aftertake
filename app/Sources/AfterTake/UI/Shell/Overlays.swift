@@ -381,7 +381,7 @@ struct StemProgressBar: View {
             let w = max(0, geo.size.width)
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color(Theme.well))
+                    .fill(Color(Theme.rail))
                 if let fraction {
                     let clamped = min(1.0, max(0.0, fraction))
                     let fillW = clamped > 0 ? max(6, w * CGFloat(clamped)) : 0
@@ -457,7 +457,7 @@ struct StemsActivityHUD: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Color(Theme.ink))
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
                 Spacer(minLength: 4)
                 if let pctLabel {
                     Text(verbatim: pctLabel)
@@ -489,15 +489,26 @@ struct StemsActivityHUD: View {
                 .truncationMode(.middle)
                 .opacity((job.detail?.isEmpty == false) ? 1 : 0)
 
-            HStack(spacing: 8) {
-                hudButton(String(localized: "진행 보기")) {
-                    model.showTool(.stems)
-                }
-                if job.cancellable {
-                    hudButton(String(localized: "분리 취소")) {
-                        model.cancelJob(job.id)
+            if job.cancellable || model.activeStemsTimeHintLabel != nil {
+                HStack(spacing: 8) {
+                    if let timeHint = model.activeStemsTimeHintLabel {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 10.5, weight: .medium))
+                            Text(verbatim: timeHint)
+                                .font(Theme.digits(11.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(Color(Theme.sub))
+                    }
+                    Spacer(minLength: 8)
+                    if job.cancellable {
+                        hudCancelButton(String(localized: "분리 취소")) {
+                            model.cancelJob(job.id)
+                        }
                     }
                 }
+                .frame(height: 28)
             }
         }
         .padding(13)
@@ -510,7 +521,7 @@ struct StemsActivityHUD: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func hudButton(_ title: String, action: @escaping () -> Void) -> some View {
+    private func hudCancelButton(_ title: String, action: @escaping () -> Void) -> some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
         return Button(action: action) {
             Text(verbatim: title)
@@ -518,7 +529,8 @@ struct StemsActivityHUD: View {
                 .foregroundStyle(Color(Theme.ink))
                 .lineLimit(1)
                 .minimumScaleFactor(0.88)
-                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 14)
+                .frame(minWidth: 88)
                 .frame(height: 28)
                 .background(shape.fill(Color(Theme.lane)))
                 .overlay(shape.strokeBorder(Color(Theme.edge), lineWidth: 1))

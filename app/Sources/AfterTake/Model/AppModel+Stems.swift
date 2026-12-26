@@ -184,10 +184,12 @@ extension AppModel {
         }
         localModelSplitRunning = true
         localSplitMode = mode
+        let estimate = stemTimeEstimate(for: .fromLocalMode(mode, fourStemModel: chosenFour), quality: quality)
         launchEngineJob(
             kind: .stems,
             title: jobTitle,
             initialDetail: String(localized: "처음 실행할 때는 모델을 내려받아 시간이 조금 걸릴 수 있어요"),
+            initialEstimateHint: estimate.hudInitialHintText,
             args: args,
             cancellable: true,
             in: f
@@ -616,10 +618,60 @@ extension AppModel {
         return nil
     }
 
+    /// Strip trailing parenthetical license/variant notes so HUD titles never hide the runner name.
+    nonisolated static func conciseStemRunnerTitle(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasSuffix(")"), let open = trimmed.range(of: "(", options: .backwards) {
+            let prefix = String(trimmed[..<open.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty && !prefix.contains("(") {
+                return prefix
+            }
+        }
+        if trimmed.hasSuffix("）"), let open = trimmed.range(of: "（", options: .backwards) {
+            let prefix = String(trimmed[..<open.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty && !prefix.contains("（") {
+                return prefix
+            }
+        }
+        return trimmed
+    }
+
+    func stemTimeEstimate(for target: StemEstimateTarget, quality: String? = nil) -> StemTimeEstimate {
+        StemTimeEstimator.estimate(
+            target: target,
+            songDuration: meta?.duration,
+            quality: quality ?? stemQuality,
+            isAppleSilicon: SetupGuideSheet.isAppleSilicon
+        )
+    }
+
+    func observeStemJobProgress(jobID: UUID, detail: String?, now: Date = Date()) {
+        if stemProgressTiming?.jobID != jobID {
+            stemProgressTiming = StemProgressTiming(jobID: jobID, now: now)
+        }
+        stemProgressTiming?.observe(fraction: Self.parseProgressFraction(detail), now: now)
+    }
+
     var activeStemsJob: AppJob? { activeJobs.last(where: { $0.kind == .stems }) }
     var activeStemsProgress: Double? { Self.parseProgressFraction(activeStemsJob?.detail) }
     var activeStemsPercentLabel: String? {
         activeStemsProgress.map { "\(Int(($0 * 100).rounded()))%" }
+    }
+
+    var activeStemsRemainingLabel: String? {
+        guard let job = activeStemsJob,
+              !cancelledJobIDs.contains(job.id),
+              let timing = stemProgressTiming,
+              timing.jobID == job.id,
+              let rem = timing.smoothedRemainingSeconds else { return nil }
+        return StemProgressTiming.formatRemaining(seconds: rem)
+    }
+
+    var activeStemsTimeHintLabel: String? {
+        guard let job = activeStemsJob, !cancelledJobIDs.contains(job.id) else { return nil }
+        if let live = activeStemsRemainingLabel { return live }
+        if let timing = stemProgressTiming, timing.jobID == job.id, timing.enteredPostProgressPhase { return nil }
+        return activeStemEstimateLabels[job.id]
     }
 
     func runCustomStemRunner(_ runner: CustomStemRunner, sampleLockedOverride: String? = nil) {
@@ -630,6 +682,9 @@ extension AppModel {
             return
         }
         splittingStems = true
+        let shortName = Self.conciseStemRunnerTitle(runner.name)
+        status = String(localized: "커스텀 러너 실행 중: \(shortName)")
+        let estimate = stemTimeEstimate(for: .fromCustomRunner(runner))
         let sl = (sampleLockedOverride?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).flatMap {
             $0.isEmpty ? nil : $0
         }
@@ -639,8 +694,9 @@ extension AppModel {
         }
         launchEngineJob(
             kind: .stems,
-            title: String(localized: "커스텀 러너 실행 중: \(runner.name)"),
+            title: String(localized: "\(shortName) 분리 중…"),
             initialDetail: URL(fileURLWithPath: runner.executable).lastPathComponent,
+            initialEstimateHint: estimate.hudInitialHintText,
             args: args,
             extraEnv: ["AFTERTAKE_STEM_RUNNERS": Paths.stemRunnersURL.path],
             in: f

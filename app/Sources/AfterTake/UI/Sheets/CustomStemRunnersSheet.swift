@@ -429,6 +429,7 @@ struct CustomStemRunnersSheet: View {
         let registered = Self.managedRegistration(runner, in: model.customStemRunners)
         let sizeGB = String(format: "%.1f GB", Double(runner.approx_size_mb) / 1000.0)
         let p = Self.presentation(for: runner)
+        let estimate = model.stemTimeEstimate(for: .fromManagedRunner(id: runner.id))
         return EasyGroup {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 6) {
@@ -460,6 +461,14 @@ struct CustomStemRunnersSheet: View {
                             .foregroundStyle(Color(Theme.sub))
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 11, weight: .medium))
+                        Text(verbatim: estimate.runnerCardText)
+                            .font(Theme.digits(11.5, weight: .medium))
+                    }
+                    .foregroundStyle(Color(Theme.sub))
+                    .padding(.top, 2)
                 }
             }
             .padding(14)

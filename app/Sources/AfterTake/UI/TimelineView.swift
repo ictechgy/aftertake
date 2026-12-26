@@ -811,7 +811,7 @@ struct StageControlBar: View {
     }
 }
 
-private struct StemsQuickPopover: View {
+struct StemsQuickPopover: View {
     @ObservedObject var model: AppModel
     let close: () -> Void
 
@@ -829,7 +829,7 @@ private struct StemsQuickPopover: View {
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(Color(Theme.ink))
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                            .truncationMode(.tail)
                         Spacer(minLength: 4)
                         if let pctLabel {
                             Text(verbatim: pctLabel)
@@ -846,9 +846,19 @@ private struct StemsQuickPopover: View {
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    if let timeHint = model.activeStemsTimeHintLabel {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 11, weight: .medium))
+                            Text(verbatim: timeHint)
+                                .font(Theme.digits(11.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(Color(Theme.sub))
+                    }
                 }
                 HStack(spacing: 8) {
-                    Button("진행 보기") {
+                    Button("스템 설정 열기") {
                         close()
                         model.showTool(.stems)
                     }
@@ -977,7 +987,8 @@ private struct StemsQuickPopover: View {
         PopoverActionRow(
             symbol: "mic",
             title: "보컬 · 반주 분리",
-            subtitle: compact ? nil : "목소리와 반주 2개로 빠르게 나눠요"
+            subtitle: compact ? nil : "목소리와 반주 2개로 빠르게 나눠요",
+            trailingText: model.stemTimeEstimate(for: .localVocals).compactBadgeText
         ) {
             close()
             model.pendingStemAction = .localVocals
@@ -987,7 +998,8 @@ private struct StemsQuickPopover: View {
         PopoverActionRow(
             symbol: "square.stack.3d.up",
             title: "4스템 분리",
-            subtitle: compact ? nil : "보컬 · 드럼 · 베이스 · 그 밖"
+            subtitle: compact ? nil : "보컬 · 드럼 · 베이스 · 그 밖",
+            trailingText: model.stemTimeEstimate(for: .localFour(model: model.stemFourModel)).compactBadgeText
         ) {
             close()
             model.pendingStemAction = .localFourStems
@@ -998,7 +1010,8 @@ private struct StemsQuickPopover: View {
             symbol: "square.stack.3d.up.fill",
             title: "6스템 분리",
             subtitle: compact ? nil : (canSix ? "4스템에 기타 · 건반까지" : "Apple Silicon Mac에서만 나눌 수 있어요"),
-            badge: String(localized: "연구용")
+            badge: String(localized: "연구용"),
+            trailingText: canSix ? model.stemTimeEstimate(for: .localSix).compactBadgeText : nil
         ) {
             close()
             model.pendingStemAction = .localSixStems
@@ -1027,11 +1040,13 @@ private struct StemsQuickPopover: View {
             model.presentCustomStemRunners(deformerGuide: true)
         }
         ForEach(Array(model.customStemRunners.prefix(3))) { runner in
+            let shortName = AppModel.conciseStemRunnerTitle(runner.name)
             EasyRowLine().padding(.leading, 40)
             PopoverActionRow(
                 symbol: "terminal",
-                verbatimTitle: String(localized: "\(runner.name) 실행"),
-                truncationMode: .middle
+                verbatimTitle: String(localized: "\(shortName) 실행"),
+                trailingText: model.stemTimeEstimate(for: .fromCustomRunner(runner)).compactBadgeText,
+                truncationMode: .tail
             ) {
                 close()
                 model.runCustomStemRunner(runner)

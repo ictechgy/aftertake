@@ -1451,6 +1451,141 @@ final class EasyTests: ProjectTestCase {
         host.layoutSubtreeIfNeeded()
         let hSave = host.fittingSize.height
         XCTAssertLessThanOrEqual(abs(hPct - hSave), 1.0, "HUD height should stay stable during save phase")
+
+        model.activeStemEstimateLabels[jobID] = "예상 약 35초~1분"
+        host.rootView = StemsActivityHUD(model: model)
+        host.layoutSubtreeIfNeeded()
+        let hEst = host.fittingSize.height
+        XCTAssertLessThanOrEqual(abs(hSave - hEst), 1.0, "HUD height should stay stable when time estimate shows")
+
+        let popoverHost = NSHostingView(rootView: StemsQuickPopover(model: model, close: {}))
+        popoverHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(popoverHost.fittingSize.width, 280)
+
+        model.splittingStems = false
+        model.activeJobs = []
+        let formHost = NSHostingView(rootView: StemSplitForm(model: model))
+        formHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(formHost.fittingSize.height, 150)
+    }
+
+    func testConciseStemRunnerTitlePreservesRunnerIdentity() {
+        XCTAssertEqual(AppModel.conciseStemRunnerTitle("DeFormer-M 12스템 (비상업·연구용)"), "DeFormer-M 12스템")
+        XCTAssertEqual(AppModel.conciseStemRunnerTitle("DeFormer-S 12스템 (비상업·경량)"), "DeFormer-S 12스템")
+        XCTAssertEqual(AppModel.conciseStemRunnerTitle("audio-separator (MIT · 다중 모델)"), "audio-separator")
+        XCTAssertEqual(AppModel.conciseStemRunnerTitle("Demucs CLI (연구용 가중치 · 비상업)"), "Demucs CLI")
+        XCTAssertEqual(AppModel.conciseStemRunnerTitle("DeFormer-M 12ステム（非商用・研究用）"), "DeFormer-M 12ステム")
+        XCTAssertEqual(AppModel.conciseStemRunnerTitle("My Custom Tool"), "My Custom Tool")
+        XCTAssertEqual(AppModel.conciseStemRunnerTitle("  (only parens)  "), "(only parens)")
+    }
+
+    func testStemTimeEstimatorScalesByDurationQualityModelAndCacheState() throws {
+        let fm = FileManager.default
+        let emptyCache = fm.temporaryDirectory.appendingPathComponent("aftertake-stem-cache-empty-\(UUID().uuidString)")
+        try fm.createDirectory(at: emptyCache, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: emptyCache) }
+
+        let shortEst = StemTimeEstimator.estimate(
+            target: .localVocals, songDuration: 90, quality: "fast", isAppleSilicon: true, cacheRoot: emptyCache
+        )
+        let longEst = StemTimeEstimator.estimate(
+            target: .localVocals, songDuration: 300, quality: "fast", isAppleSilicon: true, cacheRoot: emptyCache
+        )
+        XCTAssertGreaterThan(longEst.minSeconds, shortEst.minSeconds)
+        XCTAssertFalse(shortEst.weightsCached)
+        XCTAssertFalse(shortEst.usesReferenceSongDuration)
+        XCTAssertTrue(shortEst.formSummaryText.contains("최초 다운로드"))
+
+        let refEst = StemTimeEstimator.estimate(
+            target: .localVocals, songDuration: nil, quality: "fast", isAppleSilicon: true, cacheRoot: emptyCache
+        )
+        XCTAssertTrue(refEst.usesReferenceSongDuration)
+
+        let preciseEst = StemTimeEstimator.estimate(
+            target: .localVocals, songDuration: 200, quality: "precise", isAppleSilicon: true, cacheRoot: emptyCache
+        )
+        let fastEst = StemTimeEstimator.estimate(
+            target: .localVocals, songDuration: 200, quality: "fast", isAppleSilicon: true, cacheRoot: emptyCache
+        )
+        XCTAssertGreaterThan(preciseEst.minSeconds, fastEst.minSeconds)
+
+        let defMFast = StemTimeEstimator.estimate(
+            target: .deformerM, songDuration: 200, quality: "fast", isAppleSilicon: true, cacheRoot: emptyCache
+        )
+        let defMPrecise = StemTimeEstimator.estimate(
+            target: .deformerM, songDuration: 200, quality: "precise", isAppleSilicon: true, cacheRoot: emptyCache
+        )
+        XCTAssertEqual(defMFast.minSeconds, defMPrecise.minSeconds)
+        XCTAssertEqual(defMFast.maxSeconds, defMPrecise.maxSeconds)
+        XCTAssertTrue(defMFast.weightsCached)
+
+        let defS = StemTimeEstimator.estimate(
+            target: .deformerS, songDuration: 200, quality: "fast", isAppleSilicon: true, cacheRoot: emptyCache
+        )
+        let localSix = StemTimeEstimator.estimate(
+            target: .localSix, songDuration: 200, quality: "fast", isAppleSilicon: true, cacheRoot: emptyCache
+        )
+        XCTAssertGreaterThan(defMFast.minSeconds, defS.minSeconds)
+        XCTAssertGreaterThan(defS.minSeconds, localSix.minSeconds)
+
+        let populatedCache = fm.temporaryDirectory.appendingPathComponent("aftertake-stem-cache-full-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: populatedCache) }
+        for rel in StemTimeEstimator.requiredCacheRelativePaths(for: .localFour(model: "subroformer"), isAppleSilicon: true) {
+            let fileURL = populatedCache.appendingPathComponent(rel)
+            try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("ok".utf8).write(to: fileURL)
+        }
+        let cachedEst = StemTimeEstimator.estimate(
+            target: .localFour(model: "subroformer"), songDuration: 200, quality: "fast", isAppleSilicon: true, cacheRoot: populatedCache
+        )
+        XCTAssertTrue(cachedEst.weightsCached)
+        XCTAssertFalse(cachedEst.formSummaryText.contains("최초 다운로드"))
+    }
+
+    func testStemProgressTimingLiveETAAndDownloadPhaseReset() throws {
+        let d = try makeProject("stems-eta")
+        let model = AppModel()
+        model.open(d)
+        let jobID = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+        model.splittingStems = true
+        model.activeJobs = [AppModel.AppJob(id: jobID, kind: .stems, title: "DeFormer-M 12스템 분리 중…", detail: "12스템 분리 중… 0% (0/100)", cancellable: true)]
+        model.activeStemEstimateLabels[jobID] = "예상 약 5~8분"
+        model.observeStemJobProgress(jobID: jobID, detail: "12스템 분리 중… 0% (0/100)", now: t0)
+        XCTAssertNil(model.activeStemsRemainingLabel)
+        XCTAssertEqual(model.activeStemsTimeHintLabel, "예상 약 5~8분")
+
+        model.observeStemJobProgress(jobID: jobID, detail: "12스템 분리 중… 1% (1/100)", now: t0.addingTimeInterval(1.0))
+        XCTAssertNil(model.activeStemsRemainingLabel)
+        XCTAssertEqual(model.activeStemsTimeHintLabel, "예상 약 5~8분")
+
+        model.observeStemJobProgress(jobID: jobID, detail: "12스템 분리 중… 20% (20/100)", now: t0.addingTimeInterval(20.0))
+        XCTAssertEqual(model.activeStemsRemainingLabel, "약 1분 15초 남음")
+        XCTAssertEqual(model.activeStemsTimeHintLabel, "약 1분 15초 남음")
+
+        model.observeStemJobProgress(jobID: jobID, detail: "12스템 분리 중… 99.8% (100/100)", now: t0.addingTimeInterval(99.8))
+        XCTAssertEqual(model.activeStemsRemainingLabel, "곧 완료")
+
+        // Download 0% -> 50% -> 100% over 60s, then inference drops back to 0% -> 10% in 5s.
+        model.observeStemJobProgress(jobID: jobID, detail: "Downloading 0%", now: t0)
+        model.observeStemJobProgress(jobID: jobID, detail: "Downloading 50%", now: t0.addingTimeInterval(30.0))
+        model.observeStemJobProgress(jobID: jobID, detail: "Downloading 100%", now: t0.addingTimeInterval(60.0))
+        model.observeStemJobProgress(jobID: jobID, detail: "보컬 분리 중… 0% (0/20)", now: t0.addingTimeInterval(61.0))
+        XCTAssertNil(model.activeStemsRemainingLabel)
+        model.observeStemJobProgress(jobID: jobID, detail: "보컬 분리 중… 10% (2/20)", now: t0.addingTimeInterval(66.0))
+        XCTAssertEqual(model.activeStemsRemainingLabel, "약 45초 남음")
+
+        // High progress followed by non-percentage save phase clears time hint.
+        model.observeStemJobProgress(jobID: jobID, detail: "보컬 분리 중… 95% (19/20)", now: t0.addingTimeInterval(100.0))
+        model.observeStemJobProgress(jobID: jobID, detail: "스템 저장 및 음표 분석 중…", now: t0.addingTimeInterval(102.0))
+        XCTAssertNil(model.activeStemsTimeHintLabel)
+
+        // Cancelled job suppresses live ETA and fallback hint.
+        model.observeStemJobProgress(jobID: jobID, detail: "보컬 분리 중… 50% (10/20)", now: t0.addingTimeInterval(110.0))
+        model.cancelledJobIDs.insert(jobID)
+        XCTAssertNil(model.activeStemsRemainingLabel)
+        XCTAssertNil(model.activeStemsTimeHintLabel)
     }
 
     func testDirectEditSubpageHidesDecisionBarUntilFixArrivesAndPromotesOwnFixOnly() throws {

@@ -197,6 +197,8 @@ struct StemSeparationConsentSheet: View {
 
     var body: some View {
         if let spec = StemConsentSpec.spec(for: action, fourStemModel: model.stemFourModel) {
+            let estimate = StemEstimateTarget.fromPendingAction(action, fourStemModel: model.stemFourModel)
+                .map { model.stemTimeEstimate(for: $0) }
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: spec.symbol)
@@ -231,10 +233,34 @@ struct StemSeparationConsentSheet: View {
                                 .foregroundStyle(Color(Theme.ink))
                             ToolBadge(text: spec.sizeLabel, monospaced: true)
                         }
-                        Text("최초 1회 Hugging Face에서 캐시 폴더로 내려받아요")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color(Theme.sub))
-                            .fixedSize(horizontal: false, vertical: true)
+                        if estimate?.weightsCached == true {
+                            Text("이 Mac 캐시 폴더에 이미 준비되어 있어요")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color(Theme.sub))
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("최초 1회 Hugging Face에서 캐시 폴더로 내려받아요")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color(Theme.sub))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if let estimate {
+                        EasyRowLine()
+                        summaryRow(symbol: "clock", label: "예상 시간") {
+                            HStack(spacing: 6) {
+                                Text(verbatim: estimate.consentPrimaryText)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(Color(Theme.ink))
+                                ToolBadge(text: model.stemQuality == "precise" ? String(localized: "정밀하게") : String(localized: "빠르게"))
+                            }
+                            Text(estimate.weightsCached
+                                 ? String(localized: "모델이 이미 이 Mac에 캐시되어 바로 시작해요")
+                                 : String(localized: "최초 1회 모델 다운로드(\(spec.sizeLabel)) 시간은 네트워크에 따라 추가돼요"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color(Theme.sub))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     EasyRowLine()
                     summaryRow(
