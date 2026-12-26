@@ -111,6 +111,7 @@
     {"type": "OpenAdjacentMark", "direction": 1},
     {"type": "OpenNextToChoose"},
     {"type": "DeleteMark", "id": "example"},
+    {"type": "DeleteMarks", "ids": ["example", "second"]},
     {"type": "UndoDelete"},
     {"type": "DismissDeleted", "token": 1},
     {"type": "MoveMark", "id": "example", "start": 0.5},
