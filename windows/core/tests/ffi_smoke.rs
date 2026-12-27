@@ -4061,3 +4061,344 @@ fn stem_load_peaks_and_mix_state() {
     assert_eq!(st_solo["stems"]["solo"], json!([0]));
     unsafe { aftertake_core_destroy(handle) };
 }
+
+#[test]
+fn r16_export_choice_guards() {
+    let Some(py) = engine_python() else { return };
+    let make_handle = |engine_py: &Path| {
+        let config = CString::new(json!({
+            "output": "headless",
+            "poll_ms": 0,
+            "engine_program": engine_py,
+            "engine_args": ["-m", "aftertake_engine.cli"],
+        }).to_string()).unwrap();
+        // SAFETY: valid config string destroyed before test exits.
+        unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) }
+    };
+    let setup = |root: &Path| {
+        make_project(root);
+        std::fs::write(
+            root.join("marks.json"),
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "marks": [
+                    {"id":"m1","start":0.2,"end":0.8,"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"","updated":""},
+                    {"id":"m2","start":1.0,"end":1.4,"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"","updated":""}
+                ]
+            })).unwrap(),
+        ).unwrap();
+        std::fs::write(
+            root.join("candidates.json"),
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "candidates": [{"id":"c1","label":"Fix 1","file":"candidates/c1.wav","mark_id":"m1","region":[0.0,1.0]}]
+            })).unwrap(),
+        ).unwrap();
+    };
+
+    // 1. Blocked-write Choose + external conflict on same mark refuses StartMaster export.
+    let d1 = TempDir::new("r16-exp-conflict");
+    let r1 = d1.0.join("song");
+    let out1 = d1.0.join("out");
+    std::fs::create_dir_all(&out1).unwrap();
+    setup(&r1);
+    let ha = make_handle(&py);
+    let hb = make_handle(&py);
+    ok(ha, json!({"type":"OpenProject","dir":r1}));
+    ok(hb, json!({"type":"OpenProject","dir":r1}));
+    let lock1 = r1.join(".app-write.lock");
+    let _ = std::fs::remove_file(&lock1);
+    std::fs::create_dir(&lock1).unwrap();
+    ok(ha, json!({"type":"Choose","mark":"m1","candidate":"c1"}));
+    let st_dialog = ok(ha, json!({"type":"GetAppState"}));
+    assert_eq!(st_dialog["marks_write_failed"], true);
+    assert_eq!(st_dialog["chosen_fixes"].as_array().unwrap().len(), 1);
+    std::fs::remove_dir(&lock1).unwrap();
+    ok(hb, json!({"type":"SetNote","id":"m1","note":"external memo"}));
+    let err1 = command(ha, json!({
+        "type": "StartMaster",
+        "export_folder": out1,
+        "expected_settings": st_dialog["master_settings"],
+        "expected_choices": st_dialog["chosen_fixes"],
+    }));
+    assert_eq!(err1["ok"], false, "{err1}");
+    assert!(err1["error"]["message"].as_str().unwrap_or("").contains("master_choices_changed"), "{err1}");
+    assert!(std::fs::read_dir(&out1).unwrap().next().is_none());
+    unsafe { aftertake_core_destroy(ha); aftertake_core_destroy(hb) };
+
+    // 2. No prior write failure: external KeepOriginal after dialog snapshot refuses export AND preview.
+    let d2 = TempDir::new("r16-exp-nofail");
+    let r2 = d2.0.join("song");
+    let out2 = d2.0.join("out");
+    std::fs::create_dir_all(&out2).unwrap();
+    setup(&r2);
+    let ha2 = make_handle(&py);
+    ok(ha2, json!({"type":"OpenProject","dir":r2}));
+    ok(ha2, json!({"type":"Choose","mark":"m1","candidate":"c1"}));
+    let st2 = ok(ha2, json!({"type":"GetAppState"}));
+    assert_eq!(st2["marks_write_failed"], false);
+    let hb2 = make_handle(&py);
+    ok(hb2, json!({"type":"OpenProject","dir":r2}));
+    ok(hb2, json!({"type":"KeepOriginal","mark":"m1"}));
+    for export_folder in [json!(out2), Value::Null] {
+        let err2 = command(ha2, json!({
+            "type": "StartMaster",
+            "export_folder": export_folder,
+            "expected_settings": st2["master_settings"],
+            "expected_choices": st2["chosen_fixes"],
+        }));
+        assert_eq!(err2["ok"], false, "{err2}");
+        assert!(err2["error"]["message"].as_str().unwrap_or("").contains("master_choices_changed"), "{err2}");
+    }
+    assert!(std::fs::read_dir(&out2).unwrap().next().is_none());
+    unsafe { aftertake_core_destroy(ha2); aftertake_core_destroy(hb2) };
+
+    // 3. Control: unrelated edit to m2 succeeds and exports c1.
+    let d3 = TempDir::new("r16-exp-control");
+    let r3 = d3.0.join("song");
+    let out3 = d3.0.join("out");
+    std::fs::create_dir_all(&out3).unwrap();
+    setup(&r3);
+    let ha3 = make_handle(&py);
+    let hb3 = make_handle(&py);
+    ok(ha3, json!({"type":"OpenProject","dir":r3}));
+    ok(hb3, json!({"type":"OpenProject","dir":r3}));
+    ok(ha3, json!({"type":"Choose","mark":"m1","candidate":"c1"}));
+    let st3 = ok(ha3, json!({"type":"GetAppState"}));
+    ok(hb3, json!({"type":"SetNote","id":"m2","note":"unrelated"}));
+    let started = ok(ha3, json!({
+        "type": "StartMaster",
+        "export_folder": out3,
+        "expected_settings": st3["master_settings"],
+        "expected_choices": st3["chosen_fixes"],
+    }));
+    let seen = until_done(ha3, 60);
+    assert!(seen.iter().any(|e| e["app"] == "master" && e["job"] == started["job"] && e["ok"] == true), "{seen:?}");
+    let export_dir = std::fs::read_dir(&out3).unwrap().next().unwrap().unwrap().path();
+    let exported: Value = serde_json::from_slice(&std::fs::read(export_dir.join("aftertake.json")).unwrap()).unwrap();
+    let serialized = exported.to_string();
+    assert!(serialized.contains("\"c1\""), "{serialized}");
+    unsafe { aftertake_core_destroy(ha3); aftertake_core_destroy(hb3) };
+}
+
+#[test]
+fn r16_multi_conflict_recovery() {
+    let make_handle = || {
+        let config = CString::new(json!({"output":"headless","poll_ms":0}).to_string()).unwrap();
+        // SAFETY: valid config string destroyed before test exits.
+        unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) }
+    };
+    let d = TempDir::new("r16-multi-conflict");
+    let root = d.0.join("song");
+    make_project(&root);
+    let ha = make_handle();
+    let hb = make_handle();
+    ok(ha, json!({"type":"OpenProject","dir":root}));
+    let a = ok(ha, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b = ok(ha, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let c = ok(ha, json!({"type":"MarkRange","start":1.0,"end":1.1}))["mark_id"].as_str().unwrap().to_string();
+    ok(hb, json!({"type":"OpenProject","dir":root}));
+    let lock = root.join(".app-write.lock");
+
+    // Conflict A
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir(&lock).unwrap();
+    ok(ha, json!({"type":"SetNote","id":a,"note":"memo A"}));
+    std::fs::remove_dir(&lock).unwrap();
+    ok(hb, json!({"type":"SetMarkTiming","id":a,"start":0.2,"end":0.3}));
+    refused(ha, json!({"type":"CloseProject"}), "io");
+
+    // Write-blocked edit on B must be visible in MarksRecovery alongside conflict A.
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir(&lock).unwrap();
+    ok(ha, json!({"type":"SetNote","id":b,"note":"memo B"}));
+    let rec_mid = ok(ha, json!({"type":"MarksRecovery"}))["file"]["marks"].as_array().unwrap().clone();
+    assert_eq!(rec_mid.iter().find(|m| m["id"] == a).unwrap()["note"], "memo A");
+    assert_eq!(rec_mid.iter().find(|m| m["id"] == b).unwrap()["note"], "memo B");
+
+    // Conflict B keeps both memo A and memo B.
+    std::fs::remove_dir(&lock).unwrap();
+    ok(hb, json!({"type":"SetMarkTiming","id":b,"start":0.7,"end":0.8}));
+    refused(ha, json!({"type":"CloseProject"}), "io");
+    let rec_after = ok(ha, json!({"type":"MarksRecovery"}))["file"]["marks"].as_array().unwrap().clone();
+    assert_eq!(rec_after.iter().find(|m| m["id"] == a).unwrap()["note"], "memo A");
+    assert_eq!(rec_after.iter().find(|m| m["id"] == b).unwrap()["note"], "memo B");
+
+    // Checked delete conflict on C preserves earlier A and B conflicts too.
+    let st_c = ok(ha, json!({"type":"GetAppState"}));
+    let rev_c = st_c["marks"].as_array().unwrap().iter().find(|m| m["id"] == c).unwrap()["revision"].as_str().unwrap().to_string();
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir(&lock).unwrap();
+    ok(ha, json!({"type":"SetNote","id":a,"note":"memo A2"}));
+    std::fs::remove_dir(&lock).unwrap();
+    ok(hb, json!({"type":"SetNote","id":c,"note":"ext C"}));
+    let rev_c2 = ok(hb, json!({"type":"GetAppState"}))["marks"].as_array().unwrap().iter().find(|m| m["id"] == c).unwrap()["revision"].as_str().unwrap().to_string();
+    assert_ne!(rev_c, rev_c2);
+    // hb changed C, so DeleteMarks rejects with marks_changed and reconciles while preserving memo A2 & B!
+    refused(ha, json!({"type":"DeleteMarks","ids":[c],"expected_revisions":{c.clone():rev_c}}), "invalid_argument");
+    let rec_del = ok(ha, json!({"type":"MarksRecovery"}))["file"]["marks"].as_array().unwrap().clone();
+    assert_eq!(rec_del.iter().find(|m| m["id"] == a).unwrap()["note"], "memo A2");
+    assert_eq!(rec_del.iter().find(|m| m["id"] == b).unwrap()["note"], "memo B");
+    unsafe { aftertake_core_destroy(ha); aftertake_core_destroy(hb) };
+}
+
+#[test]
+fn r16_unreadable_moved_keeps_conflict_draft() {
+    let make_handle = |poll_ms: u64| {
+        let config = CString::new(json!({"output":"headless","poll_ms":poll_ms}).to_string()).unwrap();
+        // SAFETY: valid config string destroyed before test exits.
+        unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) }
+    };
+    let wait_marks_changed = |h: *mut AfterTakeCoreHandle| {
+        let mut saw = false;
+        for _ in 0..30 {
+            if events(h).iter().any(|e| {
+                e["type"] == "files_changed"
+                    && e["files"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "marks.json"))
+            }) {
+                saw = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(saw, "expected files_changed for marks.json");
+    };
+
+    let d = TempDir::new("r16-unreadable-moved");
+    let root = d.0.join("song");
+    let other = d.0.join("other");
+    make_project(&root);
+    make_project(&other);
+    let ha = make_handle(10);
+    let hb = make_handle(0);
+    ok(ha, json!({"type":"OpenProject","dir":root}));
+    let a = ok(ha, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    ok(hb, json!({"type":"OpenProject","dir":root}));
+    let lock = root.join(".app-write.lock");
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir(&lock).unwrap();
+    ok(ha, json!({"type":"SetNote","id":a,"note":"memo A"}));
+    std::fs::remove_dir(&lock).unwrap();
+    ok(hb, json!({"type":"SetMarkTiming","id":a,"start":0.2,"end":0.3}));
+    refused(ha, json!({"type":"CloseProject"}), "io");
+    std::fs::write(root.join("marks.json"), "{bad").unwrap();
+    wait_marks_changed(ha);
+    let st = ok(ha, json!({"type":"GetAppState"}));
+    assert_eq!(st["marks_unreadable"], true);
+    assert_eq!(st["marks_conflict_unsaved"], true);
+    std::fs::rename(root.join("marks.json"), root.join("moved.json")).unwrap();
+    refused(ha, json!({"type":"CloseProject"}), "io");
+    refused(ha, json!({"type":"OpenProject","dir":other}), "io");
+    let rec = ok(ha, json!({"type":"MarksRecovery"}))["file"]["marks"].as_array().unwrap().clone();
+    assert_eq!(rec.iter().find(|m| m["id"] == a).unwrap()["note"], "memo A");
+    ok(ha, json!({"type":"CloseProject","force":true}));
+    unsafe { aftertake_core_destroy(ha); aftertake_core_destroy(hb) };
+
+    // Clean unreadable file moved aside still closes normally.
+    let dc = TempDir::new("r16-unreadable-clean");
+    let rc = dc.0.join("song");
+    make_project(&rc);
+    let hc = make_handle(10);
+    ok(hc, json!({"type":"OpenProject","dir":rc}));
+    ok(hc, json!({"type":"MarkRange","start":0.1,"end":0.2}));
+    std::fs::write(rc.join("marks.json"), "{bad").unwrap();
+    wait_marks_changed(hc);
+    std::fs::rename(rc.join("marks.json"), rc.join("moved.json")).unwrap();
+    ok(hc, json!({"type":"CloseProject"}));
+    unsafe { aftertake_core_destroy(hc) };
+}
+
+#[test]
+fn r16_stem_generation_invalidation_and_session() {
+    let dir = TempDir::new("r16-stem-gen");
+    let root = dir.0.join("song");
+    make_project(&root);
+    let stems_dir = root.join("stems");
+    std::fs::create_dir_all(&stems_dir).unwrap();
+    let loud: Vec<f32> = (0..48000).flat_map(|i| [0.4 * (i as f32 * 2.0 * std::f32::consts::PI * 220.0 / 48000.0).sin(); 2]).collect();
+    let quiet: Vec<f32> = loud.iter().map(|v| v * 0.25).collect();
+    wav::write_i16(&stems_dir.join("vocals.wav"), 2, 48000, &loud).unwrap();
+    wav::write_i16(&stems_dir.join("other.wav"), 2, 48000, &quiet).unwrap();
+    std::fs::write(
+        root.join("stems.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "generation": "gen-1",
+            "source": {"provider": "local-onnx", "mode": "vocals"},
+            "parts": [
+                {"part": "vocals", "name": "Vocals", "file": "stems/vocals.wav", "fix": true, "pitch_ok": true},
+                {"part": "other", "name": "Other", "file": "stems/other.wav", "fix": false, "pitch_ok": false}
+            ]
+        })).unwrap(),
+    ).unwrap();
+    std::fs::write(
+        root.join("marks.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "marks": [{"id":"m1","start":0.2,"end":0.8,"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"","updated":""}]
+        })).unwrap(),
+    ).unwrap();
+    std::fs::write(
+        root.join("candidates.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "candidates": [{"id":"c1","label":"Fix 1","file":"candidates/c1.wav","mark_id":"m1","region":[0.0,1.0]}]
+        })).unwrap(),
+    ).unwrap();
+    let config = CString::new(json!({"output":"headless","poll_ms":10}).to_string()).unwrap();
+    // SAFETY: valid config string destroyed before test exits.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let lv = ok(h, json!({"type":"LoadStem","index":0,"path":"stems/vocals.wav"}));
+    let lo = ok(h, json!({"type":"LoadStem","index":1,"path":"stems/other.wav"}));
+    assert!((lv["top"].as_f64().unwrap() - 0.4).abs() < 0.01);
+    assert!((lo["top"].as_f64().unwrap() - 0.1).abs() < 0.01);
+    ok(h, json!({"type":"SetStemMix","solo":[0],"mute":[1]}));
+    let sess: Value = serde_json::from_slice(&std::fs::read(root.join("session.json")).unwrap()).unwrap();
+    assert_eq!(sess["solo_stems"], json!(["vocals"]));
+    assert_eq!(sess["muted_stems"], json!(["other"]));
+
+    // Switching to a fix clears solo/mute in session.json too.
+    ok(h, json!({"type":"SelectMark","id":"m1"}));
+    ok(h, json!({"type":"ListenTo","candidate":"c1","mark":"m1","removed":false}));
+    let sess_fix: Value = serde_json::from_slice(&std::fs::read(root.join("session.json")).unwrap()).unwrap();
+    assert!(sess_fix.get("solo_stems").is_none() || sess_fix["solo_stems"].is_null());
+    assert!(sess_fix.get("muted_stems").is_none() || sess_fix["muted_stems"].is_null());
+
+    // Re-solo, then swap stems.json to generation 2 where index 0 is drums (file missing).
+    ok(h, json!({"type":"SetStemMix","solo":[0],"mute":[1]}));
+    std::fs::write(
+        root.join("stems.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "generation": "gen-2",
+            "source": {"provider": "local-onnx", "mode": "4stems"},
+            "parts": [
+                {"part": "drums", "name": "Drums", "file": "stems/drums.wav", "fix": false, "pitch_ok": false}
+            ]
+        })).unwrap(),
+    ).unwrap();
+    let mut saw = false;
+    for _ in 0..30 {
+        if events(h).iter().any(|e| {
+            e["type"] == "files_changed"
+                && e["files"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "stems.json"))
+        }) {
+            saw = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(saw, "expected files_changed for stems.json");
+    let st2 = ok(h, json!({"type":"GetAppState"}));
+    assert_eq!(st2["stems"]["loaded"], json!([]));
+    assert_eq!(st2["stems"]["solo"], json!([]));
+    assert_eq!(st2["stems"]["mute"], json!([]));
+    let sess2: Value = serde_json::from_slice(&std::fs::read(root.join("session.json")).unwrap()).unwrap();
+    assert!(sess2.get("solo_stems").is_none() || sess2["solo_stems"].is_null());
+    assert!(sess2.get("muted_stems").is_none() || sess2["muted_stems"].is_null());
+    let stale_load = command(h, json!({"type":"LoadStem","index":0,"path":"stems/vocals.wav"}));
+    assert_eq!(stale_load["ok"], false, "{stale_load}");
+    assert!(stale_load["error"]["message"].as_str().unwrap_or("").contains("stems_changed"), "{stale_load}");
+    unsafe { aftertake_core_destroy(h) };
+}

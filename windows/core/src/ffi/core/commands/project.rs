@@ -78,14 +78,17 @@ impl Core {
                 let block_size = (p.frames() / 1600).max(crate::analysis::Peaks::BLOCK_SIZE);
                 let peaks = crate::analysis::Peaks::compute(p.samples(), p.channels(), block_size)?;
                 let seconds = p.frames() as f64 / p.sample_rate();
-                (Some(p.frames()), Some((seconds, peaks.mins, peaks.maxs)))
+                (Some(p.frames()), Some((seconds, peaks.mins, peaks.maxs, peaks.top)))
             }
             None => (None, None),
         };
         self.with_current(generation, |s| {
+            if !s.app.stem_matches(index, name) {
+                return Err(invalid("stems_changed"));
+            }
             s.transport.set_stem(index, pcm);
             Ok(match peaks_reply {
-                Some((seconds, min, max)) => json!({"index": index, "frames": frames, "seconds": seconds, "min": min, "max": max}),
+                Some((seconds, min, max, top)) => json!({"index": index, "frames": frames, "seconds": seconds, "min": min, "max": max, "top": top}),
                 None => json!({"index": index, "frames": null}),
             })
         })

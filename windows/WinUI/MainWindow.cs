@@ -266,6 +266,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _stemsTracker.Reset(DateTimeOffset.UtcNow);
             _stemsEstimateHint = null;
             _stemsSignature = null;
+            _stemsAttemptedSignature = null;
         }
         _stemsHudTitle = _stemsHudPct = _stemsHudDetail = _stemsHudEta = null;
         _stemsHudBar = null;
@@ -524,10 +525,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         if (exclusive)
         {
             if (solo.Count == 1 && solo.Contains(index)) solo.Clear();
-            else { solo.Clear(); solo.Add(index); mute.Remove(index); }
+            else { solo.Clear(); solo.Add(index); }
         }
         else if (!solo.Add(index)) solo.Remove(index);
-        else mute.Remove(index);
         _ = Safe(() => ChangeSong(() => _core.SetStemMix(solo, mute)));
     }
 
@@ -537,7 +537,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         var solo = (stems["solo"] as JsonArray)?.Select(n => n?.GetValue<int>() ?? -1).Where(i => i >= 0).ToHashSet() ?? [];
         var mute = (stems["mute"] as JsonArray)?.Select(n => n?.GetValue<int>() ?? -1).Where(i => i >= 0).ToHashSet() ?? [];
         if (!mute.Add(index)) mute.Remove(index);
-        else solo.Remove(index);
         _ = Safe(() => ChangeSong(() => _core.SetStemMix(solo, mute)));
     }
 
@@ -774,6 +773,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _timeline.Detach();
         _timeline.ClearSpectrum();
         _stemsSignature = null;
+        _stemsAttemptedSignature = null;
         _contentHost.Children.Clear();
         RenewIdleSession();
         BuildLibrary();
@@ -968,7 +968,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 }
                 catch (CoreException) { break; } // nothing is open there any more
             }
-            _projectDir = null; _state = null; _speedIndex = 3; _soundPickerMarkId = null; _showManualTools = false; _previewMasterJob = null; _stemsSignature = null; _timeline.ClearSong();
+            _projectDir = null; _state = null; _speedIndex = 3; _soundPickerMarkId = null; _showManualTools = false; _previewMasterJob = null; _stemsSignature = null; _stemsAttemptedSignature = null; _timeline.ClearSong();
             _projectVersion++;
             ShowLibrary();
         });
@@ -981,12 +981,14 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private readonly HashSet<string> _songFilesDue = [];
     private bool _readingTakes;
     private string? _stemsSignature;
+    private string? _stemsAttemptedSignature;
     private bool _loadingStems;
 
     private void FilesChanged(string[] files)
     {
         _songFilesDue.UnionWith(files.Intersect(SongFiles));
         if (files.Contains("candidates.json")) _timeline.ReadTakesAgain();
+        if (files.Contains("stems.json")) _stemsAttemptedSignature = null;
     }
 
     /// <summary>Gives the timeline the lyrics, the bars and the notes that are due.</summary>
@@ -1043,8 +1045,10 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         if (_loadingStems || _disposed || version != _projectVersion || _projectDir is null) return;
         string? sig = StemsSignature(_state);
-        if (sig == _stemsSignature) return;
-        _stemsSignature = sig;
+        if (sig == _stemsSignature || (sig is not null && sig == _stemsAttemptedSignature)) return;
+        _stemsAttemptedSignature = sig;
+        _stemsSignature = null;
+        _timeline.ClearStems();
         _loadingStems = true;
         try
         {
@@ -1061,6 +1065,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 });
                 if (!_disposed && version == _projectVersion)
                 {
+                    _stemsSignature = null;
                     _timeline.ClearStems();
                     await RefreshStateAsync();
                 }
@@ -1071,7 +1076,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 .Where(p => p.Index >= 0 && p.Part.Length > 0 && !string.IsNullOrEmpty(p.File))
                 .ToArray() ?? [];
             var keepIndices = toLoad.Select(p => p.Index).ToHashSet();
-            var loaded = await Task.Run(() =>
+            var (loaded, anyFailed, firstError) = await Task.Run(() =>
             {
                 try { _core.SetStemMix([], []); } catch (CoreException) { }
                 foreach (int idx in prevLoaded)
@@ -1080,22 +1085,34 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     try { _core.LoadStem(idx, null); } catch (CoreException) { }
                 }
                 var results = new List<(string Part, Waveform Wave)>(toLoad.Length);
+                bool failed = false;
+                string? err = null;
                 foreach (var (idx, part, file) in toLoad)
                 {
-                    if (System.Threading.Volatile.Read(ref _projectVersion) != version) break;
-                    try { results.Add((part, _core.LoadStem(idx, file))); }
-                    catch (CoreException)
+                    if (System.Threading.Volatile.Read(ref _projectVersion) != version)
                     {
+                        failed = true;
+                        break;
+                    }
+                    try { results.Add((part, _core.LoadStem(idx, file))); }
+                    catch (CoreException ex)
+                    {
+                        failed = true;
+                        err ??= ex.Message;
                         try { _core.LoadStem(idx, null); } catch (CoreException) { }
                         results.Add((part, Waveform.None));
                     }
                 }
-                return results;
+                return (results, failed, err);
             });
-            if (!_disposed && version == _projectVersion && _stemsSignature == sig)
+            if (!_disposed && version == _projectVersion && _stemsAttemptedSignature == sig)
             {
                 _timeline.ClearStems();
                 foreach (var (part, wave) in loaded) _timeline.SetStem(part, wave);
+                if (!anyFailed)
+                    _stemsSignature = sig;
+                else if (firstError is not null && !firstError.Contains("stems_changed", StringComparison.Ordinal))
+                    Notify(Strings.T("스템을 읽지 못했어요: %@", firstError), severity: InfoBarSeverity.Warning);
                 await RefreshStateAsync();
             }
         }
@@ -1103,7 +1120,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         finally
         {
             _loadingStems = false;
-            if (!_disposed && _projectDir is not null && StemsSignature(_state) != _stemsSignature)
+            string? nextSig = StemsSignature(_state);
+            if (!_disposed && _projectDir is not null && nextSig != _stemsSignature && (nextSig is null || nextSig != _stemsAttemptedSignature))
                 _ = SyncStemsAsync(_projectVersion);
         }
     }
@@ -1499,7 +1517,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     if (outcome.SettingsEdited)
                         _core.SetMasterSettings(outcome.ApprovedSettings, outcome.InitialSettings);
                     exportedJob = await BlockingCommandAsync(() =>
-                        _core.StartMaster(outcome.AllowStale, targetFolder, outcome.ApprovedSettings, outcome.AllowStale ? outcome.ApprovedStaleMarks : null));
+                        _core.StartMaster(
+                            outcome.AllowStale,
+                            targetFolder,
+                            outcome.ApprovedSettings,
+                            outcome.AllowStale ? outcome.ApprovedStaleMarks : null,
+                            outcome.ApprovedChoices));
                 }
                 catch (CoreException e) when (e.Code == "stale_fixes")
                 {
@@ -1507,6 +1530,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     string numbers = string.Join(", ", e.Marks);
                     await Alert(Strings.T("고친 곡 저장하기"),
                         Strings.T("마커 %@의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 지금 저장하면 예전 위치·설정의 소리가 들어가요. 다시 만들거나, 예전 수정본 그대로 저장한다고 골라야 저장할 수 있어요.", numbers));
+                    continue;
+                }
+                catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_choices_changed", StringComparison.Ordinal))
+                {
+                    await RefreshStateAsync();
+                    await Alert(Strings.T("고친 곡 저장하기"), Strings.T("선택한 수정본이 바뀌어 저장을 취소했어요. 목록을 확인한 뒤 다시 저장해 주세요."));
                     continue;
                 }
                 catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_settings_changed", StringComparison.Ordinal))
@@ -1560,10 +1589,11 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         if (_disposed || version != _projectVersion) return;
         JsonObject? expectedPreview = previewState["master_settings"] as JsonObject;
         var approvedPreviewStale = keepOld ? SaveSongDialog.ExtractStaleIdentities(previewState) : null;
+        var approvedPreviewChoices = SaveSongDialog.ExtractChosenFixes(previewState);
         JsonObject job;
         try
         {
-            job = await BlockingCommandAsync(() => _core.StartMaster(keepOld, null, expectedPreview, approvedPreviewStale));
+            job = await BlockingCommandAsync(() => _core.StartMaster(keepOld, null, expectedPreview, approvedPreviewStale, approvedPreviewChoices));
         }
         catch (CoreException e) when (e.Code == "stale_fixes")
         {
@@ -1571,6 +1601,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             string numbers = string.Join(", ", e.Marks);
             await Alert(title,
                 Strings.T("마커 %@의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 지금 저장하면 예전 위치·설정의 소리가 들어가요. 다시 만들거나, 예전 수정본 그대로 저장한다고 골라야 저장할 수 있어요.", numbers));
+            return;
+        }
+        catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_choices_changed", StringComparison.Ordinal))
+        {
+            await RefreshStateAsync();
+            await Alert(title, Strings.T("선택한 수정본이 바뀌어 저장을 취소했어요. 목록을 확인한 뒤 다시 저장해 주세요."));
             return;
         }
         catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_settings_changed", StringComparison.Ordinal))

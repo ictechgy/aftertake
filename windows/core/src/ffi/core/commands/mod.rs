@@ -23,9 +23,18 @@ mod transport;
 
 pub use self::beat::BeatCommand;
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AllowedStaleMark {
+    pub mark_id: String,
+    pub candidate_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_file: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedMasterChoice {
     pub mark_id: String,
     pub candidate_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,6 +157,8 @@ pub enum Command {
         expected_settings: Option<crate::model::MasterSettings>,
         #[serde(default)]
         allowed_stale_marks: Option<Vec<AllowedStaleMark>>,
+        #[serde(default)]
+        expected_choices: Option<Vec<ExpectedMasterChoice>>,
     },
     /// Starts an engine command and answers at once with its job number; its lines and its end come as events.
     RunEngine {
@@ -290,8 +301,8 @@ impl Core {
                 self.compute_spectrogram(slot, &analysis::spectrogram_options(fft_size, hop, rows, f_min, f_max, floor_db))
             }
             // the engine (engine.rs)
-            C::StartMaster { allow_stale, export_folder, expected_settings, allowed_stale_marks } => {
-                self.start_master(None, allow_stale, export_folder, expected_settings, allowed_stale_marks)
+            C::StartMaster { allow_stale, export_folder, expected_settings, allowed_stale_marks, expected_choices } => {
+                self.start_master(None, allow_stale, export_folder, expected_settings, allowed_stale_marks, expected_choices)
             }
             C::RunEngine { args, stdin, timeout_seconds } => self.run_engine(args, stdin, timeout_seconds),
             C::CancelEngine { job } => self.cancel_engine(job),

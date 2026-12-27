@@ -433,7 +433,12 @@ impl SongApp {
             "note_keys": note_keys(),
         });
         state["marks_write_failed"] = json!(self.marks_write_failed);
-        state["marks_conflict_unsaved"] = json!(self.marks_conflict_draft.is_some());
+        state["marks_conflict_unsaved"] = json!(self.has_conflict_draft());
+        state["chosen_fixes"] = json!(self
+            .chosen_fixes_snapshot()
+            .into_iter()
+            .map(|(mid, cid, cfile)| json!({"mark_id": mid, "candidate_id": cid, "candidate_file": cfile}))
+            .collect::<Vec<_>>());
         state["master_settings"] = json!(self.master_settings());
         state["missing_chosen_marks"] = json!(missing);
         state["stale_chosen_marks"] = json!(stale);

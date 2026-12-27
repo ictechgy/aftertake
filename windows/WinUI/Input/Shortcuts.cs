@@ -93,7 +93,7 @@ internal sealed class Shortcuts
         VirtualKey.S when !shift => () => _ = _host.Safe(_host.SaveSongAsync),
         OemSlash => () => _ = _host.Safe(() => ShortcutsDialog.ShowAsync(_host)),
         VirtualKey.Number0 => () => _ = _host.Safe(_host.ToggleDetailStageAsync),
-        // The lanes that fold, by the Mac's numbers. 4 is its stem lanes, which this timeline does not draw.
+        // The lanes that fold, by the Mac's numbers.
         VirtualKey.Number1 when Folds("can_fold_takes") => Then(_core.ToggleTakesFold),
         VirtualKey.Number2 => Then(() =>
         {
@@ -102,6 +102,7 @@ internal sealed class Shortcuts
             if (!on) _timeline.ClearSpectrum();
         }),
         VirtualKey.Number3 when Folds("has_notes") => Then(() => _core.SetNotesShown(!Folds("notes_shown"))),
+        VirtualKey.Number4 when Folds("has_stems") => Then(() => _core.SetShowStems(!Folds("show_stems"))),
         _ => null,
     };
 

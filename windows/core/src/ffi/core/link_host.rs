@@ -159,7 +159,7 @@ impl Core {
     /// The 완성본 the phone asked for (`buildMaster`), when its project is still the open one.
     pub(super) fn start_link_master(&self) {
         let Some((asked, trigger_op)) = self.link_master.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-        if let Err(err) = self.start_master(Some(&asked), false, None, None, None) {
+        if let Err(err) = self.start_master(Some(&asked), false, None, None, None, None) {
             if matches!(err, crate::error::CoreError::NoProject) {
                 if let Some((client_id, op_id)) = trigger_op {
                     let _ = crate::link::ops::revoke_undispatched_link_triggers(&asked, &client_id, &[op_id.as_str()]);

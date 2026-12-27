@@ -232,7 +232,8 @@ public sealed partial class AfterTakeCoreClient
         bool allowStale,
         string? exportFolder = null,
         JsonObject? expectedSettings = null,
-        IReadOnlyList<JsonObject>? allowedStaleMarks = null) =>
+        IReadOnlyList<JsonObject>? allowedStaleMarks = null,
+        IReadOnlyList<JsonObject>? expectedChoices = null) =>
         Command(new
         {
             type = "StartMaster",
@@ -240,6 +241,7 @@ public sealed partial class AfterTakeCoreClient
             export_folder = exportFolder,
             expected_settings = expectedSettings,
             allowed_stale_marks = allowedStaleMarks,
+            expected_choices = expectedChoices,
         });
 
     // the checkup (곡 점검)

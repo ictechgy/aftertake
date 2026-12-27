@@ -322,6 +322,21 @@ public sealed class Waveform(float[] min, float[] max, double seconds)
 
     public double Seconds { get; } = double.IsFinite(seconds) ? seconds : 0;
     public bool IsEmpty => min.Length == 0 || max.Length == 0 || !(Seconds > 0);
+    public float Peak { get; } = ComputePeak(min, max, seconds);
+
+    private static float ComputePeak(float[] min, float[] max, double seconds)
+    {
+        if (min.Length == 0 || max.Length == 0 || !(seconds > 0) || !double.IsFinite(seconds)) return 0;
+        float top = 0;
+        int n = Math.Min(min.Length, max.Length);
+        for (int i = 0; i < n; i++)
+        {
+            float lo = Math.Abs(min[i]), hi = Math.Abs(max[i]);
+            if (float.IsFinite(lo) && lo > top) top = lo;
+            if (float.IsFinite(hi) && hi > top) top = hi;
+        }
+        return top;
+    }
 
     /// <summary>The lowest and highest sample between two times (seconds); 0 where the sound is not.</summary>
     public (float Min, float Max) Between(double from, double to) => IsEmpty ? (0, 0) : TimelineMath.Peak(min, max, from / Seconds, to / Seconds);

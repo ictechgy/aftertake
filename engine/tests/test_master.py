@@ -1052,3 +1052,35 @@ def test_expected_settings_rejects_malformed_app_json_and_allows_absent_or_lenie
         },
     )
     assert M.build(song, expected_settings=approved)["inputs"]["settings"]["lra"] == 11.0
+
+
+def test_expected_choices_refuses_changed_selection(song, tmp_path, capsys):
+    import json as _json
+    from aftertake_engine import cli
+
+    _card_fix(song, mark_id="m1")
+    c1 = next(c for c in song.candidates if c["id"] == "cards-m1")
+    dest = tmp_path / "out"
+    dest.mkdir()
+    approved = [{"mark_id": "m1", "candidate_id": "cards-m1", "candidate_file": c1["file"]}]
+
+    # Matching choices succeed for build and export.
+    M.build(song, expected_choices=approved)
+    M.export(song, dest, expected_choices=approved)
+    assert any(dest.iterdir())
+
+    # Switching m1 to original (or empty expected list) fails with master_choices_changed.
+    dest2 = tmp_path / "out2"
+    dest2.mkdir()
+    with pytest.raises(ProjectError, match="master_choices_changed"):
+        M.build(song, expected_choices=[])
+    with pytest.raises(ProjectError, match="master_choices_changed"):
+        M.export(song, dest2, expected_choices=[])
+    assert list(dest2.iterdir()) == []
+
+    capsys.readouterr()
+    assert cli.main(["master", "p", "--expected-choices-json", _json.dumps([])]) == 1
+    assert "master_choices_changed" in capsys.readouterr().err
+    assert cli.main(["master", "p", "--expected-choices-json", "{"]) == 1
+    assert "valid JSON" in capsys.readouterr().err
+    assert cli.main(["master", "p", "--expected-choices-json", _json.dumps(approved)]) == 0

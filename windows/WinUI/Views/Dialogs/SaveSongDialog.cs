@@ -25,7 +25,8 @@ internal sealed record SaveSongOutcome(
     JsonObject InitialSettings,
     JsonObject ApprovedSettings,
     bool SettingsEdited,
-    IReadOnlyList<JsonObject>? ApprovedStaleMarks = null);
+    IReadOnlyList<JsonObject>? ApprovedStaleMarks = null,
+    IReadOnlyList<JsonObject>? ApprovedChoices = null);
 
 internal static class SaveSongDialog
 {
@@ -36,6 +37,7 @@ internal static class SaveSongDialog
         string missingNums = string.Join(", ", (state["missing_chosen_marks"] as JsonArray ?? []).Select(n => n!.GetValue<int>()));
         string staleNums = string.Join(", ", (state["stale_chosen_marks"] as JsonArray ?? []).Select(n => n!.GetValue<int>()));
         var approvedStaleItems = ExtractStaleIdentities(state);
+        var approvedChoices = ExtractChosenFixes(state);
         string unchosenNums = string.Join(", ", marks.Where(m => m["state"]?.GetValue<string>() == "fixes").Select(m => m["number"]?.GetValue<int>()));
         string songTitle = Strings.Render(state["project"]?["title"]) ?? "AfterTake";
 
@@ -285,10 +287,32 @@ internal static class SaveSongDialog
         await host.ShowDialogAsync(dialog);
         IReadOnlyList<JsonObject>? approvedStale = allowStale ? approvedStaleItems : null;
         if (chosen == 1)
-            return new SaveSongOutcome(true, false, selectedFolder, allowStale, initialSettings, draft, originalDiffers, approvedStale);
+            return new SaveSongOutcome(true, false, selectedFolder, allowStale, initialSettings, draft, originalDiffers, approvedStale, approvedChoices);
         if (chosen == 2)
-            return new SaveSongOutcome(false, true, null, allowStale, initialSettings, draft, originalDiffers, approvedStale);
+            return new SaveSongOutcome(false, true, null, allowStale, initialSettings, draft, originalDiffers, approvedStale, approvedChoices);
         return null;
+    }
+
+    internal static List<JsonObject> ExtractChosenFixes(JsonObject state)
+    {
+        var items = new List<JsonObject>();
+        foreach (JsonObject entry in (state["chosen_fixes"] as JsonArray)?.OfType<JsonObject>() ?? [])
+        {
+            string? mid = entry["mark_id"]?.GetValue<string>();
+            string? cid = entry["candidate_id"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(mid) || string.IsNullOrEmpty(cid)) continue;
+            var obj = new JsonObject
+            {
+                ["mark_id"] = mid,
+                ["candidate_id"] = cid,
+            };
+            if (entry["candidate_file"]?.GetValue<string>() is { } cfile)
+                obj["candidate_file"] = cfile;
+            else
+                obj["candidate_file"] = null;
+            items.Add(obj);
+        }
+        return items;
     }
 
     internal static List<JsonObject> ExtractStaleIdentities(JsonObject state)

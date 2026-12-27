@@ -123,6 +123,7 @@ impl Core {
                 s.app.set_active(0, &mut s.transport);
             }
             s.transport.set_stems(&solo, &mute);
+            s.app.session_dirty = true;
             s.app.write_session_if_needed(&s.transport);
             Ok(json!({"active_slot": s.transport.active_slot()}))
         })

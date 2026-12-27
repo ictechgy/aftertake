@@ -28,7 +28,7 @@
     {"type": "GetState"},
     {"type": "ComputePeaks", "slot": 0},
     {"type": "ComputeSpectrogram", "slot": 0},
-    {"type": "StartMaster", "allow_stale": false, "export_folder": null, "expected_settings": null, "allowed_stale_marks": null},
+    {"type": "StartMaster", "allow_stale": false, "export_folder": null, "expected_settings": null, "allowed_stale_marks": null, "expected_choices": null},
     {"type": "RunEngine", "args": []},
     {"type": "CancelEngine", "job": 1},
     {"type": "ListStemRunners"},

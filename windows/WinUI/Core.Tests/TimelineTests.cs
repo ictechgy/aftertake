@@ -248,6 +248,11 @@ internal static partial class Program
         Check(song.Between(0, 1) == (-0.1f, 0.1f) && song.Between(1, 3) == (-0.3f, 0.3f) && song.Between(1.2, 1.3) == (-0.2f, 0.2f), "a waveform between two times");
         Check(song.Between(4, 5) == (0f, 0f) && song.Between(-2, -1) == (0f, 0f) && Waveform.None.Between(0, 1) == (0f, 0f) && new Waveform([1], [1], double.NaN).IsEmpty, "is flat where there is no sound");
         var shorter = new Waveform([-0.1f, -0.2f], [0.1f, 0.2f], 2);
+        var loud = new Waveform([-0.4f, 0.0f], [0.2f, 0.4f], 2);
+        var quiet = new Waveform([-0.1f, 0.0f], [0.05f, 0.1f], 2);
+        var silent = new Waveform([0f, 0f], [0f, 0f], 2);
+        Check(Math.Abs(loud.Peak - 0.4f) < 1e-6f && Math.Abs(quiet.Peak - 0.1f) < 1e-6f
+            && silent.Peak == 0f && Waveform.None.Peak == 0f, "waveform peak tracks per-part maximum with zero for silence");
         Check(shorter.Between(1, 2) == (-0.2f, 0.2f) && shorter.Between(2, 3) == (0f, 0f), "a shorter fix is not stretched to the song");
         var quiet = new Waveform([-0.1f, -0.1f, -0.3f, -0.4f], [0.1f, 0.05f, 0.3f, 0.4f], 4);
         Check(song.Apart(quiet, 0, 1) == (0f, 0f) && song.Apart(quiet, 1, 2) is var (low, high) && Math.Abs(low + 0.15) < 1e-6 && Math.Abs(high - 0.1) < 1e-6, "how far two are apart");

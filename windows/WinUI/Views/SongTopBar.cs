@@ -383,6 +383,16 @@ public sealed partial class MainWindow
                     grid.Children.Add(pill);
                 }
                 body.Children.Add(grid);
+                if (loadedSet.Count < stemParts.Length && !_loadingStems)
+                {
+                    var retryStems = QuietButton(T("다시 읽기"), () =>
+                    {
+                        flyout.Hide();
+                        _stemsAttemptedSignature = null;
+                        _ = SyncStemsAsync(_projectVersion);
+                    });
+                    body.Children.Add(retryStems);
+                }
             }
         }
         else

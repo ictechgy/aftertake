@@ -85,6 +85,34 @@ def _parse_allowed_stale_marks(raw: str | None) -> list[dict] | None:
     return cleaned
 
 
+def _parse_expected_choices(raw: str | None) -> list[dict] | None:
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ProjectError(f"expected_choices must be valid JSON: {e}") from e
+    if not isinstance(value, list):
+        raise ProjectError("expected_choices must be a JSON array")
+    cleaned: list[dict] = []
+    for item in value:
+        if (not isinstance(item, dict)
+                or not isinstance(item.get("mark_id"), str) or not item["mark_id"]
+                or not isinstance(item.get("candidate_id"), str) or not item["candidate_id"]):
+            raise ProjectError(
+                "expected_choices items must have non-empty string mark_id and candidate_id"
+            )
+        cfile = item.get("candidate_file")
+        if cfile is not None and not isinstance(cfile, str):
+            raise ProjectError("expected_choices candidate_file must be a string or null")
+        cleaned.append({
+            "mark_id": item["mark_id"],
+            "candidate_id": item["candidate_id"],
+            "candidate_file": cfile,
+        })
+    return cleaned
+
+
 def main(argv: list[str] | None = None) -> int:
     _os.utf8_stdio()           # before argparse prints its Korean help: a Windows pipe is cp949 otherwise
     ap = argparse.ArgumentParser(prog="aftertake-engine")
@@ -265,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="마커를 옮기거나 바꾼 뒤 다시 만들지 않은 이펙트 수정본도 예전 그대로 넣기")
     ms.add_argument("--allowed-stale-marks-json", help="승인한 예전 수정본 (mark_id/candidate_id/candidate_file) JSON 목록")
     ms.add_argument("--expected-settings-json", help="승인한 완성본 설정 JSON (불일치 시 거부)")
+    ms.add_argument("--expected-choices-json", help="승인한 선택 수정본 JSON 목록 (불일치 시 거부)")
     cd = sub.add_parser("codec", help="완성본을 음원 사이트의 압축(AAC, Opus, Vorbis)으로 들어 보기 (코덱 미리듣기)")
     cd.add_argument("project")
     ex = sub.add_parser("export", aliases=["export-master"], help="완성본을 폴더로 내보내기 (WAV, 가사, 만든 과정)")
@@ -278,6 +307,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="마커를 옮기거나 바꾼 뒤 다시 만들지 않은 이펙트 수정본도 예전 그대로 넣기")
     ex.add_argument("--allowed-stale-marks-json", help="승인한 예전 수정본 (mark_id/candidate_id/candidate_file) JSON 목록")
     ex.add_argument("--expected-settings-json", help="승인한 완성본 설정 JSON (불일치 시 거부)")
+    ex.add_argument("--expected-choices-json", help="승인한 선택 수정본 JSON 목록 (불일치 시 거부)")
 
     mp = sub.add_parser("mcp", help="stdio MCP 서버 실행")
     mp.add_argument("--profile", choices=["full", "core", "beat", "studio"], default="full")
@@ -557,7 +587,8 @@ def main(argv: list[str] | None = None) -> int:
 
             m = build(_song(args.project), allow_stale=args.allow_stale,
                       expected_settings=_parse_expected_settings(args.expected_settings_json),
-                      allowed_stale_marks=_parse_allowed_stale_marks(args.allowed_stale_marks_json))
+                      allowed_stale_marks=_parse_allowed_stale_marks(args.allowed_stale_marks_json),
+                      expected_choices=_parse_expected_choices(args.expected_choices_json))
             L = m["loudness"]
             print(f"완성본: {m['duration']:.2f}초, {L['after']['i']} LUFS, 최대 {L['after']['tp']} dBTP "
                   f"(음량 {L['gain_db']:+.2f} dB), 주의 {len(m['warnings'])}개")
@@ -577,7 +608,8 @@ def main(argv: list[str] | None = None) -> int:
             r = export(_song(args.project), args.folder, export_daw=args.daw, export_format=args.format,
                        allow_stale=args.allow_stale,
                        expected_settings=_parse_expected_settings(args.expected_settings_json),
-                       allowed_stale_marks=_parse_allowed_stale_marks(args.allowed_stale_marks_json))
+                       allowed_stale_marks=_parse_allowed_stale_marks(args.allowed_stale_marks_json),
+                       expected_choices=_parse_expected_choices(args.expected_choices_json))
             print(json.dumps({"folder": r["folder"]}, ensure_ascii=False) if args.json else f"내보냄: {r['folder']}")
         elif args.cmd == "mcp":
             from .mcp_server import run

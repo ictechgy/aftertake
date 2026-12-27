@@ -244,9 +244,10 @@ impl Core {
         export_folder: Option<String>,
         expected_settings: Option<crate::model::MasterSettings>,
         allowed_stale_marks: Option<Vec<super::AllowedStaleMark>>,
+        expected_choices: Option<Vec<super::ExpectedMasterChoice>>,
     ) -> Result<Value> {
         let id = self.next_job();
-        let (generation, root) = self.begin_load(|s| {
+        let (generation, (root, approved_choices)) = self.begin_load(|s| {
             if asked.is_some_and(|dir| dir != s.root) { return Err(CoreError::NoProject); }
             if s.app_jobs.values().any(|j| matches!(j, AppJob::Master)) {
                 return Err(invalid("master already running"));
@@ -255,7 +256,22 @@ impl Core {
                 s.app.say_key("이펙트 수정본을 만드는 중이에요. 끝나면 다시 눌러 주세요");
                 return Err(invalid("effect render in progress"));
             }
+            let before_choices = s.app.chosen_fixes_snapshot();
             if !s.app.marks_written() { return Err(invalid("marks.json could not be saved")); }
+            s.app.reload_candidates_if_changed(&mut s.transport);
+            let after_choices = s.app.chosen_fixes_snapshot();
+            if let Some(ref exp) = expected_choices {
+                let mut exp_norm: Vec<(String, String, Option<String>)> = exp
+                    .iter()
+                    .map(|c| (c.mark_id.clone(), c.candidate_id.clone(), c.candidate_file.clone()))
+                    .collect();
+                exp_norm.sort();
+                if after_choices != exp_norm {
+                    return Err(invalid("master_choices_changed"));
+                }
+            } else if after_choices != before_choices {
+                return Err(invalid("master_choices_changed"));
+            }
             match s.app.verify_master_settings_on_disk(expected_settings.as_ref()) {
                 Ok(()) => {}
                 Err("app_json_unreadable") => {
@@ -289,7 +305,7 @@ impl Core {
             s.app.say_key("완성본 만드는 중…");
             s.absorb_own_writes();
             s.app_jobs.insert(id, AppJob::Master);
-            Ok(s.root.clone())
+            Ok((s.root.clone(), after_choices))
         })?;
         let path = root.to_string_lossy().into_owned();
         let mut args = match export_folder {
@@ -312,6 +328,18 @@ impl Core {
             args.push("--expected-settings-json".into());
             args.push(serialized);
         }
+        let choices_wire: Vec<super::ExpectedMasterChoice> = approved_choices
+            .into_iter()
+            .map(|(mark_id, candidate_id, candidate_file)| super::ExpectedMasterChoice {
+                mark_id,
+                candidate_id,
+                candidate_file,
+            })
+            .collect();
+        let choices_json = serde_json::to_string(&choices_wire)
+            .map_err(|e| invalid(format!("expected_choices could not be serialized: {e}")))?;
+        args.push("--expected-choices-json".into());
+        args.push(choices_json);
         self.spawn_registered(generation, id, args)
     }
 }

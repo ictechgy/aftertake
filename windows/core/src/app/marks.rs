@@ -1145,10 +1145,10 @@ impl SongApp {
         enum DeleteTx {
             Published {
                 disk_marks: Vec<Mark>,
+                merged_marks: Vec<Mark>,
                 new_marks: Vec<Mark>,
                 deleted: Vec<(usize, Mark)>,
                 merged_taken: BTreeMap<String, String>,
-                conflict: bool,
             },
             Conflict,
             Unreadable,
@@ -1210,28 +1210,33 @@ impl SongApp {
                 .collect();
             let disk_taken = disk.taken_ai_marks.unwrap_or_default();
             let merged_taken = super::merge_taken_ai_marks(&base_taken, &self_taken, &disk_taken);
-            let conflict = has_unsaved
-                && (super::merge_discards_local_edits(&base_marks, &mem_marks, &disk.marks, &merged)
-                    || (self_taken != base_taken && merged_taken != self_taken));
             let mut next_file = crate::model::MarksFile::new(new_marks.clone());
             next_file.taken_ai_marks = (!merged_taken.is_empty()).then(|| merged_taken.clone());
             next_file.extra = disk.extra;
             match super::file_tx::publish_json_if_unchanged(&marks_path, "marks.json", before.as_deref(), &next_file) {
                 Ok(super::file_tx::PublishOutcome::Published) => Ok(DeleteTx::Published {
                     disk_marks: disk.marks,
+                    merged_marks: merged,
                     new_marks,
                     deleted,
                     merged_taken,
-                    conflict,
                 }),
                 Ok(super::file_tx::PublishOutcome::Conflict) => Ok(DeleteTx::Conflict),
                 Err(_) => Ok(DeleteTx::WriteFailed),
             }
         });
         match tx {
-            Ok(DeleteTx::Published { disk_marks, new_marks, deleted, merged_taken, conflict }) => {
-                if conflict && self.marks_conflict_draft.is_none() {
-                    self.marks_conflict_draft = Some(self.marks_file());
+            Ok(DeleteTx::Published { disk_marks, merged_marks, new_marks, deleted, merged_taken }) => {
+                if has_unsaved {
+                    self.record_merge_conflicts(
+                        &base_marks,
+                        &mem_marks,
+                        &disk_marks,
+                        &merged_marks,
+                        &base_taken,
+                        &self_taken,
+                        &merged_taken,
+                    );
                 }
                 let before_marks = std::mem::take(&mut self.marks);
                 let was_open_any = self.selected_mark_id.clone();

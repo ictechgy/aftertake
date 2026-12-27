@@ -41,6 +41,14 @@ pub trait Deck {
     fn stems_shaped(&self) -> bool;
     /// Lets every instrument be heard again. True when some were soloed or muted.
     fn hear_all_stems(&mut self) -> bool;
+    /// Unloads all stem audio and clears solo/mute state.
+    fn clear_stems(&mut self) {}
+    fn soloed_stem_indices(&self) -> Vec<usize> {
+        Vec::new()
+    }
+    fn muted_stem_indices(&self) -> Vec<usize> {
+        Vec::new()
+    }
 }
 
 impl Deck for Transport {
@@ -129,6 +137,21 @@ impl Deck for Transport {
             Transport::hear_all_stems(self);
         }
         shaped
+    }
+
+    fn clear_stems(&mut self) {
+        for i in 0..crate::audio::STEM_COUNT {
+            self.set_stem(i, None);
+        }
+        Transport::hear_all_stems(self);
+    }
+
+    fn soloed_stem_indices(&self) -> Vec<usize> {
+        Transport::soloed_indices(self)
+    }
+
+    fn muted_stem_indices(&self) -> Vec<usize> {
+        Transport::muted_indices(self)
     }
 }
 

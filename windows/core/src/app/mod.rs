@@ -194,7 +194,8 @@ pub struct SongApp {
     /// marks.json is there but did not decode: nothing writes it until it reads again.
     pub(crate) marks_unreadable: bool,
     pub(crate) marks_write_failed: bool,
-    pub(crate) marks_conflict_draft: Option<MarksFile>,
+    pub(crate) marks_conflict_marks: BTreeMap<String, Vec<Mark>>,
+    pub(crate) marks_conflict_taken_ai: BTreeMap<String, String>,
     pub(crate) marks_dirty: bool,
     pub(crate) defer_mark_saves: bool,
     pub(crate) taken_ai_marks: BTreeMap<String, String>,
@@ -336,7 +337,8 @@ impl SongApp {
             marks_on_disk: Vec::new(),
             marks_unreadable: false,
             marks_write_failed: false,
-            marks_conflict_draft: None,
+            marks_conflict_marks: BTreeMap::new(),
+            marks_conflict_taken_ai: BTreeMap::new(),
             marks_dirty: false,
             defer_mark_saves: false,
             taken_ai_marks: BTreeMap::new(),
@@ -647,7 +649,8 @@ impl SongApp {
         self.taken_ai_marks_on_disk.clear();
         self.marks_unreadable = false;
         self.marks_write_failed = false;
-        self.marks_conflict_draft = None;
+        self.marks_conflict_marks.clear();
+        self.marks_conflict_taken_ai.clear();
         self.marks_dirty = false;
         self.marks_on_disk.clear();
         self.numbers.clear();
@@ -779,10 +782,10 @@ impl SongApp {
                 if !self.write_marks() {
                     return false;
                 }
-                self.say_key("marks.json 저장을 다시 시작했어요");
+                if !self.has_conflict_draft() {
+                    self.say_key("marks.json 저장을 다시 시작했어요");
+                }
                 self.render_waiting();
-                self.write_session(deck, false);
-                return true;
             }
         }
         if self.has_unsaved_marks() {
@@ -792,7 +795,7 @@ impl SongApp {
         } else {
             let _ = self.marks_broke_unseen();
         }
-        if self.marks_write_failed || self.marks_conflict_draft.is_some() {
+        if self.marks_write_failed || self.has_conflict_draft() {
             return false;
         }
         self.write_session(deck, false);
@@ -835,7 +838,14 @@ impl SongApp {
             "checkup.json" => self.reload_checkup(),
             "suggestions.json" => self.reload_suggestions(),
             "donors.json" => self.reload_donors(),
-            "stems.json" => self.reload_stems(),
+            "stems.json" => {
+                let prev = self.stems.clone();
+                self.reload_stems();
+                if self.stems != prev {
+                    deck.clear_stems();
+                    self.session_dirty = true;
+                }
+            }
             "melody.json" => self.reload_melody(),
             "tempo.json" => self.reload_tempo(),
             "master.json" => self.reload_master(deck),
@@ -866,6 +876,44 @@ impl SongApp {
 
     fn reload_stems(&mut self) {
         self.stems = self.read("stems.json");
+    }
+
+    pub(crate) fn stem_matches(&self, index: usize, path: Option<&str>) -> bool {
+        match path {
+            None => true,
+            Some(path) => self
+                .stems
+                .as_ref()
+                .and_then(|s| s.present().into_iter().nth(index))
+                .is_some_and(|p| p.file.as_deref() == Some(path)),
+        }
+    }
+
+    pub(crate) fn chosen_fixes_snapshot(&self) -> Vec<(String, String, Option<String>)> {
+        let mut out: Vec<(String, String, Option<String>)> = self
+            .marks
+            .iter()
+            .filter_map(|m| {
+                let cid = m.chosen_candidate_id.as_deref()?;
+                if cid == "original" {
+                    return None;
+                }
+                Some((
+                    m.id.clone(),
+                    cid.to_string(),
+                    self.candidate(cid).map(|c| c.file.clone()),
+                ))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    pub(crate) fn reload_candidates_if_changed(&mut self, deck: &mut dyn Deck) {
+        let changed = self.files.as_mut().is_some_and(|f| f.changed("candidates.json"));
+        if changed {
+            self.reload_candidates(deck);
+        }
     }
 
     fn reload_melody(&mut self) {
@@ -1456,11 +1504,20 @@ impl SongApp {
                     self.note_external_mark_changes(&[]);
                 }
                 if had_unsaved {
-                    let merged = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
-                    let conflict = merge_discards_local_edits(&self.marks_on_disk, &self.marks, &[], &merged);
-                    if conflict && self.marks_conflict_draft.is_none() {
-                        self.marks_conflict_draft = Some(self.marks_file());
-                    }
+                    let base_marks = self.marks_on_disk.clone();
+                    let mem_marks = self.marks.clone();
+                    let base_taken = self.taken_ai_marks_on_disk.clone();
+                    let mem_taken = self.taken_ai_marks.clone();
+                    let merged = merge_after_stop(&base_marks, &mem_marks, &[]);
+                    let conflict = self.record_merge_conflicts(
+                        &base_marks,
+                        &mem_marks,
+                        &[],
+                        &merged,
+                        &base_taken,
+                        &mem_taken,
+                        &mem_taken,
+                    );
                     self.marks = merged;
                     self.marks_dirty = !self.marks.is_empty();
                     if conflict {
@@ -1501,19 +1558,27 @@ impl SongApp {
         if !initial && file.marks != self.marks_on_disk {
             self.note_external_mark_changes(&file.marks);
         }
+        let base_marks = self.marks_on_disk.clone();
+        let mem_marks = self.marks.clone();
+        let base_taken = self.taken_ai_marks_on_disk.clone();
+        let mem_taken = self.taken_ai_marks.clone();
         let merged = if preserve_dirty {
-            merge_after_stop(&self.marks_on_disk, &self.marks, &file.marks)
+            merge_after_stop(&base_marks, &mem_marks, &file.marks)
         } else {
             file.marks.clone()
         };
         let disk_taken = file.taken_ai_marks.clone().unwrap_or_default();
-        let merged_taken = merge_taken_ai_marks(&self.taken_ai_marks_on_disk, &self.taken_ai_marks, &disk_taken);
+        let merged_taken = merge_taken_ai_marks(&base_taken, &mem_taken, &disk_taken);
         let conflict = had_unsaved
-            && (merge_discards_local_edits(&self.marks_on_disk, &self.marks, &file.marks, &merged)
-                || (self.taken_ai_marks != self.taken_ai_marks_on_disk && merged_taken != self.taken_ai_marks));
-        if conflict && self.marks_conflict_draft.is_none() {
-            self.marks_conflict_draft = Some(self.marks_file());
-        }
+            && self.record_merge_conflicts(
+                &base_marks,
+                &mem_marks,
+                &file.marks,
+                &merged,
+                &base_taken,
+                &mem_taken,
+                &merged_taken,
+            );
         self.marks_unreadable = false;
         self.marks = merged;
         self.marks_on_disk = file.marks.clone();
@@ -1539,7 +1604,7 @@ impl SongApp {
             }
         }
         self.after_marks_changed();
-        if recovered && !self.marks_unreadable && !conflict && !self.marks_write_failed && self.marks_conflict_draft.is_none() {
+        if recovered && !self.marks_unreadable && !conflict && !self.marks_write_failed && !self.has_conflict_draft() {
             self.say_key("marks.json 저장을 다시 시작했어요");
             self.render_waiting();
         }
@@ -1579,8 +1644,87 @@ impl SongApp {
         f
     }
 
+    pub(crate) fn has_conflict_draft(&self) -> bool {
+        !self.marks_conflict_marks.is_empty() || !self.marks_conflict_taken_ai.is_empty()
+    }
+
+    pub(crate) fn record_merge_conflicts(
+        &mut self,
+        base: &[Mark],
+        mine: &[Mark],
+        file: &[Mark],
+        merged: &[Mark],
+        base_taken: &BTreeMap<String, String>,
+        mine_taken: &BTreeMap<String, String>,
+        merged_taken: &BTreeMap<String, String>,
+    ) -> bool {
+        let mut any = false;
+        if mine != base && file != base {
+            let mut ids = BTreeSet::new();
+            for m in base.iter().chain(mine).chain(file) {
+                ids.insert(m.id.as_str());
+            }
+            for id in ids {
+                let b: Vec<&Mark> = base.iter().filter(|m| m.id == id).collect();
+                let m: Vec<Mark> = mine.iter().filter(|m| m.id == id).cloned().collect();
+                let m_refs: Vec<&Mark> = m.iter().collect();
+                if m_refs != b {
+                    let r: Vec<&Mark> = merged.iter().filter(|mk| mk.id == id).collect();
+                    if r != m_refs {
+                        self.marks_conflict_marks.insert(id.to_string(), m);
+                        any = true;
+                    }
+                }
+            }
+        }
+        for (k, v) in mine_taken {
+            if base_taken.get(k) != Some(v) && merged_taken.get(k) != Some(v) {
+                self.marks_conflict_taken_ai.insert(k.clone(), v.clone());
+                any = true;
+            }
+        }
+        any
+    }
+
     pub(crate) fn recovery_marks_file(&self) -> MarksFile {
-        self.marks_conflict_draft.clone().unwrap_or_else(|| self.marks_file())
+        if !self.has_conflict_draft() {
+            return self.marks_file();
+        }
+        let mut out: Vec<Mark> = Vec::new();
+        let mut handled_ids: BTreeSet<String> = BTreeSet::new();
+        for m in &self.marks {
+            if !handled_ids.insert(m.id.clone()) {
+                continue;
+            }
+            if let Some(conflict_rows) = self.marks_conflict_marks.get(&m.id) {
+                let live_rows: Vec<&Mark> = self.marks.iter().filter(|x| x.id == m.id).collect();
+                let disk_rows: Vec<&Mark> = self.marks_on_disk.iter().filter(|x| x.id == m.id).collect();
+                if live_rows == disk_rows {
+                    out.extend(conflict_rows.iter().cloned());
+                } else {
+                    out.extend(live_rows.into_iter().cloned());
+                }
+            } else {
+                out.extend(self.marks.iter().filter(|x| x.id == m.id).cloned());
+            }
+        }
+        for (id, conflict_rows) in &self.marks_conflict_marks {
+            if !handled_ids.contains(id) {
+                out.extend(conflict_rows.iter().cloned());
+            }
+        }
+        if !out.windows(2).all(|w| w[0].start <= w[1].start) {
+            out.sort_by(|a, b| a.start.total_cmp(&b.start));
+        }
+        let mut taken = self.taken_ai_marks.clone();
+        for (k, v) in &self.marks_conflict_taken_ai {
+            if self.taken_ai_marks.get(k) == self.taken_ai_marks_on_disk.get(k) {
+                taken.insert(k.clone(), v.clone());
+            }
+        }
+        let mut f = MarksFile::new(out);
+        f.taken_ai_marks = (!taken.is_empty()).then_some(taken);
+        f
     }
 
     /// Reconcile any unpolled external edits in marks.json into memory before mutating or replaying steps.
@@ -1596,26 +1740,27 @@ impl SongApp {
             }
         };
         let before_marks = self.marks.clone();
+        let base_marks = self.marks_on_disk.clone();
+        let base_taken = self.taken_ai_marks_on_disk.clone();
+        let mem_taken = self.taken_ai_marks.clone();
         let had_unsaved = self.marks_dirty || self.marks != self.marks_on_disk || self.taken_ai_marks != self.taken_ai_marks_on_disk;
         match disk {
             Some(disk) => {
                 let mut changed = false;
                 let disk_taken = disk.taken_ai_marks.unwrap_or_default();
-                let merged_taken = merge_taken_ai_marks(&self.taken_ai_marks_on_disk, &self.taken_ai_marks, &disk_taken);
-                let taken_conflict = had_unsaved && self.taken_ai_marks != self.taken_ai_marks_on_disk && merged_taken != self.taken_ai_marks;
-                if disk.marks != self.marks_on_disk {
-                    let merged = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
-                    let marks_conflict = had_unsaved && merge_discards_local_edits(&self.marks_on_disk, &self.marks, &disk.marks, &merged);
-                    if (marks_conflict || taken_conflict) && self.marks_conflict_draft.is_none() {
-                        self.marks_conflict_draft = Some(self.marks_file());
+                let merged_taken = merge_taken_ai_marks(&base_taken, &mem_taken, &disk_taken);
+                if disk.marks != base_marks {
+                    let merged = merge_after_stop(&base_marks, &before_marks, &disk.marks);
+                    if had_unsaved {
+                        self.record_merge_conflicts(&base_marks, &before_marks, &disk.marks, &merged, &base_taken, &mem_taken, &merged_taken);
                     }
                     self.note_external_mark_changes(&disk.marks);
                     self.marks = merged;
                     self.marks_on_disk = disk.marks;
                     self.prune_externally_changed_renders(&BTreeSet::new());
                     changed = true;
-                } else if taken_conflict && self.marks_conflict_draft.is_none() {
-                    self.marks_conflict_draft = Some(self.marks_file());
+                } else if had_unsaved {
+                    self.record_merge_conflicts(&base_marks, &before_marks, &disk.marks, &before_marks, &base_taken, &mem_taken, &merged_taken);
                 }
                 self.taken_ai_marks = merged_taken;
                 self.taken_ai_marks_on_disk = disk_taken;
@@ -1628,13 +1773,10 @@ impl SongApp {
                 }
             }
             None => {
-                if !self.marks_on_disk.is_empty() {
-                    let merged = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
-                    if had_unsaved
-                        && merge_discards_local_edits(&self.marks_on_disk, &self.marks, &[], &merged)
-                        && self.marks_conflict_draft.is_none()
-                    {
-                        self.marks_conflict_draft = Some(self.marks_file());
+                if !base_marks.is_empty() {
+                    let merged = merge_after_stop(&base_marks, &before_marks, &[]);
+                    if had_unsaved {
+                        self.record_merge_conflicts(&base_marks, &before_marks, &[], &merged, &base_taken, &mem_taken, &mem_taken);
                     }
                     self.note_external_mark_changes(&[]);
                     self.marks = merged;
@@ -1704,14 +1846,15 @@ impl SongApp {
                     Err(_) => return PreparedMarksWrite::DecodeError,
                 };
                 let had_unsaved = self.marks_dirty || self.marks != self.marks_on_disk || self.taken_ai_marks != self.taken_ai_marks_on_disk;
+                let base_marks = self.marks_on_disk.clone();
+                let base_taken = self.taken_ai_marks_on_disk.clone();
+                let mem_taken = self.taken_ai_marks.clone();
                 let disk_taken = disk.taken_ai_marks.unwrap_or_default();
-                let merged_taken = merge_taken_ai_marks(&self.taken_ai_marks_on_disk, &self.taken_ai_marks, &disk_taken);
-                let taken_conflict = had_unsaved && self.taken_ai_marks != self.taken_ai_marks_on_disk && merged_taken != self.taken_ai_marks;
-                if disk.marks != self.marks_on_disk {
-                    let merged = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
-                    let marks_conflict = had_unsaved && merge_discards_local_edits(&self.marks_on_disk, &self.marks, &disk.marks, &merged);
-                    if (marks_conflict || taken_conflict) && self.marks_conflict_draft.is_none() {
-                        self.marks_conflict_draft = Some(self.marks_file());
+                let merged_taken = merge_taken_ai_marks(&base_taken, &mem_taken, &disk_taken);
+                if disk.marks != base_marks {
+                    let merged = merge_after_stop(&base_marks, &before_marks, &disk.marks);
+                    if had_unsaved {
+                        self.record_merge_conflicts(&base_marks, &before_marks, &disk.marks, &merged, &base_taken, &mem_taken, &merged_taken);
                     }
                     self.note_external_mark_changes(&disk.marks);
                     self.marks = merged;
@@ -1723,8 +1866,8 @@ impl SongApp {
                         self.link_revision += 1;
                     }
                     self.after_marks_changed();
-                } else if taken_conflict && self.marks_conflict_draft.is_none() {
-                    self.marks_conflict_draft = Some(self.marks_file());
+                } else if had_unsaved {
+                    self.record_merge_conflicts(&base_marks, &before_marks, &disk.marks, &before_marks, &base_taken, &mem_taken, &merged_taken);
                 }
                 self.taken_ai_marks = merged_taken;
                 self.taken_ai_marks_on_disk = disk_taken;
@@ -1736,12 +1879,12 @@ impl SongApp {
             None => {
                 let had_unsaved = self.marks_dirty || self.marks != self.marks_on_disk || self.taken_ai_marks != self.taken_ai_marks_on_disk;
                 if !self.marks_on_disk.is_empty() {
-                    let merged = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
-                    if had_unsaved
-                        && merge_discards_local_edits(&self.marks_on_disk, &self.marks, &[], &merged)
-                        && self.marks_conflict_draft.is_none()
-                    {
-                        self.marks_conflict_draft = Some(self.marks_file());
+                    let base_marks = self.marks_on_disk.clone();
+                    let base_taken = self.taken_ai_marks_on_disk.clone();
+                    let mem_taken = self.taken_ai_marks.clone();
+                    let merged = merge_after_stop(&base_marks, &before_marks, &[]);
+                    if had_unsaved {
+                        self.record_merge_conflicts(&base_marks, &before_marks, &[], &merged, &base_taken, &mem_taken, &mem_taken);
                     }
                     self.note_external_mark_changes(&[]);
                     self.marks = merged;
@@ -1822,17 +1965,15 @@ impl SongApp {
                             Ok(file) => file,
                             Err(_) => return Ok(WriteTx::DecodeError),
                         };
+                        let base_marks = self.marks_on_disk.clone();
+                        let base_taken = self.taken_ai_marks_on_disk.clone();
+                        let mem_taken = self.taken_ai_marks.clone();
                         let disk_taken = disk.taken_ai_marks.unwrap_or_default();
-                        let merged_taken = merge_taken_ai_marks(&self.taken_ai_marks_on_disk, &self.taken_ai_marks, &disk_taken);
-                        let taken_conflict = had_unsaved && self.taken_ai_marks != self.taken_ai_marks_on_disk && merged_taken != self.taken_ai_marks;
-                        if disk.marks != self.marks_on_disk {
-                            let merged = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
-                            let marks_conflict = had_unsaved && merge_discards_local_edits(&self.marks_on_disk, &self.marks, &disk.marks, &merged);
-                            if marks_conflict || taken_conflict {
+                        let merged_taken = merge_taken_ai_marks(&base_taken, &mem_taken, &disk_taken);
+                        if disk.marks != base_marks {
+                            let merged = merge_after_stop(&base_marks, &before_marks, &disk.marks);
+                            if had_unsaved && self.record_merge_conflicts(&base_marks, &before_marks, &disk.marks, &merged, &base_taken, &mem_taken, &merged_taken) {
                                 conflict_detected = true;
-                                if self.marks_conflict_draft.is_none() {
-                                    self.marks_conflict_draft = Some(self.marks_file());
-                                }
                             }
                             self.note_external_mark_changes(&disk.marks);
                             self.marks = merged;
@@ -1844,11 +1985,8 @@ impl SongApp {
                                 self.link_revision += 1;
                             }
                             self.after_marks_changed();
-                        } else if taken_conflict {
+                        } else if had_unsaved && self.record_merge_conflicts(&base_marks, &before_marks, &disk.marks, &before_marks, &base_taken, &mem_taken, &merged_taken) {
                             conflict_detected = true;
-                            if self.marks_conflict_draft.is_none() {
-                                self.marks_conflict_draft = Some(self.marks_file());
-                            }
                         }
                         self.taken_ai_marks = merged_taken;
                         self.taken_ai_marks_on_disk = disk_taken;
@@ -1856,12 +1994,12 @@ impl SongApp {
                     }
                     None => {
                         if !self.marks_on_disk.is_empty() {
-                            let merged = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
-                            if had_unsaved && merge_discards_local_edits(&self.marks_on_disk, &self.marks, &[], &merged) {
+                            let base_marks = self.marks_on_disk.clone();
+                            let base_taken = self.taken_ai_marks_on_disk.clone();
+                            let mem_taken = self.taken_ai_marks.clone();
+                            let merged = merge_after_stop(&base_marks, &before_marks, &[]);
+                            if had_unsaved && self.record_merge_conflicts(&base_marks, &before_marks, &[], &merged, &base_taken, &mem_taken, &mem_taken) {
                                 conflict_detected = true;
-                                if self.marks_conflict_draft.is_none() {
-                                    self.marks_conflict_draft = Some(self.marks_file());
-                                }
                             }
                             self.note_external_mark_changes(&[]);
                             self.marks = merged;
@@ -2084,6 +2222,17 @@ impl SongApp {
         } else {
             self.candidate_in(active).map_or_else(|| "original".to_string(), |c| c.id.clone())
         };
+        let stem_names = |indices: Vec<usize>| -> Option<Vec<String>> {
+            let parts = self.stems.as_ref()?.present();
+            let mut names: Vec<String> = indices
+                .into_iter()
+                .filter_map(|i| parts.get(i).map(|p| p.part.clone()))
+                .collect();
+            names.sort();
+            (!names.is_empty()).then_some(names)
+        };
+        let solo_stems = stem_names(deck.soloed_stem_indices());
+        let muted_stems = stem_names(deck.muted_stem_indices());
         let session = SessionFile {
             schema_version: crate::model::SCHEMA_VERSION,
             pid: std::process::id() as i32,
@@ -2096,8 +2245,8 @@ impl SongApp {
             open_mark: self.selected_mark_id.clone(),
             open: Some(open),
             caps: Some(SessionFile::CAPS.iter().map(|s| s.to_string()).collect()),
-            solo_stems: None,
-            muted_stems: None,
+            solo_stems,
+            muted_stems,
             open_mark_chain: self.selected_mark().map(marks::cards_for),
             updated: iso::now(),
             extra: Default::default(),
@@ -2398,27 +2547,6 @@ pub fn merge_after_stop(base: &[Mark], mine: &[Mark], file: &[Mark]) -> Vec<Mark
         out.sort_by(|a, b| a.start.total_cmp(&b.start));
     }
     out
-}
-
-pub(crate) fn merge_discards_local_edits(base: &[Mark], mine: &[Mark], file: &[Mark], merged: &[Mark]) -> bool {
-    if mine == base || file == base {
-        return false;
-    }
-    let mut ids = BTreeSet::new();
-    for m in base.iter().chain(mine).chain(file) {
-        ids.insert(m.id.as_str());
-    }
-    for id in ids {
-        let b: Vec<&Mark> = base.iter().filter(|m| m.id == id).collect();
-        let m: Vec<&Mark> = mine.iter().filter(|m| m.id == id).collect();
-        if m != b {
-            let r: Vec<&Mark> = merged.iter().filter(|mk| mk.id == id).collect();
-            if r != m {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// The codec slot of a preset, in `CODEC_PRESETS` order.

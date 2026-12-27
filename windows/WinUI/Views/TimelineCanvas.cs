@@ -1337,7 +1337,10 @@ internal sealed class TimelineCanvas
             if (!lanes.InView(row)) continue;
             if (!_stems.TryGetValue(stem.Part, out Waveform? wave) || wave.IsEmpty) continue;
             bool heard = scene.StemHeard(stem);
-            DrawWave(ds, w, 0, Math.Min(_duration, wave.Seconds), row.Middle, Math.Max(6, row.Height * 0.40),
+            float top = wave.Peak;
+            double reach = Math.Max(6, row.Height * 0.40);
+            if (top > 1e-3f) reach /= top;
+            DrawWave(ds, w, 0, Math.Min(_duration, wave.Seconds), row.Middle, reach,
                 heard ? p.Wave : Faded(p.Dim, 110), wave.Between);
             _drawn.Add(nameof(Lanes.Stems));
         }

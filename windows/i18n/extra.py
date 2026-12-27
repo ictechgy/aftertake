@@ -532,4 +532,9 @@ T: "dict[str, tuple[str, str, str]]" = {
         "ローカルのボーカル・4ステム分離、外部ロスレスステム読み込み、Claude Code・Codex などの AI ツール連携に対応しています。",
         "支持本地人声与四分轨分离、无损外部分轨导入，以及 Claude Code 和 Codex 等 AI 工具联动。",
     ),
+    "선택한 수정본이 바뀌어 저장을 취소했어요. 목록을 확인한 뒤 다시 저장해 주세요.": (
+        "Canceled saving because the selected fixes changed. Review the list and try saving again.",
+        "選択した修正版が変更されたため保存をキャンセルしました。一覧を確認してもう一度保存してください。",
+        "由于所选修复版已更改，已取消保存。请确认列表后重试。",
+    ),
 }
