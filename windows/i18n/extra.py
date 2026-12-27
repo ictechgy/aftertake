@@ -437,10 +437,25 @@ T: "dict[str, tuple[str, str, str]]" = {
         "リアルタイム進捗表示と外部ランナーのレジューム対応",
         "实时分轨进度与外部工具断点续传",
     ),
-    "분리 진행률·오류 안내와 대용량 외부 러너 자동 이어받기를 지원해요. DirectML GPU 가속은 선택 ml-win 빌드에서 사용할 수 있어요.": (
-        "Supports live progress, clearer errors, and automatic HTTP Range resume for large external runners. DirectML GPU acceleration is available in optional ml-win builds.",
-        "進捗・分かりやすいエラー案内・大容量外部ランナーの自動レジュームに対応しています。DirectML GPU 高速化は任意の ml-win ビルドで利用できます。",
-        "支持实时进度、清晰的错误提示与大型外部工具自动断点续传。DirectML GPU 加速可在可选的 ml-win 构建中使用。",
+    "분리 진행률·오류 안내와 대용량 외부 러너 자동 이어받기를 지원하며, DirectML GPU 가속을 기본 내장해요.": (
+        "Supports live progress, clearer errors, and automatic HTTP Range resume for large external runners, with DirectML GPU acceleration built in.",
+        "進捗・分かりやすいエラー案内・大容量外部ランナーの自動レジュームに対応し、DirectML GPU 高速化を標準内蔵しています。",
+        "支持实时进度、清晰的错误提示与大型外部工具自动断点续传，并默认内置 DirectML GPU 加速。",
+    ),
+    "CPU 모드": (
+        "CPU mode",
+        "CPU モード",
+        "CPU 模式",
+    ),
+    "확대 구간 좌우 이동": (
+        "Pan zoomed timeline",
+        "拡大範囲を左右に移動",
+        "左右平移缩放区域",
+    ),
+    "라이트, 다크, 또는 Windows 시스템 설정을 따라가요.": (
+        "Follows Light, Dark, or your Windows appearance setting.",
+        "ライト、ダーク、または Windows の外観設定に従います。",
+        "遵循浅色、深色或 Windows 系统外观设置。",
     ),
     "마커에서 고른 수정 %lld곳을 원곡과 자연스럽게 합친 뒤 새 파일로 저장해요. 원본 오디오는 바뀌지 않아요.": (
         "Blends the %lld chosen marker fix(es) naturally with the song and saves a new file. Your original audio stays unchanged.",

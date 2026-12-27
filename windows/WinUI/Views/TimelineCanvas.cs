@@ -350,6 +350,7 @@ internal sealed class TimelineCanvas
     public Slider BuildScroll()
     {
         _scroll = new Slider { Minimum = 0, Maximum = 100, Width = 106, IsThumbToolTipEnabled = false };
+        ToolTipService.SetToolTip(_scroll, Strings.T("확대 구간 좌우 이동"));
         PlaceScroll();
         _scroll.ValueChanged += (_, e) => { _view = _view.Panned(e.NewValue / 100d * (1 - 1 / _view.Zoom)); _canvas?.Invalidate(); };
         return _scroll;
@@ -358,8 +359,10 @@ internal sealed class TimelineCanvas
     private void PlaceScroll()
     {
         if (_scroll is null) return;
-        _scroll.IsEnabled = _view.Zoom > 1;
-        double value = _view.Zoom > 1 ? _view.Pan / (1 - 1 / _view.Zoom) * 100 : 0;
+        bool zoomed = _view.Zoom > 1.001;
+        _scroll.Visibility = zoomed ? Visibility.Visible : Visibility.Collapsed;
+        _scroll.IsEnabled = zoomed;
+        double value = zoomed ? _view.Pan / (1 - 1 / _view.Zoom) * 100 : 0;
         if (Math.Abs(_scroll.Value - value) > 0.001) _scroll.Value = value;
     }
 

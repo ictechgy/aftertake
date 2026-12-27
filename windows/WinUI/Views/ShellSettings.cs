@@ -210,6 +210,112 @@ public sealed partial class MainWindow
         return b;
     }
 
+    private Button SettingsGearButton()
+    {
+        var b = SymbolButton("\uE713", T("설정"), () => _ = Safe(ShowSettingsDialogAsync));
+        AutomationProperties.SetAutomationId(b, "Settings");
+        return b;
+    }
+
+    private async Task ShowSettingsDialogAsync()
+    {
+        bool syncing = true;
+        var themeChoices = new[] { ("system", T("시스템")), ("light", T("라이트")), ("dark", T("다크")) };
+        int themeIndex = Math.Max(0, Array.FindIndex(themeChoices, x => x.Item1 == _prefs.Theme));
+        var themeSeg = SegmentedControl(themeChoices.Select(x => x.Item2).ToArray(), themeIndex, i =>
+        {
+            if (syncing) return;
+            SwitchTheme(themeChoices[i].Item1);
+        });
+
+        var langChoices = new[] { ("system", T("시스템 언어 따르기")) }
+            .Concat(FirstLaunchLanguageDialog.Languages.Select(x => (x.Code, x.Native)))
+            .ToArray();
+        var langBox = new ComboBox
+        {
+            ItemsSource = langChoices.Select(x => x.Item2).ToArray(),
+            SelectedIndex = Math.Max(0, Array.FindIndex(langChoices, x => x.Code == _prefs.Language)),
+            MinWidth = 170,
+        };
+        AutomationProperties.SetName(langBox, T("언어"));
+        langBox.SelectionChanged += (_, _) =>
+        {
+            if (syncing || langBox.SelectedIndex < 0) return;
+            SwitchLanguage(langChoices[langBox.SelectedIndex].Code);
+        };
+
+        FrameworkElement SettingRow(string title, string detail, FrameworkElement control) =>
+            Across(12,
+                (Column(2, Label(title, 13.5, true), Label(detail, 12, color: "AfterTakeSubBrush")), -1),
+                (control, 0));
+
+        var content = Column(16,
+            Column(8,
+                Label(T("화면"), 13.5, true),
+                StudioCard(Column(12,
+                    SettingRow(T("화면 테마"), T("라이트, 다크, 또는 Windows 시스템 설정을 따라가요."), themeSeg),
+                    new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") },
+                    SettingRow(T("언어"), T("언어"), langBox)), 14)));
+
+        if (_viewKind == WorkbenchView.Song && _projectDir is not null)
+        {
+            var detailToggle = new ToggleSwitch
+            {
+                IsOn = _detailStage, OnContent = "", OffContent = "", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center
+            };
+            AutomationProperties.SetName(detailToggle, T("정밀 보기 열기"));
+            detailToggle.Toggled += (_, _) =>
+            {
+                if (syncing || detailToggle.IsOn == _detailStage) return;
+                _ = Safe(ToggleDetailStageAsync);
+            };
+
+            bool spectrumOn = _state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true;
+            var spectrumToggle = new ToggleSwitch
+            {
+                IsOn = spectrumOn, OnContent = "", OffContent = "", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center
+            };
+            AutomationProperties.SetName(spectrumToggle, T("스펙트로그램 보기"));
+            spectrumToggle.Toggled += (_, _) =>
+            {
+                if (syncing) return;
+                bool want = spectrumToggle.IsOn;
+                _ = Safe(() => ChangeSong(() => _core.SetShowSpectrum(want)));
+            };
+
+            bool loudOn = _core.TrySnapshot(out var snap) && snap.IsLoudnessMatched;
+            var loudToggle = new ToggleSwitch
+            {
+                IsOn = loudOn, OnContent = "", OffContent = "", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center
+            };
+            AutomationProperties.SetName(loudToggle, T("음량 맞춰 비교하기"));
+            loudToggle.Toggled += (_, _) =>
+            {
+                if (syncing) return;
+                bool want = loudToggle.IsOn;
+                _ = Safe(() => ChangeSong(() => _core.Command(new { type = "SetLoudnessMatch", on = want })));
+            };
+
+            content.Children.Add(Column(8,
+                Label(T("무대"), 13.5, true),
+                StudioCard(Column(12,
+                    SettingRow(T("정밀 보기 열기"), T("확대 파형, 수정본 비교 줄, 스펙트로그램과 스템을 곡 전체 파형 아래에 열어요."), detailToggle),
+                    new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") },
+                    SettingRow(T("스펙트로그램 보기"), Ui.Keys(T("정밀 보기에서 주파수 그림을 함께 보여줘요. (⌘2)")), spectrumToggle)), 14)));
+            content.Children.Add(Column(8,
+                Label(T("듣기"), 13.5, true),
+                StudioCard(SettingRow(T("음량 맞춰 비교하기"), T("원본과 수정본의 크기를 맞춰 비교해요."), loudToggle), 14)));
+        }
+
+        syncing = false;
+        await ShowDialogAsync(new ContentDialog
+        {
+            Title = T("설정"),
+            Content = new ScrollViewer { Content = content, MaxHeight = Math.Clamp(_root.ActualHeight - 220, 180, 560) },
+            CloseButtonText = T("닫기"),
+        });
+    }
+
     private Button OverflowButton(bool library = false, bool song = false)
     {
         var b = Named(QuietButton("⋯"), T("더 보기"), "Overflow");
@@ -217,33 +323,35 @@ public sealed partial class MainWindow
         var menu = new MenuFlyout();
         if (song)
         {
-            menu.Items.Add(MenuItem(T("음량 맞춰 비교하기"), () =>
-            {
-                bool on = !_core.TrySnapshot(out var snap) || !snap.IsLoudnessMatched;
-                _core.Command(new { type = "SetLoudnessMatch", on });
-                return Task.CompletedTask;
-            }));
+            menu.Items.Add(MenuItem(T("AI · 엔진 연결"), ShowSetupAsync));
             menu.Items.Add(MenuItem(T("발매 전 점검표…"), ShowChecklistAsync));
-            menu.Items.Add(MenuItem(T("되돌리기"), () => ChangeSong(() => _core.Undo())));
-            menu.Items.Add(MenuItem(T("다시 실행"), () => ChangeSong(() => _core.Redo())));
+            menu.Items.Add(MenuItem(T("휴대폰 앱 연결 준비 중"), ShowLinkAsync, "Phone"));
+            menu.Items.Add(MenuItem(T("폴더 열기"), OpenOutputFolderAsync));
             menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(MenuItem(T("단축키 보기…"), () => ShortcutsDialog.ShowAsync(this), "Shortcuts"));
+            menu.Items.Add(MenuItem(T("사용법 보기"), () => { StartTour(false, true); return Task.CompletedTask; }));
+            menu.Items.Add(MenuItem(T("단축키"), () => ShortcutsDialog.ShowAsync(this), "Shortcuts"));
+            menu.Items.Add(MenuItem(T("릴리즈 노트"), () => ReleaseNotesDialog.ShowAsync(this), "ReleaseNotes"));
+            menu.Items.Add(MenuItem(T("이용 안내 · 모델 고지"), ShowNoticesAsync, "Notices"));
+            menu.Items.Add(MenuItem(T("업데이트 확인…"), () => ShowUpdateDialogAsync(true)));
         }
-        if (!library)
+        else
         {
-            foreach (bool language in new[] { false, true })
+            if (!library)
             {
-                var sub = new MenuFlyoutSubItem { Text = T(language ? "언어" : "화면 테마") };
-                foreach (var choice in Choices(language)) sub.Items.Add(choice);
-                menu.Items.Add(sub);
+                foreach (bool language in new[] { false, true })
+                {
+                    var sub = new MenuFlyoutSubItem { Text = T(language ? "언어" : "화면 테마") };
+                    foreach (var choice in Choices(language)) sub.Items.Add(choice);
+                    menu.Items.Add(sub);
+                }
+                menu.Items.Add(MenuItem(T("AI 연결"), ShowSetupAsync));
             }
-            menu.Items.Add(MenuItem(T("AI 연결"), ShowSetupAsync));
+            menu.Items.Add(MenuItem(T("휴대폰 앱 연결 준비 중"), ShowLinkAsync, "Phone"));
+            menu.Items.Add(MenuItem(T("이용 안내 · 고지"), ShowNoticesAsync, "Notices"));
+            menu.Items.Add(MenuItem(T("릴리즈 노트…"), () => ReleaseNotesDialog.ShowAsync(this), "ReleaseNotes"));
+            menu.Items.Add(MenuItem(T("업데이트 확인…"), () => ShowUpdateDialogAsync(true)));
+            if (!library) menu.Items.Add(MenuItem(T("폴더 열기"), OpenOutputFolderAsync));
         }
-        menu.Items.Add(MenuItem(T("휴대폰 앱 연결 준비 중"), ShowLinkAsync, "Phone"));
-        menu.Items.Add(MenuItem(T("이용 안내 · 고지"), ShowNoticesAsync, "Notices"));
-        menu.Items.Add(MenuItem(T("릴리즈 노트…"), () => ReleaseNotesDialog.ShowAsync(this), "ReleaseNotes"));
-        menu.Items.Add(MenuItem(T("업데이트 확인…"), () => ShowUpdateDialogAsync(true)));
-        if (!library) menu.Items.Add(MenuItem(T("폴더 열기"), OpenOutputFolderAsync));
         b.Flyout = menu;
         return b;
     }

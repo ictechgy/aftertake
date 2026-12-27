@@ -40,6 +40,7 @@ internal static class SetupGuideDialog
         command.IsTextSelectionEnabled = true;
         var status = Label("", 13, true);
         var engine = Label("", 13, true);
+        var engineNote = Label(T("앱 안에 들어 있어 uv나 다른 설치 없이 바로 써요."), 12, color: "AfterTakeSubBrush");
         var local = Label("");
         var copy = OutlineButton(T("명령 복사"), () =>
         {
@@ -57,10 +58,13 @@ internal static class SetupGuideDialog
             bool ready = bundled || dev != null && File.Exists(Path.Combine(dev, "pyproject.toml")) &&
                 (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';').Any(p => File.Exists(Path.Combine(p, "uv.exe")));
             engine.Text = T(bundled ? "내장 오디오 처리 엔진" : "오디오 처리 엔진 (uv)") + "  ·  " + T(ready ? "준비됨" : "설정 필요");
+            engineNote.Visibility = bundled ? Visibility.Visible : Visibility.Collapsed;
             string ort = Path.Combine(bundled ? Path.Combine(Bundle, "python") : Path.Combine(dev ?? Bundle, ".venv"),
                 "Lib", "site-packages", "onnxruntime");
-            local.Text = "ONNX Runtime  ·  " + T(Directory.Exists(ort) ? "준비됨" : "설정 필요") + "      DirectML  ·  " +
-                T(File.Exists(Path.Combine(ort, "capi", "DirectML.dll")) ? "내장됨" : "설정 필요");
+            bool ortReady = Directory.Exists(ort);
+            string dmlState = File.Exists(Path.Combine(ort, "capi", "DirectML.dll")) ? "내장됨"
+                : bundled && ortReady ? "CPU 모드" : "설정 필요";
+            local.Text = "ONNX Runtime  ·  " + T(ortReady ? "준비됨" : "설정 필요") + "      DirectML  ·  " + T(dmlState);
             status.Text = Status() switch { Connection.Connected => T("AI 연결됨"), Connection.SeenBefore => T("이전 연결 기록"), _ => T("아직 연결 안 됨") };
             copy.Content = T("명령 복사");
             copy.IsEnabled = ready;
@@ -69,7 +73,7 @@ internal static class SetupGuideDialog
         }
         tools.SelectionChanged += (_, _) => Refresh();
         Refresh();
-        var content = Column(14, StudioCard(Column(6, engine, local), 14),
+        var content = Column(14, StudioCard(Column(6, engine, engineNote, local), 14),
             Label(T("AI 도구 연결 (선택 사항)"), 16, true),
             Label(T("AI를 연결하지 않아도 앱 안의 '직접 수정'과 스템 분리·완성본 만들기는 모두 바로 쓸 수 있어요. AI를 연결하면 대화로 다듬고, 비트에서 Suno로 곡을 뽑을 수 있어요.")),
             Across(8, (tools, -1), (status, 0)), StudioWell(command, 12),

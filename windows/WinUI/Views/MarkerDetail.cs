@@ -166,7 +166,7 @@ public sealed partial class MainWindow
         bool rendering = _state?["rendering_mark"]?.GetValue<string>() == markId;
         _noteMountedThisPage = false;
 
-        MarkerHead(panel, mark, markId, inDirectSubpage);
+        MarkerHead(panel, mark, markId);
         BandAndNoteMeta(panel, mark, markId);
 
         if (mark["stale"]?.GetValue<bool>() == true)
@@ -263,7 +263,19 @@ public sealed partial class MainWindow
         _workingDirectOpen = false;
     }
 
-    private void MarkerHead(StackPanel panel, JsonObject mark, string markId, bool inDirectSubpage)
+    private void MarkerHead(StackPanel panel, JsonObject mark, string markId)
+    {
+        var (status, tone) = MarkStatus(mark, markId);
+        string place = Strings.Render(mark["place"]) ?? T("마커");
+        double start = mark["start"]?.GetValue<double>() ?? 0, end = mark["end"]?.GetValue<double>() ?? start;
+        string range = mark["is_point"]?.GetValue<bool>() == true ? Ui.Time(start) : $"{Ui.Time(start)}–{Ui.Time(end)}";
+        string kindName = Strings.Render(mark["kind_label"]) ?? "";
+        string subText = string.IsNullOrEmpty(kindName) ? range : $"{range} · {kindName}";
+        panel.Children.Add(Across(9, (NumberChip(mark), 0), (Column(1, Label(place, 15, true), Caption(subText)), -1),
+            (status is null ? new Border() : StatusPill(status, tone), 0)));
+    }
+
+    private Border BuildMarkerNavHeader(JsonObject mark, string markId, bool inDirectSubpage)
     {
         int opened = _projectVersion;
         JsonObject[] allMarks = Marks();
@@ -338,16 +350,14 @@ public sealed partial class MainWindow
         var more = SymbolButton("\uE712", T("마커 메뉴"));
         more.Flyout = menu;
 
-        panel.Children.Add(Across(4, (back, 0), (new Border(), -1), (navGroup, 0), (more, 0)));
-
-        var (status, tone) = MarkStatus(mark, markId);
-        string place = Strings.Render(mark["place"]) ?? T("마커");
-        double start = mark["start"]?.GetValue<double>() ?? 0, end = mark["end"]?.GetValue<double>() ?? start;
-        string range = mark["is_point"]?.GetValue<bool>() == true ? Ui.Time(start) : $"{Ui.Time(start)}–{Ui.Time(end)}";
-        string kindName = Strings.Render(mark["kind_label"]) ?? "";
-        string subText = string.IsNullOrEmpty(kindName) ? range : $"{range} · {kindName}";
-        panel.Children.Add(Across(9, (NumberChip(mark), 0), (Column(1, Label(place, 15, true), Caption(subText)), -1),
-            (status is null ? new Border() : StatusPill(status, tone), 0)));
+        return new Border
+        {
+            Height = 44,
+            Padding = new Thickness(12, 0, 10, 0),
+            BorderBrush = Ui.Brush("AfterTakeHairlineBrush"),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = Across(4, (back, 0), (new Border(), -1), (navGroup, 0), (more, 0)),
+        };
     }
 
     private void BandAndNoteMeta(StackPanel panel, JsonObject mark, string markId)

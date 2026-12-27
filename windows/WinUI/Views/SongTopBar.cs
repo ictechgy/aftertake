@@ -92,9 +92,10 @@ public sealed partial class MainWindow
 
         var undo = SymbolButton("\uE7A7", T("되돌리기"), () => _ = Safe(() => ChangeSong(() => _core.Undo())), "Ctrl+Z");
         undo.IsEnabled = _state?["undo"]?["can_undo"]?.GetValue<bool>() == true;
+        var settings = SettingsGearButton();
         _saveButton = SaveButton();
         var ai = AiButton();
-        var actions = Row(8, undo, ai, _saveButton, OverflowButton(song: true));
+        var actions = Row(6, ai, undo, settings, OverflowButton(song: true), _saveButton);
 
         var bar = Across(10, (back, 0), (title, -1), (tools, 0), (actions, 0));
         // In this order: first what says something twice or has a key of its own.
@@ -138,9 +139,10 @@ public sealed partial class MainWindow
     private static Button PlayButton(Action toggle)
     {
         var play = PrimaryButton("", toggle);
-        play.Width = 38;
+        play.Width = 44;
+        play.Height = 34;
         play.Padding = new Thickness(0);
-        play.CornerRadius = new CornerRadius(20);
+        play.CornerRadius = Ui.Radius("AfterTakeRadiusControl");
         AutomationProperties.SetAutomationId(play, "Play");
         return play;
     }
@@ -246,33 +248,35 @@ public sealed partial class MainWindow
         flyout.Opening += (_, _) => flyout.Content = BuildStemsQuickContent(flyout);
         _stemsButton = MenuButton(T("스템 분리"), flyout);
         AutomationProperties.SetAutomationId(_stemsButton, "StemsButton");
-        var row = Row(6, detail, _stemsButton);
-        if (_state?["stems"]?["has_stems"]?.GetValue<bool>() == true) row.Children.Add(PillBadge(StemProvenance(_state["stems"]!)));
-        if (_detailStage)
+        var leftRow = Row(6, detail, _stemsButton);
+        if (_state?["stems"]?["has_stems"]?.GetValue<bool>() == true) leftRow.Children.Add(PillBadge(StemProvenance(_state["stems"]!)));
+        if (!_detailStage) return StudioBar(Horizontal(leftRow), 46);
+
+        var rightRow = Row(6);
+        // A switch for each group of lanes that folds. The Mac's stem lanes are not drawn here, so they have none.
+        Button Lane(string label, string key, bool on, Action change)
         {
-            // A switch for each group of lanes that folds. The Mac's stem lanes are not drawn here, so they have none.
-            Button Lane(string label, string key, bool on, Action change)
-            {
-                var lane = QuietButton(T(label), () => _ = Safe(() => ChangeSong(change)));
-                if (on) lane.Background = Ui.Brush("AfterTakeSelectedBrush");
-                ToolTipService.SetToolTip(lane, key);
-                row.Children.Add(lane);
-                return lane;
-            }
-            JsonNode? folds = _state?["folds"];
-            bool Folds(string key) => folds?[key]?.GetValue<bool>() == true;
-            if (Folds("can_fold_takes"))
-                AutomationProperties.SetAutomationId(Lane(Folds("takes_folded") ? "수정본 펼치기" : "수정본 접기", "Ctrl+1", false, _core.ToggleTakesFold), "FoldTakes");
-            bool spectrum = Folds("show_spectrum"), notes = Folds("notes_shown");
-            Lane("스펙트로그램", "Ctrl+2", spectrum, () => _core.SetShowSpectrum(!spectrum));
-            if (Folds("has_notes"))
-            {
-                AutomationProperties.SetAutomationId(Lane("음표", "Ctrl+3", notes, () => _core.SetNotesShown(!notes)), "Notes");
-                if (notes && NoteParts() is { } parts) row.Children.Add(parts);
-            }
-            row.Children.Add(_timeline.BuildScroll());
+            var lane = QuietButton(T(label), () => _ = Safe(() => ChangeSong(change)));
+            if (on) lane.Background = Ui.Brush("AfterTakeSelectedBrush");
+            ToolTipService.SetToolTip(lane, key);
+            rightRow.Children.Add(lane);
+            return lane;
         }
-        return StudioBar(Horizontal(row), 46);
+        JsonNode? folds = _state?["folds"];
+        bool Folds(string key) => folds?[key]?.GetValue<bool>() == true;
+        if (Folds("can_fold_takes"))
+            AutomationProperties.SetAutomationId(Lane(Folds("takes_folded") ? "수정본 펼치기" : "수정본 접기", "Ctrl+1", false, _core.ToggleTakesFold), "FoldTakes");
+        bool spectrum = Folds("show_spectrum"), notes = Folds("notes_shown");
+        Lane("스펙트로그램", "Ctrl+2", spectrum, () => _core.SetShowSpectrum(!spectrum));
+        if (Folds("has_notes"))
+        {
+            AutomationProperties.SetAutomationId(Lane("음표", "Ctrl+3", notes, () => _core.SetNotesShown(!notes)), "Notes");
+            if (notes && NoteParts() is { } parts) rightRow.Children.Add(parts);
+        }
+        rightRow.Children.Add(_timeline.BuildScroll());
+        var rightScroller = Horizontal(rightRow);
+        rightScroller.HorizontalAlignment = HorizontalAlignment.Right;
+        return StudioBar(Across(8, (leftRow, 0), (rightScroller, -1)), 46);
     }
 
     /// <summary>Whose notes are shown, and the others that have some; null with one part only.</summary>

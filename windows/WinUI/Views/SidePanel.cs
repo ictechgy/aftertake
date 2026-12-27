@@ -133,13 +133,31 @@ public sealed partial class MainWindow
             tab.Foreground = Ui.Brush(_pane == pane ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
             return tab;
         }
-        var help = Named(QuietButton("?", () => StartTour(false, true)), T("사용법"), "ReplaySong");
+        var help = SymbolButton("\uE897", T("사용법"), () => StartTour(false, true));
+        help.Foreground = Ui.Brush("AfterTakeSubBrush");
         help.Height = 36;
+        help.Width = 34;
+        AutomationProperties.SetAutomationId(help, "ReplaySong");
         _sideTabs.Child = Across(0, (Tab(Pane.Marks, T("마커 %lld", marks.Length)), -1),
             (Tab(Pane.Checkup, T("곡 점검")), -1), (Tab(Pane.Master, T("완성본")), -1), (help, 34));
 
         _sideFirst = null;
-        _sideTop.Child = open is null ? StaleBanner() : null;
+        if (_pane == Pane.Marks && open is null)
+        {
+            var liveRevs = SyncSelectedMarkRevisions(marks);
+            var top = Column(0, BuildMarksHeader(marks, liveRevs));
+            if (StaleBanner() is { } stale) top.Children.Add(stale);
+            _sideTop.Child = top;
+        }
+        else if (_pane == Pane.Marks && open is not null)
+        {
+            string openId = open["id"]?.GetValue<string>() ?? _selectedMark ?? "";
+            _sideTop.Child = BuildMarkerNavHeader(open, openId, _directEditSubpageMarkId == openId);
+        }
+        else
+        {
+            _sideTop.Child = StaleBanner();
+        }
         var panel = Column(10);
         panel.Padding = new Thickness(14);
         FrameworkElement? foot = null;
@@ -355,14 +373,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private void MarkList(StackPanel panel, JsonObject[] marks)
+    private Dictionary<string, string> SyncSelectedMarkRevisions(JsonObject[] marks)
     {
         if (marks.Length == 0)
         {
             _selectingMarks = false;
             _selectedMarkIds.Clear();
-            panel.Children.Add(StudioCard(Column(12, Label(T("파형에서 거슬리는 부분을 끌어 표시하세요."), 15, true),
-                Button("곡 점검 시작", CheckupAsync))));
         }
         var liveRevs = marks
             .Select(m => (Id: m["id"]?.GetValue<string>(), Rev: m["revision"]?.GetValue<string>()))
@@ -375,7 +391,12 @@ public sealed partial class MainWindow
             if (!liveRevs.TryGetValue(pair.Key, out string? curRev) || string.IsNullOrEmpty(curRev) || curRev != pair.Value)
                 _selectedMarkIds.Remove(pair.Key);
         }
+        return liveRevs;
+    }
 
+    private Border BuildMarksHeader(JsonObject[] marks, Dictionary<string, string> liveRevs)
+    {
+        FrameworkElement bar;
         if (_selectingMarks && marks.Length > 0)
         {
             bool allSelected = liveRevs.Count > 0 && _selectedMarkIds.Count == liveRevs.Count;
@@ -404,15 +425,15 @@ public sealed partial class MainWindow
             });
             AutomationProperties.SetAutomationId(done, "DoneEditMarks");
             ToolTipService.SetToolTip(done, T("마커 편집 끝내기 (Esc)"));
-            panel.Children.Add(Across(8, (selectAll, 0), (new Border(), -1), (Row(8, del, done), 0)));
+            bar = Across(8, (selectAll, 0), (new Border(), -1), (Row(8, del, done), 0));
         }
         else
         {
-            var left = Row(6);
+            var left = Row(6, Label(T("마커 %lld", marks.Length), 14.5, true));
             int choices = _state?["counts"]?["to_choose"]?.GetValue<int>() ?? 0;
             if (choices > 0)
                 left.Children.Add(Button(T("선택 필요 %lld", choices), () => ChangeSong(() => SetSelectedMark(_core.OpenNextToChoose()))));
-            var right = Row(10);
+            var right = Row(8);
             if (marks.Length > 0)
             {
                 var edit = OutlineButton(T("편집"), () =>
@@ -429,7 +450,24 @@ public sealed partial class MainWindow
             AutomationProperties.SetAutomationId(add, "AddMark");
             ToolTipService.SetToolTip(add, "M");
             right.Children.Add(add);
-            panel.Children.Add(Across(6, (left, -1), (right, 0)));
+            bar = Across(6, (left, -1), (right, 0));
+        }
+        return new Border
+        {
+            Height = 44,
+            Padding = new Thickness(14, 0, 14, 0),
+            BorderBrush = Ui.Brush("AfterTakeHairlineBrush"),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = bar,
+        };
+    }
+
+    private void MarkList(StackPanel panel, JsonObject[] marks)
+    {
+        if (marks.Length == 0)
+        {
+            panel.Children.Add(StudioCard(Column(12, Label(T("파형에서 거슬리는 부분을 끌어 표시하세요."), 15, true),
+                Button("곡 점검 시작", CheckupAsync))));
         }
 
         var rows = Column(2);
@@ -624,7 +662,30 @@ public sealed partial class MainWindow
         var run = ran && !running ? OutlineButton(T("곡 점검 시작"), () => _ = Safe(CheckupAsync)) : PrimaryButton(T(running ? "곡 점검 중…" : "곡 점검 시작"), () => _ = Safe(CheckupAsync));
         run.IsEnabled = !running;
         _sideFirst = run;
-        panel.Children.Add(run);
+        if (!ran && !running)
+        {
+            var badge = new Border
+            {
+                Width = 34, Height = 34,
+                CornerRadius = Ui.Radius("AfterTakeRadiusControl"),
+                Background = Ui.Brush("AfterTakeWellBrush"),
+                Child = new FontIcon
+                {
+                    Glyph = "\uE721", FontSize = 15, Foreground = Ui.Brush("AfterTakeInkBrush"),
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+            run.HorizontalAlignment = HorizontalAlignment.Stretch;
+            panel.Children.Add(StudioCard(Column(12,
+                Across(10,
+                    (badge, 0),
+                    (Column(2, Label(T("곡 전체 자동 점검"), 14.5, true), Caption(T("소리는 바꾸지 않고 문제 구간만 찾아요"))), -1)),
+                run), 14));
+        }
+        else
+        {
+            panel.Children.Add(run);
+        }
         var shown = (checkup?["findings"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
         int hidden = checkup?["dismissed"]?.GetValue<int>() ?? 0;
         if (ran && !running && shown.Length == 0)
@@ -701,8 +762,17 @@ public sealed partial class MainWindow
         if (_state?["master_settings"] is JsonObject settings) MasterSettings(panel, settings);
         CodecPane(panel, master, stale, busy);
 
-        panel.Children.Add(Heading(T("발매 전 점검표")));
-        panel.Children.Add(Row(6, Button("발매 전 점검표", ShowChecklistAsync), Button("폴더 열기", OpenOutputFolderAsync)));
+        var checkRow = QuietButton("", () => _ = Safe(ShowChecklistAsync));
+        checkRow.HorizontalAlignment = HorizontalAlignment.Stretch;
+        checkRow.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        checkRow.Padding = new Thickness(4, 2, 4, 2);
+        checkRow.Content = Across(10,
+            (new FontIcon { Glyph = "\uE762", FontSize = 15, Foreground = Ui.Brush("AfterTakeSubBrush") }, 0),
+            (Column(2, Label(T("발매 전 점검표…"), 13.5, true), Caption(T("음량·라이선스·클리핑 최종 확인"))), -1),
+            (new FontIcon { Glyph = "\uE76C", FontSize = 10, Foreground = Ui.Brush("AfterTakeSubBrush") }, 0));
+        var openFolder = OutlineButton(T("폴더 열기"), () => _ = Safe(OpenOutputFolderAsync));
+        openFolder.HorizontalAlignment = HorizontalAlignment.Stretch;
+        panel.Children.Add(StudioCard(Column(10, checkRow, openFolder), 12));
     }
 
     /// <summary>What the finished song is made with. A change makes the one there is out of date, and says so.</summary>

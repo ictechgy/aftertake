@@ -147,7 +147,7 @@ jobs:
   # engine with its own Python and one ffmpeg, and publishes AfterTake.exe, then zips it. The bundle is then
   # verified, smoke-tested, and launched via `AfterTake.exe --self-check`.
   windows-bundle:
-    name: Windows bundle (win-x64, ml-onnx)
+    name: Windows bundle (win-x64, ml-win)
     runs-on: windows-latest
     timeout-minutes: 80
     outputs:
@@ -243,7 +243,7 @@ jobs:
       - name: Build the bundle, ZIP and installer
         shell: pwsh
         run: |
-          pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipTests -Zip -Installer -RequireCustomFfmpeg -RequireVcRedist -FfmpegPath build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe
+          pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-win -SkipTests -Zip -Installer -RequireCustomFfmpeg -RequireVcRedist -FfmpegPath build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe
       - name: Verify sign-win.ps1 -VerifyOnly positive and negative gates
         shell: pwsh
         run: |

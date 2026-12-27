@@ -219,6 +219,10 @@ struct OpMeta {
     prov_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prov_created: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prov_gen: Option<u64>,
     #[serde(default)]
     mark_gen: u64,
     #[serde(default)]
@@ -235,6 +239,8 @@ struct AppliedReceipt {
     prov_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prov_created: Option<String>,
     #[serde(default)]
     prov_occupied: bool,
 }
@@ -793,6 +799,20 @@ fn meta_is_add_or_legacy(meta_val: Option<&Value>) -> bool {
     }
 }
 
+fn meta_occupied_prov_id(meta_val: Option<&Value>) -> Option<String> {
+    let v = meta_val?;
+    if v.get("op_type").and_then(Value::as_str) != Some("add_mark") {
+        return None;
+    }
+    if v.get("prov_occupied").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    v.get("prov_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 struct Receipts<'a> {
     file: MobileReceiptsFile,
     client: &'a str,
@@ -810,8 +830,14 @@ impl<'a> Receipts<'a> {
         {
             let metas = file.extra.get(OP_META_KEY).and_then(Value::as_object);
             for (key, val) in &file.applied_ops {
-                if !val.is_empty() && meta_is_add_or_legacy(metas.and_then(|m| m.get(key))) {
+                let meta_val = metas.and_then(|m| m.get(key));
+                if !val.is_empty() && meta_is_add_or_legacy(meta_val) {
                     *add_or_legacy_counts.entry(val.clone()).or_insert(0) += 1;
+                }
+                if let Some(pid) = meta_occupied_prov_id(meta_val) {
+                    if pid != *val {
+                        *add_or_legacy_counts.entry(pid).or_insert(0) += 1;
+                    }
                 }
             }
         }
@@ -922,11 +948,12 @@ impl<'a> Receipts<'a> {
         let seq = self.next_seq();
         self.file.extra.insert(NEXT_SEQ_KEY.to_string(), Value::from(seq.saturating_add(1)));
         let mark_gen = entry.mark_id.as_deref().map_or(0, |id| self.mark_gen(id));
-        let prev_was_add_or_legacy = if self.file.applied_ops.contains_key(&key) {
+        let (prev_was_add_or_legacy, prev_prov_id) = if self.file.applied_ops.contains_key(&key) {
             let metas = self.file.extra.get(OP_META_KEY).and_then(Value::as_object);
-            meta_is_add_or_legacy(metas.and_then(|m| m.get(&key)))
+            let meta_val = metas.and_then(|m| m.get(&key));
+            (meta_is_add_or_legacy(meta_val), meta_occupied_prov_id(meta_val))
         } else {
-            false
+            (false, None)
         };
         let prev_val = self
             .file
@@ -934,18 +961,42 @@ impl<'a> Receipts<'a> {
             .insert(key.clone(), entry.mark_id.as_deref().unwrap_or("").to_string());
         match prev_val {
             None => self.file.applied_order.push_back(key.clone()),
-            Some(old) if prev_was_add_or_legacy => self.decrement_ref(&old),
-            Some(_) => {}
+            Some(old) => {
+                if prev_was_add_or_legacy {
+                    self.decrement_ref(&old);
+                }
+                if let Some(pid) = prev_prov_id {
+                    if pid != old {
+                        self.decrement_ref(&pid);
+                    }
+                }
+            }
         }
+        let prov_gen = (entry.op_type == LinkOpType::AddMark
+            && entry.prov_occupied
+            && entry.prov_id.as_deref() != entry.mark_id.as_deref())
+        .then(|| entry.prov_id.as_deref().filter(|s| !s.is_empty()).map(|pid| self.mark_gen(pid)))
+        .flatten();
         if entry.op_type == LinkOpType::AddMark {
             if let Some(id) = entry.mark_id.as_deref().filter(|s| !s.is_empty()) {
                 *self.add_or_legacy_counts.entry(id.to_string()).or_insert(0) += 1;
+            }
+            if entry.prov_occupied {
+                if let Some(pid) = entry
+                    .prov_id
+                    .as_deref()
+                    .filter(|&s| !s.is_empty() && Some(s) != entry.mark_id.as_deref())
+                {
+                    *self.add_or_legacy_counts.entry(pid.to_string()).or_insert(0) += 1;
+                }
             }
         }
         let meta = OpMeta {
             op_type: entry.op_type,
             prov_id: entry.prov_id.clone(),
             created: entry.created.clone(),
+            prov_created: entry.prov_created.clone(),
+            prov_gen,
             mark_gen,
             prov_occupied: entry.prov_occupied,
             seq,
@@ -968,9 +1019,10 @@ impl<'a> Receipts<'a> {
         }
         while self.file.applied_ops.len() > MAX_RECEIPTS {
             let oldest = self.file.applied_order.pop_front().expect("one key per receipt");
-            let evicted_is_add_or_legacy = {
+            let (evicted_is_add_or_legacy, evicted_prov_id) = {
                 let metas = self.file.extra.get(OP_META_KEY).and_then(Value::as_object);
-                meta_is_add_or_legacy(metas.and_then(|m| m.get(&oldest)))
+                let meta_val = metas.and_then(|m| m.get(&oldest));
+                (meta_is_add_or_legacy(meta_val), meta_occupied_prov_id(meta_val))
             };
             let evicted_val = self.file.applied_ops.remove(&oldest);
             let remove_meta_key = match self.file.extra.get_mut(OP_META_KEY).and_then(Value::as_object_mut) {
@@ -984,8 +1036,13 @@ impl<'a> Receipts<'a> {
                 self.file.extra.remove(OP_META_KEY);
             }
             if evicted_is_add_or_legacy {
-                if let Some(val) = evicted_val {
-                    self.decrement_ref(&val);
+                if let Some(ref val) = evicted_val {
+                    self.decrement_ref(val);
+                }
+            }
+            if let Some(pid) = evicted_prov_id {
+                if evicted_val.as_deref() != Some(pid.as_str()) {
+                    self.decrement_ref(&pid);
                 }
             }
         }
@@ -999,6 +1056,7 @@ impl<'a> Receipts<'a> {
             op_type: LinkOpType::UpdateMark,
             prov_id: None,
             created: None,
+            prov_created: None,
             prov_occupied: false,
         });
     }
@@ -1112,6 +1170,27 @@ fn record_duplicate_add_alias(
             && prior_canon.is_some_and(|c| c != prov)
     });
     if coalesced_elsewhere && prov_exists {
+        let m = meta.expect("coalesced_elsewhere requires meta");
+        let occupant_unchanged = m.prov_created.as_deref().is_some_and(|created| {
+            m.prov_gen == Some(current_gen(prov))
+                && existing_marks.iter().filter(|x| x.id == prov).count() == 1
+                && existing_marks
+                    .iter()
+                    .find(|x| x.id == prov)
+                    .is_some_and(|x| x.created == created)
+        });
+        if occupant_unchanged {
+            return;
+        }
+        let seq = m.seq;
+        let should_ambig = match aliases.get(prov) {
+            None => true,
+            Some(AliasBinding::Bound { seq: existing_seq, .. })
+            | Some(AliasBinding::Ambiguous { seq: existing_seq }) => seq >= *existing_seq,
+        };
+        if should_ambig {
+            aliases.insert(prov.to_string(), AliasBinding::Ambiguous { seq });
+        }
         return;
     }
     let valid = meta.and_then(|m| {
@@ -1321,6 +1400,7 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
     let mut provisional: HashMap<String, (usize, OpMeta, Option<String>)> = HashMap::new();
     let mut provisional_dups: Vec<(usize, usize)> = Vec::new();
     let mut staged_created: HashMap<usize, Option<String>> = HashMap::new();
+    let mut staged_prov_created: HashMap<usize, Option<String>> = HashMap::new();
     let mut staged_prov_occupied: HashMap<usize, bool> = HashMap::new();
     let mut reserved_ids: BTreeSet<String> = BTreeSet::new();
     let mut staged_archives: Vec<(usize, String, String)> = Vec::new();
@@ -1365,6 +1445,15 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
                 .mark_id
                 .as_deref()
                 .is_some_and(|pid| marks_file.marks.iter().any(|m| m.id == pid));
+        let prov_occupant_created = if raw_op.op_type == LinkOpType::AddMark {
+            raw_op.mark_id.as_deref().and_then(|pid| {
+                let mut iter = marks_file.marks.iter().filter(|m| m.id == pid);
+                let first = iter.next()?;
+                iter.next().is_none().then(|| first.created.clone())
+            })
+        } else {
+            None
+        };
         let out_idx = out.len();
         let r = apply_closed_op(&op, &project, &mut marks_file.marks, &reserved_ids);
         if r.status == "applied" {
@@ -1377,16 +1466,26 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
                     .find(|m| Some(m.id.as_str()) == r.mark_id.as_deref())
                     .map(|m| m.created.clone())
             }).flatten();
+            let coalesced_to_other = raw_op.op_type == LinkOpType::AddMark
+                && prov_occupied
+                && raw_op.mark_id.as_deref() != r.mark_id.as_deref();
+            let prov_created = coalesced_to_other.then(|| prov_occupant_created).flatten();
+            let prov_gen = coalesced_to_other
+                .then(|| raw_op.mark_id.as_deref().map(|pid| current_gen(pid, &in_batch_gens)))
+                .flatten();
             let mark_gen = r.mark_id.as_deref().map_or(0, |id| current_gen(id, &in_batch_gens));
             let op_meta = OpMeta {
                 op_type: raw_op.op_type,
                 prov_id: (raw_op.op_type == LinkOpType::AddMark).then(|| raw_op.mark_id.clone()).flatten(),
                 created: created.clone(),
+                prov_created: prov_created.clone(),
+                prov_gen,
                 mark_gen,
                 prov_occupied,
                 seq,
             };
             staged_created.insert(out_idx, created.clone());
+            staged_prov_created.insert(out_idx, prov_created);
             staged_prov_occupied.insert(out_idx, prov_occupied);
             provisional.insert(raw_op.op_id.clone(), (out_idx, op_meta, r.mark_id.clone()));
             record_fresh_add_alias(
@@ -1448,6 +1547,7 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
                 op_type: raw_op.op_type,
                 prov_id: (raw_op.op_type == LinkOpType::AddMark).then(|| raw_op.mark_id.clone()).flatten(),
                 created: staged_created.remove(&out_idx).flatten(),
+                prov_created: staged_prov_created.remove(&out_idx).flatten(),
                 prov_occupied: staged_prov_occupied.remove(&out_idx).unwrap_or(false),
             });
         }
@@ -1868,6 +1968,7 @@ fn apply_open_inner(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request:
     let mut provisional: HashMap<String, (usize, OpMeta, Option<String>)> = HashMap::new();
     let mut provisional_dups: Vec<(usize, usize)> = Vec::new();
     let mut staged_created: HashMap<usize, Option<String>> = HashMap::new();
+    let mut staged_prov_created: HashMap<usize, Option<String>> = HashMap::new();
     let mut staged_prov_occupied: HashMap<usize, bool> = HashMap::new();
     let mut reserved_ids: BTreeSet<String> = BTreeSet::new();
     let mut staged_adds: Vec<(usize, String, bool, u64)> = Vec::new();
@@ -1922,6 +2023,15 @@ fn apply_open_inner(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request:
                 .mark_id
                 .as_deref()
                 .is_some_and(|pid| app.marks.iter().any(|m| m.id == pid));
+        let prov_occupant_created = if raw_op.op_type == LinkOpType::AddMark {
+            raw_op.mark_id.as_deref().and_then(|pid| {
+                let mut iter = app.marks.iter().filter(|m| m.id == pid);
+                let first = iter.next()?;
+                iter.next().is_none().then(|| first.created.clone())
+            })
+        } else {
+            None
+        };
         let out_idx = out.len();
         let mut stage = OpenStage {
             out_idx,
@@ -1954,16 +2064,26 @@ fn apply_open_inner(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request:
                     .find(|m| Some(m.id.as_str()) == r.mark_id.as_deref())
                     .map(|m| m.created.clone())
             }).flatten();
+            let coalesced_to_other = raw_op.op_type == LinkOpType::AddMark
+                && prov_occupied
+                && raw_op.mark_id.as_deref() != r.mark_id.as_deref();
+            let prov_created = coalesced_to_other.then(|| prov_occupant_created).flatten();
+            let prov_gen = coalesced_to_other
+                .then(|| raw_op.mark_id.as_deref().map(|pid| current_gen(pid, &in_batch_gens)))
+                .flatten();
             let mark_gen = r.mark_id.as_deref().map_or(0, |id| current_gen(id, &in_batch_gens));
             let op_meta = OpMeta {
                 op_type: raw_op.op_type,
                 prov_id: (raw_op.op_type == LinkOpType::AddMark).then(|| raw_op.mark_id.clone()).flatten(),
                 created: created.clone(),
+                prov_created: prov_created.clone(),
+                prov_gen,
                 mark_gen,
                 prov_occupied,
                 seq,
             };
             staged_created.insert(out_idx, created.clone());
+            staged_prov_created.insert(out_idx, prov_created);
             staged_prov_occupied.insert(out_idx, prov_occupied);
             provisional.insert(raw_op.op_id.clone(), (out_idx, op_meta, r.mark_id.clone()));
             record_fresh_add_alias(
@@ -2109,7 +2229,7 @@ fn apply_open_inner(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request:
             app_landed: bool,
         },
     }
-    let phase_res = crate::app::file_tx::with_project_write_lock(dir, || -> Result<OpenCommitPhase> {
+    let phase_res = match crate::app::file_tx::with_project_write_lock(dir, || -> Result<OpenCommitPhase> {
         let marks_write_attempted = needs_flush || !staged_renders.is_empty() || staged_master.is_some();
         let mut marks_write: Option<crate::app::file_tx::WriteBytes> = None;
         let mut marks_checked_ok = false;
@@ -2271,6 +2391,7 @@ fn apply_open_inner(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request:
                     op_type: raw_op.op_type,
                     prov_id: (raw_op.op_type == LinkOpType::AddMark).then(|| raw_op.mark_id.clone()).flatten(),
                     created: staged_created.remove(&out_idx).flatten(),
+                    prov_created: staged_prov_created.remove(&out_idx).flatten(),
                     prov_occupied: staged_prov_occupied.remove(&out_idx).unwrap_or(false),
                 });
             }
@@ -2328,7 +2449,16 @@ fn apply_open_inner(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request:
                 app_landed,
             }),
         }
-    })?;
+    }) {
+        Ok(phase) => phase,
+        Err(err) => {
+            restore_rollback(app, rollback);
+            app.reconcile_marks_from_disk();
+            app.after_marks_changed();
+            app.sync_deck_if_needed(deck);
+            return Err(write_failed(&f, "marks.json", err));
+        }
+    };
     match phase_res {
         OpenCommitPhase::MarksFlushFailed => {
             restore_rollback(app, rollback);
@@ -3917,6 +4047,7 @@ mod tests {
                                 op_type: LinkOpType::UpdateMark,
                                 prov_id: None,
                                 created: None,
+                                prov_created: None,
                                 prov_occupied: false,
                             }],
                             None,
@@ -4649,6 +4780,7 @@ mod tests {
                 op_type: LinkOpType::DeleteMark,
                 prov_id: None,
                 created: None,
+                prov_created: None,
                 prov_occupied: false,
             });
         }
@@ -4665,6 +4797,7 @@ mod tests {
                 op_type: LinkOpType::AddMark,
                 prov_id: Some(format!("k-{i}")),
                 created: Some("2026-12-27T00:00:00Z".into()),
+                prov_created: None,
                 prov_occupied: false,
             });
             r2.record_with_meta(&AppliedReceipt {
@@ -4673,6 +4806,7 @@ mod tests {
                 op_type: LinkOpType::DeleteMark,
                 prov_id: None,
                 created: None,
+                prov_created: None,
                 prov_occupied: false,
             });
         }
@@ -5158,6 +5292,64 @@ mod tests {
             let dm = f.read::<MarksFile>("marks.json").unwrap();
             assert_eq!(dm.marks.iter().find(|m| m.id == "d").unwrap().note, "new-d");
 
+            // (a2) Occupied D -> A coalesced add, then delete + recreate D elsewhere -> replay add + delete rejects delete.
+            let root_da = temp.path().join(format!("occupied-da-{closed}"));
+            let f_da = write_link_project(
+                &root_da,
+                vec![make_link_test_mark("a", 0.1, 0.2, "a"), make_link_test_mark("d", 0.5, 0.6, "old-d")],
+            );
+            let mut app_da = SongApp::new();
+            let mut deck_da = crate::app::test_support::deck();
+            if !closed {
+                app_da.open(&root_da, &mut deck_da).unwrap();
+            }
+            let r1_da = run(
+                &mut app_da,
+                &mut deck_da,
+                &root_da,
+                vec![serde_json::json!({"op_id":"x","type":"add_mark","mark_id":"d","start":0.1,"end":0.2})],
+            );
+            assert_eq!(r1_da.receipts[0].status, "applied");
+            assert_eq!(r1_da.receipts[0].mark_id.as_deref(), Some("a"));
+            // Control: before replacing D, replay + update still applies to original occupant D.
+            let ctrl_da = run(
+                &mut app_da,
+                &mut deck_da,
+                &root_da,
+                vec![
+                    serde_json::json!({"op_id":"x","type":"add_mark","mark_id":"d","start":0.1,"end":0.2}),
+                    serde_json::json!({"op_id":"u0","type":"update_mark","mark_id":"d","note":"still-old"}),
+                ],
+            );
+            assert_eq!(ctrl_da.receipts[0].status, "duplicate");
+            assert_eq!(ctrl_da.receipts[0].mark_id.as_deref(), Some("a"));
+            assert_eq!(ctrl_da.receipts[1].status, "applied");
+            assert_eq!(ctrl_da.receipts[1].mark_id.as_deref(), Some("d"));
+            // Replace D in separate batches (as Y).
+            if closed {
+                apply_closed(&root_da, &req_del).unwrap().unwrap();
+                apply_closed(&root_da, &req_add).unwrap().unwrap();
+            } else {
+                apply_open(&mut app_da, &mut deck_da, &root_da, &req_del, false).unwrap();
+                apply_open(&mut app_da, &mut deck_da, &root_da, &req_add, false).unwrap();
+            }
+            let r2_da = run(
+                &mut app_da,
+                &mut deck_da,
+                &root_da,
+                vec![
+                    serde_json::json!({"op_id":"x","type":"add_mark","mark_id":"d","start":0.1,"end":0.2}),
+                    serde_json::json!({"op_id":"del2","type":"delete_mark","mark_id":"d"}),
+                ],
+            );
+            assert_eq!(r2_da.receipts[0].status, "duplicate");
+            assert_eq!(r2_da.receipts[0].mark_id.as_deref(), Some("a"));
+            assert_eq!(r2_da.receipts[1].status, "rejected", "{closed}: {:?}", r2_da.receipts);
+            assert_eq!(r2_da.receipts[1].reason.as_deref(), Some("mark_changed"));
+            let dm_da = f_da.read::<MarksFile>("marks.json").unwrap();
+            assert!(dm_da.marks.iter().any(|m| m.id == "a"));
+            assert_eq!(dm_da.marks.iter().find(|m| m.id == "d").unwrap().note, "new-d");
+
             // (b) Legacy schema-1 receipts (no op_meta) with existing D for both D->D and D->A.
             for prior in ["d", "a"] {
                 let root_l = temp.path().join(format!("legacy-{closed}-{prior}"));
@@ -5315,5 +5507,69 @@ mod tests {
         assert_eq!(res.receipts[0].reason.as_deref(), Some("mark_changed"));
         assert_eq!(res.receipts[1].reason.as_deref(), Some("mark_changed"));
         assert_eq!(f.read::<MarksFile>("marks.json").unwrap().marks.len(), 2);
+    }
+
+    #[test]
+    fn open_lock_failure_restores_rollback_and_preserves_preexisting_dirty_edits() {
+        let temp = crate::files::atomic::testdir::TestDir::new("link-ops-r14-p1-2-lock");
+
+        // Case 1: pre-existing unsaved dirty edit on B is preserved and failed delete of A never leaks to disk.
+        let dirty_root = temp.path().join("dirty");
+        let fd = write_link_project(
+            &dirty_root,
+            vec![make_link_test_mark("a", 0.1, 0.2, "orig-a"), make_link_test_mark("b", 0.5, 0.6, "orig-b")],
+        );
+        let mut app = SongApp::new();
+        let mut deck = crate::app::test_support::deck();
+        app.open(&dirty_root, &mut deck).unwrap();
+        app.update_mark("b", |m| m.note = "local-dirty".into());
+        app.marks_dirty = true;
+        assert!(app.marks_dirty);
+        let lock_path = dirty_root.join(".app-write.lock");
+        let _ = std::fs::remove_file(&lock_path);
+        std::fs::create_dir(&lock_path).unwrap();
+        let req_del: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [{"op_id": "del-a", "type": "delete_mark", "mark_id": "a"}]
+        }))
+        .unwrap();
+        assert!(apply_open(&mut app, &mut deck, &dirty_root, &req_del, false).is_err());
+        assert!(app.mark("a").is_some());
+        assert_eq!(app.mark("b").unwrap().note, "local-dirty");
+        assert!(app.marks_dirty);
+        assert!(!dirty_root.join(RECEIPTS).exists());
+        assert!(!dirty_root.join(LINK_PENDING).exists());
+        assert!(!app.can_undo());
+        std::fs::remove_dir(&lock_path).unwrap();
+        app.update_mark("b", |m| m.note = "saved-b".into());
+        app.save_marks();
+        let disk_dirty = fd.read::<MarksFile>("marks.json").unwrap();
+        assert_eq!(disk_dirty.marks.iter().find(|m| m.id == "a").unwrap().note, "orig-a");
+        assert_eq!(disk_dirty.marks.iter().find(|m| m.id == "b").unwrap().note, "saved-b");
+
+        // Case 2: clean project stays clean after failed delete and clean close preserves A on disk.
+        let clean_root = temp.path().join("clean");
+        let fc = write_link_project(
+            &clean_root,
+            vec![make_link_test_mark("a", 0.1, 0.2, "orig-a")],
+        );
+        let mut app2 = SongApp::new();
+        let mut deck2 = crate::app::test_support::deck();
+        app2.open(&clean_root, &mut deck2).unwrap();
+        assert!(!app2.marks_dirty);
+        let lock_path2 = clean_root.join(".app-write.lock");
+        let _ = std::fs::remove_file(&lock_path2);
+        std::fs::create_dir(&lock_path2).unwrap();
+        assert!(apply_open(&mut app2, &mut deck2, &clean_root, &req_del, false).is_err());
+        assert!(app2.mark("a").is_some());
+        assert!(!app2.marks_dirty);
+        assert!(!clean_root.join(RECEIPTS).exists());
+        assert!(!clean_root.join(LINK_PENDING).exists());
+        assert!(!app2.can_undo());
+        std::fs::remove_dir(&lock_path2).unwrap();
+        app2.close_project(&mut deck2, false).unwrap();
+        let disk_clean = fc.read::<MarksFile>("marks.json").unwrap();
+        assert_eq!(disk_clean.marks.len(), 1);
+        assert_eq!(disk_clean.marks[0].id, "a");
     }
 }

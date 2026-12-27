@@ -20,7 +20,8 @@
       "Phone": "the phone link notice",
       "Notices": "terms and licences",
       "ReleaseNotes": "release notes dialog",
-      "AiSetup": "connect an AI tool"
+      "AiSetup": "connect an AI tool",
+      "Settings": "open app settings"
     },
     "windows/WinUI/Views/SongTopBar.cs": {
       "BackToLibrary": "leave the song",

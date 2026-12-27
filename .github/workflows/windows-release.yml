@@ -258,7 +258,7 @@ jobs:
         run: |
           $params = @{
             Configuration = 'Release'
-            MlExtra = 'ml-onnx'
+            MlExtra = 'ml-win'
             SkipTests = $true
             Zip = $true
             Installer = $true
@@ -445,7 +445,7 @@ jobs:
         env:
           INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
-          & ./scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipTests `
+          & ./scripts/build-win.ps1 -Configuration Release -MlExtra ml-win -SkipTests `
             -RequireCustomFfmpeg -BuildNumber ([int]$env:INPUT_BUILD_NUMBER) `
             -FfmpegPath build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe
       - name: Stage owned PE binaries for SignPath
