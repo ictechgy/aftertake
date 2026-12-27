@@ -138,17 +138,19 @@ internal static partial class Program
             string launcher = Path.Combine(appRoot, "aftertake-mcp.cmd");
             File.WriteAllText(launcher, "");
             Check(SetupGuideLogic.BundledLauncher(appRoot) == launcher, "MCP launcher beside AfterTake.exe");
+            string expectedQuoted = "\"" + Path.GetFullPath(launcher) + "\"";
             foreach (AiTool tool in Enum.GetValues<AiTool>())
             {
                 string cmd = SetupGuideLogic.RegisterCommand(tool, SetupGuideLogic.BundledLauncher(appRoot), root);
-                Check(cmd.Contains("aftertake ") && cmd.Contains("\"") && cmd.Contains("O'Brien Audio") && cmd.EndsWith("aftertake-mcp.cmd\""), tool + " double-quoted launcher");
+                Check(cmd.Contains("aftertake ") && cmd.EndsWith("cmd.exe /d /c " + expectedQuoted), tool + " double-quoted launcher");
             }
             string dollarRoot = Path.Combine(root, "O'Brien $Test");
             Directory.CreateDirectory(dollarRoot);
             string dollarLauncher = Path.Combine(dollarRoot, "aftertake-mcp.cmd");
             File.WriteAllText(dollarLauncher, "");
             string dollarCmd = SetupGuideLogic.RegisterCommand(AiTool.Codex, dollarLauncher, root);
-            Check(dollarCmd.Contains("'O''Brien $Test") && dollarCmd.EndsWith("aftertake-mcp.cmd'"), "Dollar path uses PowerShell single quotes");
+            string expectedDollarQuoted = "'" + Path.GetFullPath(dollarLauncher).Replace("'", "''") + "'";
+            Check(dollarCmd == "codex mcp add aftertake -- cmd.exe /d /c " + expectedDollarQuoted, "Dollar path uses PowerShell single quotes");
             Check(SetupGuideLogic.RegisterCommand(AiTool.Codex, null, root).Contains("uv run --project \""), "Development MCP command");
             string statusDir = Directory.CreateDirectory(Path.Combine(root, "mcp-state")).FullName;
             string seenPath = Path.Combine(statusDir, "mcp_seen.json");

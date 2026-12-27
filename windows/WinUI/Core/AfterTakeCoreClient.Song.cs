@@ -177,7 +177,7 @@ public sealed partial class AfterTakeCoreClient
     public void SetShowStems(bool on) => Command(new { type = "SetShowStems", on });
 
     public void SetStemMix(IEnumerable<int> solo, IEnumerable<int> mute) =>
-        Command(new { type = "SetStemMix", solo = solo.ToArray(), mute = mute.ToArray() });
+        Command(new { type = "SetStemMix", solo = new List<int>(solo), mute = new List<int>(mute) });
 
     public Waveform LoadStem(int index, string? path)
     {
