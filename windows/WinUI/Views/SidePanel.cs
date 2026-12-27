@@ -763,6 +763,7 @@ public sealed partial class MainWindow
         CodecPane(panel, master, stale, busy);
 
         var checkRow = QuietButton("", () => _ = Safe(ShowChecklistAsync));
+        AutomationProperties.SetName(checkRow, T("발매 전 점검표…"));
         checkRow.HorizontalAlignment = HorizontalAlignment.Stretch;
         checkRow.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         checkRow.Padding = new Thickness(4, 2, 4, 2);
