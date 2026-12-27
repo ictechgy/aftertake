@@ -118,6 +118,61 @@
       "made": "2026-12-26",
       "tree": "d617c16b75d424aa0638c89e16ace2b226d896f3",
       "note": "Owner confirmed bundled v0.2.0 6-item 4-language release notes in live AfterTake.app before v0.2.0 release"
+    },
+    {
+      "gate": "win-live-qa",
+      "what": "ack",
+      "made": "2026-12-27",
+      "tree": "eb1fcce0137bc53ccab473f3e6df4c11b64514be",
+      "note": "Owner approved God Desktop Win11 RTX 5090 live QA PASS (GUI 11/11, crash_log_lines=0) on 10f4847",
+      "proof": {
+        "file": "qa-result.json",
+        "qa_sha256": "53822fcd0b8bb3595c584b2a9e121c199b51ac4e388bfc7670b80a732e14719e",
+        "commit": "10f4847dde01517b5f3a1449a8fb74f4f9ede7a0",
+        "exe_sha256": "318bdef4cf9757204a329e9a4e305f17cedebac4519c3c881577eeb8c50b2bdc",
+        "app_sha256": "7f462e8d1e53ebedf6c268ef43f9eb3d183a66300b24bf043bc7115dbc358800",
+        "gui_status": "PASS",
+        "gui_passed": 11,
+        "gui_failed": 0,
+        "gui_skipped": 0,
+        "gui_missing": 0,
+        "crash_log_lines": 0
+      }
+    },
+    {
+      "gate": "win-gpu-stems",
+      "what": "ack",
+      "made": "2026-12-27",
+      "tree": "eb1fcce0137bc53ccab473f3e6df4c11b64514be",
+      "note": "Owner approved God Desktop RTX 5090 DirectML 2/2 and CPU 2/2 stem benchmarks PASS without fallback on 10f4847",
+      "proof": {
+        "file": "qa-result.json",
+        "qa_sha256": "53822fcd0b8bb3595c584b2a9e121c199b51ac4e388bfc7670b80a732e14719e",
+        "commit": "10f4847dde01517b5f3a1449a8fb74f4f9ede7a0",
+        "exe_sha256": "318bdef4cf9757204a329e9a4e305f17cedebac4519c3c881577eeb8c50b2bdc",
+        "app_sha256": "7f462e8d1e53ebedf6c268ef43f9eb3d183a66300b24bf043bc7115dbc358800",
+        "gui_status": "PASS",
+        "gpu_bench_status": "PASS",
+        "gui_passed": 11,
+        "gui_failed": 0,
+        "gui_skipped": 0,
+        "gui_missing": 0,
+        "crash_log_lines": 0
+      }
+    },
+    {
+      "gate": "eyes.win",
+      "what": "ack",
+      "made": "2026-12-27",
+      "tree": "eb1fcce0137bc53ccab473f3e6df4c11b64514be",
+      "note": "Owner confirmed Windows v0.2.0 live UI parity across timeline, marker panel, stems popover/HUD, managed external stem runners dialog, and settings"
+    },
+    {
+      "gate": "listening",
+      "what": "ack",
+      "made": "2026-12-27",
+      "tree": "eb1fcce0137bc53ccab473f3e6df4c11b64514be",
+      "note": "Owner confirmed Windows v0.2.0 real audio playback, stem separation, and listening verification"
     }
   ]
 }
