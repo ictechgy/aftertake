@@ -101,19 +101,13 @@ fn python() -> Option<PathBuf> {
 }
 
 fn engine_python() -> Option<PathBuf> {
-    if let Some(named) = std::env::var_os("AFTERTAKE_TEST_ENGINE_PY").filter(|p| !p.is_empty()) {
-        return Some(named.into());
-    }
     let rel = if cfg!(windows) {
         "../../engine/.venv/Scripts/python.exe"
     } else {
         "../../engine/.venv/bin/python"
     };
     let venv_py = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
-    if venv_py.is_file() {
-        return Some(venv_py);
-    }
-    None
+    venv_py.is_file().then_some(venv_py)
 }
 
 /// A project as the engine's `import` leaves it: project.json, the song, and one fixed version.
