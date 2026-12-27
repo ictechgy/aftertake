@@ -21,6 +21,35 @@ pub(crate) enum PublishOutcome {
     Conflict,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct WriteBytes {
+    pub before: Option<Vec<u8>>,
+    pub published: Vec<u8>,
+}
+
+pub(crate) fn write_raw_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let err = |e: io::Error| CoreError::io(path, e);
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).map_err(err)?;
+    }
+    let tmp = temp_path(path);
+    let written = (|| -> io::Result<()> {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.flush()?;
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = unlink(&tmp);
+        return Err(err(e));
+    }
+    if let Err(e) = crate::files::atomic::replace(&tmp, path) {
+        let _ = unlink(&tmp);
+        return Err(err(e));
+    }
+    Ok(())
+}
+
 enum SwapOutcome {
     Swapped(PathBuf),
     #[cfg_attr(windows, allow(dead_code))]
@@ -143,20 +172,15 @@ pub(crate) fn move_file_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
-/// Serializes `value` to a sibling temp file, re-checks destination bytes against `before`,
-/// and publishes without replacing an intervening concurrent write.
-pub(crate) fn publish_json_if_unchanged<T: Serialize + ?Sized>(
+pub(crate) fn publish_bytes_if_unchanged(
     path: &Path,
-    file_name: &str,
     before: Option<&[u8]>,
-    value: &T,
+    new_bytes: &[u8],
 ) -> Result<PublishOutcome> {
     let err = |e: io::Error| CoreError::io(path, e);
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir).map_err(err)?;
     }
-    let text = to_json_text(file_name, value)?;
-    let new_bytes = text.as_bytes();
     let tmp = temp_path(path);
     let written = (|| -> io::Result<()> {
         let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
@@ -184,6 +208,62 @@ pub(crate) fn publish_json_if_unchanged<T: Serialize + ?Sized>(
     match before {
         None => publish_create_exclusive(path, &tmp),
         Some(expected) => publish_replace_checked(path, &tmp, expected, new_bytes),
+    }
+}
+
+/// Serializes `value` to a sibling temp file, re-checks destination bytes against `before`,
+/// and publishes without replacing an intervening concurrent write.
+pub(crate) fn publish_json_if_unchanged<T: Serialize + ?Sized>(
+    path: &Path,
+    file_name: &str,
+    before: Option<&[u8]>,
+    value: &T,
+) -> Result<PublishOutcome> {
+    let text = to_json_text(file_name, value)?;
+    publish_bytes_if_unchanged(path, before, text.as_bytes())
+}
+
+/// Restores `path` to `before_bytes` only if it still holds `published_bytes`.
+/// Returns `Ok(true)` if restored, `Ok(false)` if another writer already changed `path`.
+pub(crate) fn restore_raw_if_unchanged(
+    path: &Path,
+    published_bytes: &[u8],
+    before_bytes: Option<&[u8]>,
+) -> Result<bool> {
+    let current = read_raw_optional(path)?;
+    if current.as_deref() != Some(published_bytes) {
+        return Ok(false);
+    }
+    match before_bytes {
+        Some(old) => {
+            let tmp = temp_path(path);
+            let written = (|| -> io::Result<()> {
+                let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+                f.write_all(old)?;
+                f.flush()?;
+                Ok(())
+            })();
+            if let Err(e) = written {
+                let _ = unlink(&tmp);
+                return Err(CoreError::io(path, e));
+            }
+            match publish_replace_checked(path, &tmp, published_bytes, old)? {
+                PublishOutcome::Published => Ok(true),
+                PublishOutcome::Conflict => Ok(false),
+            }
+        }
+        None => {
+            // Re-check under the caller's `.app-write.lock` before removing a newly created file.
+            let recheck = read_raw_optional(path)?;
+            if recheck.as_deref() != Some(published_bytes) {
+                return Ok(false);
+            }
+            match fs::remove_file(path) {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(CoreError::io(path, e)),
+            }
+        }
     }
 }
 
@@ -244,11 +324,12 @@ pub(crate) fn read_marks_file_under_lock(root: &Path) -> Result<Option<crate::mo
 }
 
 /// Reads `app.json` under `.app-write.lock`, applies a fallible `mutate`,
-/// and publishes conditionally so unrelated concurrent edits are never reverted.
-pub(crate) fn update_app_settings_checked(
+/// and publishes conditionally so unrelated concurrent edits are never reverted,
+/// returning the exact bytes written when a publish occurred.
+pub(crate) fn update_app_settings_checked_capturing(
     root: &Path,
     mut mutate: impl FnMut(&mut AppSettingsFile) -> Result<bool>,
-) -> Result<(bool, AppSettingsFile)> {
+) -> Result<(Option<WriteBytes>, AppSettingsFile)> {
     let app_path = root.join("app.json");
     with_project_write_lock(root, || {
         for _ in 0..3 {
@@ -264,15 +345,29 @@ pub(crate) fn update_app_settings_checked(
                 }
             };
             if !mutate(&mut disk)? {
-                return Ok((false, disk));
+                return Ok((None, disk));
             }
-            match publish_json_if_unchanged(&app_path, "app.json", before.as_deref(), &disk)? {
-                PublishOutcome::Published => return Ok((true, disk)),
+            let text = to_json_text("app.json", &disk)?;
+            let published = text.into_bytes();
+            match publish_bytes_if_unchanged(&app_path, before.as_deref(), &published)? {
+                PublishOutcome::Published => {
+                    return Ok((Some(WriteBytes { before, published }), disk));
+                }
                 PublishOutcome::Conflict => continue,
             }
         }
         Err(CoreError::io(&app_path, io::Error::other("app.json changed concurrently")))
     })
+}
+
+/// Reads `app.json` under `.app-write.lock`, applies a fallible `mutate`,
+/// and publishes conditionally so unrelated concurrent edits are never reverted.
+pub(crate) fn update_app_settings_checked(
+    root: &Path,
+    mutate: impl FnMut(&mut AppSettingsFile) -> Result<bool>,
+) -> Result<(bool, AppSettingsFile)> {
+    let (wb, disk) = update_app_settings_checked_capturing(root, mutate)?;
+    Ok((wb.is_some(), disk))
 }
 
 /// Reads `app.json` under `.app-write.lock`, applies `mutate` to only the caller's fields,

@@ -234,9 +234,9 @@ def stale_reasons(mark: dict, cand: dict) -> list[str]:
             from .chain import default_chain
 
             try:
-                now = mark.get("chain") or default_chain(mark)
+                now = default_chain(mark) if mark.get("chain") is None else mark["chain"]
             except (KeyError, TypeError, ValueError):
-                now = mark.get("chain") or []
+                now = [] if mark.get("chain") is None else mark["chain"]
             if chain_signature(rm.get("chain")) != chain_signature(now):
                 out.append("chain")
         return out

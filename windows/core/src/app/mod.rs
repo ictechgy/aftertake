@@ -295,6 +295,8 @@ pub struct SongApp {
     pub(crate) queued_archive_tokens: BTreeMap<String, Option<String>>,
     /// Archive token captured for the render request currently being handed to `Core`.
     pub(crate) rendering_archive_token: Option<Option<String>>,
+    /// Mark currently mid-dequeue in `start_render` while `marks_written()` runs.
+    pub(crate) starting_render_id: Option<String>,
     pub(crate) ai_marks_waiting: bool,
     pub(crate) deck_needs_sync: bool,
 }
@@ -405,6 +407,7 @@ impl SongApp {
             requested_renders: BTreeMap::new(),
             queued_archive_tokens: BTreeMap::new(),
             rendering_archive_token: None,
+            starting_render_id: None,
             ai_marks_waiting: false,
             deck_needs_sync: false,
         }
@@ -573,6 +576,7 @@ impl SongApp {
         } else {
             self.load_source(0, &audio, None);
         }
+        let _ = crate::link::ops::recover_pending_link_commit(dir);
         self.reload_lyrics();
         if same_root {
             self.marks = if force { prev_on_disk.clone() } else { prev_marks };
@@ -670,6 +674,7 @@ impl SongApp {
         self.requested_renders.clear();
         self.queued_archive_tokens.clear();
         self.rendering_archive_token = None;
+        self.starting_render_id = None;
         self.ai_marks_waiting = false;
         self.deck_needs_sync = false;
     }
@@ -883,23 +888,24 @@ impl SongApp {
     }
 
     /// Reads `app.json` under `.app-write.lock`, applies a fallible mutation to only the caller's fields,
-    /// publishes conditionally, and mirrors the resulting disk document into memory.
-    pub(crate) fn mutate_settings_checked(
+    /// publishes conditionally, mirrors the resulting disk document into memory, and returns the exact bytes published.
+    pub(crate) fn mutate_settings_checked_capturing(
         &mut self,
         mut mutate: impl FnMut(&mut AppSettingsFile) -> Result<bool>,
-    ) -> Result<bool> {
+    ) -> Result<(bool, Option<file_tx::WriteBytes>)> {
         let Some(root) = self.root.clone() else {
-            return Ok(false);
+            return Ok((false, None));
         };
         if self.files.is_none() {
             let mut next = self.settings.clone();
             if mutate(&mut next)? {
                 self.apply_loaded_settings(next, false);
-                return Ok(true);
+                return Ok((true, None));
             }
-            return Ok(false);
+            return Ok((false, None));
         }
-        let (written, disk) = file_tx::update_app_settings_checked(&root, mutate)?;
+        let (wb, disk) = file_tx::update_app_settings_checked_capturing(&root, mutate)?;
+        let written = wb.is_some();
         if written {
             if let Some(files_mut) = self.files.as_mut() {
                 files_mut.mark_seen("app.json");
@@ -909,7 +915,16 @@ impl SongApp {
         if !self.pending_unarchive.is_empty() {
             self.retry_pending_unarchives();
         }
-        Ok(written)
+        Ok((written, wb))
+    }
+
+    /// Reads `app.json` under `.app-write.lock`, applies a fallible mutation to only the caller's fields,
+    /// publishes conditionally, and mirrors the resulting disk document into memory.
+    pub(crate) fn mutate_settings_checked(
+        &mut self,
+        mutate: impl FnMut(&mut AppSettingsFile) -> Result<bool>,
+    ) -> Result<bool> {
+        self.mutate_settings_checked_capturing(mutate).map(|(w, _)| w)
     }
 
     /// Reads `app.json` under `.app-write.lock`, mutates only the caller's fields,
@@ -1303,6 +1318,7 @@ impl SongApp {
             }
         }
         let mut drop_ids: BTreeSet<String> = BTreeSet::new();
+        let mut suppress_live: BTreeSet<String> = BTreeSet::new();
         let mut next_committed = BTreeMap::new();
         for id in skip_ids {
             if let Some(entry) = self.committed_renders.get(id) {
@@ -1314,18 +1330,21 @@ impl SongApp {
                 drop_ids.insert(id);
                 continue;
             }
-            if !self.marks_unreadable && self.marks.iter().all(|m| m.id != id) {
-                drop_ids.insert(id);
-                continue;
-            }
+            let absent_in_mem = !self.marks_unreadable && self.marks.iter().all(|m| m.id != id);
             match self.committed_renders.get(&id).cloned() {
                 Some(Some(s)) => {
-                    if self
-                        .marks_on_disk
-                        .iter()
-                        .any(|d| d.id == id && marks::same_render_input(d, &s))
-                    {
-                        next_committed.insert(id, Some(s));
+                    let disk_matches_committed = disk_counts.get(id.as_str()) == Some(&1)
+                        && self
+                            .marks_on_disk
+                            .iter()
+                            .any(|d| d.id == id && marks::same_render_input(d, &s));
+                    if disk_matches_committed {
+                        next_committed.insert(id.clone(), Some(s));
+                        if absent_in_mem {
+                            suppress_live.insert(id);
+                        }
+                    } else if absent_in_mem {
+                        drop_ids.insert(id);
                     } else {
                         let mem_matches_disk = self
                             .marks
@@ -1344,17 +1363,24 @@ impl SongApp {
                 Some(None) => {
                     if disk_counts.get(id.as_str()) == Some(&1) {
                         if let Some(d) = self.marks_on_disk.iter().find(|d| d.id == id).cloned() {
-                            if !matches!(self.requested_renders.get(&id), Some(Some(_))) {
+                            if !absent_in_mem
+                                && !matches!(self.requested_renders.get(&id), Some(Some(_)))
+                            {
                                 self.requested_renders.insert(id.clone(), Some(d.clone()));
                             }
-                            next_committed.insert(id, Some(d));
+                            next_committed.insert(id.clone(), Some(d));
+                            if absent_in_mem {
+                                suppress_live.insert(id);
+                            }
                         }
                     } else {
                         drop_ids.insert(id);
                     }
                 }
                 None => {
-                    if let Some(Some(req)) = self.requested_renders.get(&id) {
+                    if absent_in_mem {
+                        drop_ids.insert(id);
+                    } else if let Some(Some(req)) = self.requested_renders.get(&id) {
                         if !self
                             .marks
                             .iter()
@@ -1367,6 +1393,14 @@ impl SongApp {
             }
         }
         self.committed_renders = next_committed;
+        if !suppress_live.is_empty() {
+            for id in &suppress_live {
+                self.requested_renders.remove(id);
+                self.render_after_stop.remove(id);
+            }
+            self.render_again.retain(|x| !suppress_live.contains(x));
+            self.scheduled_renders.retain(|x| !suppress_live.contains(x));
+        }
         if !drop_ids.is_empty() {
             for id in &drop_ids {
                 self.requested_renders.remove(id);
@@ -1562,16 +1596,21 @@ impl SongApp {
 
     /// Writes marks.json now. False when nothing was written (saving stopped: the file there does not read).
     pub(crate) fn write_marks(&mut self) -> bool {
-        if self.files.is_none() { return false; }
+        self.write_marks_capturing().is_ok()
+    }
+
+    /// Writes marks.json now, returning the exact before/published bytes when a publish occurred.
+    pub(crate) fn write_marks_capturing(&mut self) -> std::result::Result<Option<file_tx::WriteBytes>, ()> {
+        if self.files.is_none() { return Err(()); }
         if self.marks_unreadable {
             self.reload_marks();
-            if self.marks_unreadable { return false; }
-            if !self.marks_dirty && self.marks == self.marks_on_disk { return true; }
+            if self.marks_unreadable { return Err(()); }
+            if !self.marks_dirty && self.marks == self.marks_on_disk { return Ok(None); }
         }
-        let Some(root) = self.root.clone() else { return false };
+        let Some(root) = self.root.clone() else { return Err(()) };
         let marks_path = self.files.as_ref().expect("checked").path("marks.json");
         enum WriteTx {
-            Written,
+            Written(file_tx::WriteBytes),
             DecodeError,
             WriteError,
         }
@@ -1627,7 +1666,12 @@ impl SongApp {
                 }
                 let mut file = self.marks_file();
                 file.extra = extra;
-                match file_tx::publish_json_if_unchanged(&marks_path, "marks.json", before.as_deref(), &file) {
+                let text = match crate::files::atomic::to_json_text("marks.json", &file) {
+                    Ok(t) => t,
+                    Err(_) => return Ok(WriteTx::WriteError),
+                };
+                let published = text.into_bytes();
+                match file_tx::publish_bytes_if_unchanged(&marks_path, before.as_deref(), &published) {
                     Ok(file_tx::PublishOutcome::Published) => {
                         self.marks_on_disk = self.marks.clone();
                         self.taken_ai_marks_on_disk = self.taken_ai_marks.clone();
@@ -1636,7 +1680,7 @@ impl SongApp {
                         if let Some(f) = self.files.as_mut() {
                             f.mark_seen("marks.json");
                         }
-                        return Ok(WriteTx::Written);
+                        return Ok(WriteTx::Written(file_tx::WriteBytes { before, published }));
                     }
                     Ok(file_tx::PublishOutcome::Conflict) => continue,
                     Err(_) => return Ok(WriteTx::WriteError),
@@ -1645,19 +1689,19 @@ impl SongApp {
             Ok(WriteTx::WriteError)
         });
         match tx {
-            Ok(WriteTx::Written) => {
+            Ok(WriteTx::Written(wb)) => {
                 self.record_committed_pending_renders();
                 self.render_waiting();
-                true
+                Ok(Some(wb))
             }
             Ok(WriteTx::DecodeError) => {
                 // Reload outside `.app-write.lock` so recovery writes cannot re-enter the lock.
                 self.reload_marks();
-                false
+                Err(())
             }
             Ok(WriteTx::WriteError) | Err(_) => {
                 self.say_key("marks.json을 저장하지 못했어요");
-                false
+                Err(())
             }
         }
     }
@@ -1674,21 +1718,27 @@ impl SongApp {
 
     /// Before an engine run that reads marks.json: write it, or say why the run does not start.
     pub(crate) fn marks_written(&mut self) -> bool {
+        self.marks_written_capturing().is_ok()
+    }
+
+    pub(crate) fn marks_written_capturing(&mut self) -> std::result::Result<Option<file_tx::WriteBytes>, ()> {
         if !self.marks_unreadable && !self.has_unsaved_marks() {
             if let Some(files) = self.files.as_ref() {
                 if let Ok(Some(d)) = files.read_checked::<MarksFile>("marks.json") {
                     if d.marks == self.marks && d.taken_ai_marks.unwrap_or_default() == self.taken_ai_marks {
-                        return true;
+                        return Ok(None);
                     }
                 }
             }
         }
-        if self.write_marks() {
-            return true;
+        match self.write_marks_capturing() {
+            Ok(wb) => Ok(wb),
+            Err(()) => {
+                let key = if self.marks_unreadable { "marks.json을 읽지 못해 저장을 멈췄어요" } else { "marks.json을 저장하지 못했어요" };
+                self.say_key(key);
+                Err(())
+            }
         }
-        let key = if self.marks_unreadable { "marks.json을 읽지 못해 저장을 멈췄어요" } else { "marks.json을 저장하지 못했어요" };
-        self.say_key(key);
-        false
     }
 
     pub(crate) fn has_deferred_renders(&self) -> bool {

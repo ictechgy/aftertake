@@ -20,6 +20,7 @@ way the real one does, and nothing else. Standard library only; runs on Python 3
                                        이전 스템 되돌리기: stems.backup.json becomes stems.json again
 """
 import json
+import math
 import os
 import subprocess
 import sys
@@ -172,39 +173,133 @@ def main(argv):
                 return 2
             mark = matches[0]
             if expected_mark is not None:
+                _CARDS = ("declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq", "dyneq", "warmth", "pitch")
+                _REFS = ("near", "repeat")
+                _KINDS = ("noise", "beat", "melody", "ending", "other")
+                _AMOUNTS = ("soft", "normal", "hard")
+
+                def _is_fin(v):
+                    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+                def _is_int(v):
+                    return isinstance(v, int) and not isinstance(v, bool)
+
+                def _valid_mark(obj, req_disk):
+                    if not isinstance(obj, dict):
+                        return False
+                    if not isinstance(obj.get("id"), str) or not obj["id"]:
+                        return False
+                    if not (_is_fin(obj.get("start")) and _is_fin(obj.get("end"))):
+                        return False
+                    if not isinstance(obj.get("kind"), str) or obj["kind"] not in _KINDS:
+                        return False
+                    if not isinstance(obj.get("amount"), str) or obj["amount"] not in _AMOUNTS:
+                        return False
+                    keep = obj.get("keep")
+                    if not isinstance(keep, list) or not all(isinstance(x, str) for x in keep):
+                        return False
+                    if not isinstance(obj.get("created"), str):
+                        return False
+                    if req_disk:
+                        for req in ("note", "status", "updated"):
+                            if not isinstance(obj.get(req), str):
+                                return False
+                        anchor = obj.get("anchor")
+                        if anchor is not None:
+                            if not isinstance(anchor, dict):
+                                return False
+                            if not (
+                                _is_int(anchor.get("line"))
+                                and _is_int(anchor.get("word"))
+                                and isinstance(anchor.get("text"), str)
+                                and _is_fin(anchor.get("word_start"))
+                                and _is_fin(anchor.get("offset"))
+                                and isinstance(anchor.get("est"), bool)
+                            ):
+                                return False
+                        for opt in ("requested", "source", "chosen_candidate_id"):
+                            val = obj.get(opt)
+                            if val is not None and not isinstance(val, str):
+                                return False
+                    for opt_num in ("fmin", "fmax"):
+                        val = obj.get(opt_num)
+                        if val is not None and not _is_fin(val):
+                            return False
+                    for opt_str in ("harmonics", "stem", "pitch_part"):
+                        val = obj.get(opt_str)
+                        if val is not None and not isinstance(val, str):
+                            return False
+                    pitch = obj.get("pitch")
+                    if pitch is not None and not _is_int(pitch):
+                        return False
+                    chain = obj.get("chain")
+                    if chain is not None:
+                        if not isinstance(chain, list):
+                            return False
+                        seen = set()
+                        for card in chain:
+                            if not isinstance(card, dict):
+                                return False
+                            ck = card.get("kind")
+                            if not isinstance(ck, str) or ck not in _CARDS or ck in seen:
+                                return False
+                            seen.add(ck)
+                            if not isinstance(card.get("on"), bool):
+                                return False
+                            ca = card.get("amount")
+                            if not _is_fin(ca) or not (0.0 <= float(ca) <= 1.0):
+                                return False
+                            ref = card.get("ref")
+                            if ref is not None and (not isinstance(ref, str) or ref not in _REFS):
+                                return False
+                            for ok in ("offset", "cents", "shift_ms"):
+                                cv = card.get(ok)
+                                if cv is not None and not _is_fin(cv):
+                                    return False
+                            fmt = card.get("formant")
+                            if fmt is not None and not isinstance(fmt, bool):
+                                return False
+                    return True
+
                 def _opt_eq(a, b):
                     return (a is None and b is None) or (a is not None and b is not None and abs(float(a) - float(b)) <= 1e-6)
+
                 def _norm_chain(c):
                     if c is None:
                         return None
                     return sorted(
                         (
-                            item.get("kind"),
-                            bool(item.get("on", False)),
-                            round(float(item.get("amount", 0.0)), 3),
-                            None if item.get("cents") is None else round(float(item.get("cents")), 2),
-                            None if item.get("shift_ms") is None else round(float(item.get("shift_ms")), 2),
-                            item.get("ref"),
-                            item.get("offset"),
+                            item["kind"],
+                            item["on"],
+                            round(float(item["amount"]), 3),
+                            None if item.get("cents") is None else round(float(item["cents"]), 2),
+                            None if item.get("shift_ms") is None else round(float(item["shift_ms"]), 2),
+                            item.get("ref") or ("near" if item["kind"] == "attenuate" else None),
+                            None if item.get("offset") is None else round(float(item["offset"]), 3),
                             item.get("formant"),
                         )
                         for item in c
                     )
+
                 try:
                     ok_match = (
-                        mark.get("id") == expected_mark.get("id")
-                        and (mark.get("created") or "") == (expected_mark.get("created") or "")
-                        and (mark.get("kind") or "noise") == (expected_mark.get("kind") or "noise")
-                        and (mark.get("amount") or "normal") == (expected_mark.get("amount") or "normal")
-                        and sorted(set(mark.get("keep") or ())) == sorted(set(expected_mark.get("keep") or ()))
+                        _valid_mark(expected_mark, False)
+                        and _valid_mark(mark, True)
+                        and mark["id"] == expected_mark["id"]
+                        and mark["created"] == expected_mark["created"]
+                        and mark["kind"] == expected_mark["kind"]
+                        and mark["amount"] == expected_mark["amount"]
+                        and sorted(set(mark["keep"])) == sorted(set(expected_mark["keep"]))
                         and abs(float(mark["start"]) - float(expected_mark["start"])) <= 1e-6
                         and abs(float(mark["end"]) - float(expected_mark["end"])) <= 1e-6
                         and _opt_eq(mark.get("fmin"), expected_mark.get("fmin"))
                         and _opt_eq(mark.get("fmax"), expected_mark.get("fmax"))
                         and mark.get("harmonics") == expected_mark.get("harmonics")
                         and mark.get("stem") == expected_mark.get("stem")
+                        and type(mark.get("pitch")) is type(expected_mark.get("pitch"))
                         and mark.get("pitch") == expected_mark.get("pitch")
                         and mark.get("pitch_part") == expected_mark.get("pitch_part")
+                        and (mark.get("chain") is None) == (expected_mark.get("chain") is None)
                         and _norm_chain(mark.get("chain")) == _norm_chain(expected_mark.get("chain"))
                     )
                 except Exception:

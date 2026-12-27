@@ -1625,7 +1625,7 @@ impl SongApp {
     pub(crate) fn try_archive_link_batch(
         &mut self,
         candidate_ids: &[String],
-    ) -> std::result::Result<BTreeMap<String, &'static str>, &'static str> {
+    ) -> std::result::Result<(BTreeMap<String, &'static str>, Option<super::file_tx::WriteBytes>), &'static str> {
         let mut unique: Vec<String> = Vec::new();
         for cid in candidate_ids {
             if !unique.iter().any(|x| x == cid) {
@@ -1634,7 +1634,7 @@ impl SongApp {
         }
         let mut rejections: BTreeMap<String, &'static str> = BTreeMap::new();
         if unique.is_empty() {
-            return Ok(rejections);
+            return Ok((rejections, None));
         }
         let has_files = self.files.is_some();
         let root_for_check = has_files.then(|| self.root.clone()).flatten();
@@ -1646,7 +1646,7 @@ impl SongApp {
         let mut added: Vec<String> = Vec::new();
         let mut to_bump: Vec<String> = Vec::new();
         let mut skipped_chosen = false;
-        let wrote = match self.mutate_settings_checked(|disk| {
+        let (wrote, wb) = match self.mutate_settings_checked_capturing(|disk| {
             added.clear();
             to_bump.clear();
             rejections.clear();
@@ -1684,7 +1684,7 @@ impl SongApp {
             }
             Ok(!added.is_empty() || !to_bump.is_empty())
         }) {
-            Ok(w) => w,
+            Ok(res) => res,
             Err(crate::error::CoreError::Decode { ref file, .. }
                 | crate::error::CoreError::UnsupportedSchemaVersion { ref file, .. })
                 if file == "marks.json" =>
@@ -1714,7 +1714,7 @@ impl SongApp {
             self.register_field_undo("보관", Step::Archive { ids: added, archive: false });
             self.after_selection_changed();
         }
-        Ok(rejections)
+        Ok((rejections, wb))
     }
 
     pub fn try_unarchive(&mut self, ids: &[String]) -> crate::error::Result<bool> {
@@ -1945,6 +1945,24 @@ impl SongApp {
         self.schedule_render_inner(mark_id, true);
     }
 
+    pub(crate) fn schedule_render_with_archive_token(&mut self, mark_id: &str, archive_token: Option<String>) {
+        if !self.scheduled_renders.iter().any(|m| m == mark_id) {
+            self.scheduled_renders.push(mark_id.to_string());
+        }
+        self.requested_renders.insert(mark_id.to_string(), self.mark(mark_id).cloned());
+        self.queued_archive_tokens.insert(mark_id.to_string(), archive_token);
+        if !self.marks_unreadable && id_counts(&self.marks_on_disk).get(mark_id) == Some(&1) {
+            if let (Some(m), Some(d)) = (
+                self.mark(mark_id),
+                self.marks_on_disk.iter().find(|d| d.id == mark_id),
+            ) {
+                if same_render_input(d, m) {
+                    self.committed_renders.insert(mark_id.to_string(), Some(d.clone()));
+                }
+            }
+        }
+    }
+
     fn schedule_render_inner(&mut self, mark_id: &str, capture_fresh: bool) {
         if !self.scheduled_renders.iter().any(|m| m == mark_id) {
             self.scheduled_renders.push(mark_id.to_string());
@@ -2026,7 +2044,17 @@ impl SongApp {
             return;
         }
         // the engine reads the cards from marks.json: with saving stopped, made once it saves again
-        if !self.marks_written() {
+        let captured_tok = self
+            .queued_archive_tokens
+            .get(mark_id)
+            .cloned()
+            .unwrap_or_else(|| self.current_archive_token(&format!("cards-{mark_id}")));
+        self.starting_render_id = Some(mark_id.to_string());
+        self.queued_archive_tokens.insert(mark_id.to_string(), captured_tok.clone());
+        let written = self.marks_written();
+        self.starting_render_id = None;
+        if !written {
+            self.queued_archive_tokens.entry(mark_id.to_string()).or_insert(captured_tok);
             self.render_after_stop.insert(mark_id.to_string());
             return;
         }
@@ -2046,11 +2074,8 @@ impl SongApp {
         let Some(root) = self.root.clone() else { return };
         self.committed_renders.remove(mark_id);
         self.requested_renders.remove(mark_id);
-        let tok = self
-            .queued_archive_tokens
-            .remove(mark_id)
-            .unwrap_or_else(|| self.current_archive_token(&format!("cards-{mark_id}")));
-        self.rendering_archive_token = Some(tok);
+        self.queued_archive_tokens.remove(mark_id);
+        self.rendering_archive_token = Some(captured_tok);
         self.rendering_mark_id = Some(mark_id.to_string());
         self.rendering_generation = Some(self.render_generation.get(mark_id).copied().unwrap_or(0));
         self.say_key("이펙트 수정본 만드는 중…");
@@ -2094,6 +2119,7 @@ impl SongApp {
             .map(String::as_str)
             .chain(self.scheduled_renders.iter().map(String::as_str))
             .chain(self.render_after_stop.iter().map(String::as_str))
+            .chain(self.starting_render_id.as_deref())
         {
             live.insert(id.to_string());
         }

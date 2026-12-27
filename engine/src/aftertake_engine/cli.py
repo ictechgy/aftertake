@@ -40,8 +40,10 @@ def _parse_expected_mark(raw: str | None) -> dict | None:
         value = json.loads(raw)
     except json.JSONDecodeError as e:
         raise ProjectError(f"expect-mark must be valid JSON: {e}") from e
-    if not isinstance(value, dict) or not isinstance(value.get("id"), str) or not value["id"]:
-        raise ProjectError("expect-mark must be a JSON object with a non-empty string id")
+    from .chain import validate_expected_mark_shape
+
+    if not validate_expected_mark_shape(value, require_disk_fields=False):
+        raise ProjectError("expect-mark must be a valid mark snapshot JSON object")
     return value
 
 

@@ -1314,6 +1314,8 @@ def test_render_expect_mark_guards_lookup_and_publication(project, monkeypatch):
         "start": 0.5,
         "end": 0.9,
         "kind": "noise",
+        "note": "",
+        "status": "open",
         "amount": "normal",
         "keep": ["melody", "timing"],
         "created": "2026-12-27T00:00:00.000+00:00",
@@ -1387,3 +1389,141 @@ def test_render_expect_mark_guards_lookup_and_publication(project, monkeypatch):
     with pytest.raises(ProjectError):
         chain_mod.render(project, "mb", expected_mark=default_mark)
     assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes
+
+
+def test_render_expect_mark_rejects_missing_or_invalid_required_fields(project, monkeypatch):
+    from aftertake_engine import candidates as cand_mod
+    from aftertake_engine import chain as chain_mod
+    from aftertake_engine import cli
+    from aftertake_engine.project import write_json
+
+    base = {
+        "id": "mb",
+        "start": 0.5,
+        "end": 0.9,
+        "kind": "noise",
+        "note": "",
+        "status": "open",
+        "amount": "normal",
+        "keep": ["melody", "timing"],
+        "created": "2026-12-27T00:00:00.000+00:00",
+        "updated": "2026-12-27T00:00:00.000+00:00",
+        "chain": [{"kind": "denoise", "on": True, "amount": 0.5}],
+    }
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [base]})
+    created_item = chain_mod.render(project, "mb", expected_mark=base)
+    orig_wav = project.root / created_item["file"]
+    orig_bytes = orig_wav.read_bytes()
+
+    all_off = dict(base, chain=[{"kind": "denoise", "on": False, "amount": 0.5}])
+    bad_mutations = [
+        ("drop-kind", lambda m: m.pop("kind")),
+        ("null-kind", lambda m: m.__setitem__("kind", None)),
+        ("bad-kind", lambda m: m.__setitem__("kind", "invalid")),
+        ("drop-amount", lambda m: m.pop("amount")),
+        ("null-amount", lambda m: m.__setitem__("amount", None)),
+        ("bad-amount", lambda m: m.__setitem__("amount", "extreme")),
+        ("drop-keep", lambda m: m.pop("keep")),
+        ("bad-keep", lambda m: m.__setitem__("keep", ["melody", 1])),
+        ("drop-created", lambda m: m.pop("created")),
+        ("bool-start", lambda m: m.__setitem__("start", True)),
+        ("drop-note", lambda m: m.pop("note")),
+        ("drop-status", lambda m: m.pop("status")),
+        ("drop-updated", lambda m: m.pop("updated")),
+        ("bad-card-on", lambda m: m.__setitem__("chain", [{"kind": "denoise", "on": 1, "amount": 0.5}])),
+        ("bad-card-ref", lambda m: m.__setitem__("chain", [{"kind": "attenuate", "on": False, "amount": 0.5, "ref": ""}])),
+    ]
+
+    real_remove = chain_mod.remove_candidate
+    real_encode = cand_mod.encode
+
+    for label, mutate in bad_mutations:
+        # All-off card path: mutate just before remove_candidate -> WAV and candidate survive.
+        def mutate_before_remove(proj, cid, _mut=mutate, **kw):
+            bad = dict(all_off)
+            _mut(bad)
+            write_json(proj.root / "marks.json", {"schema_version": 1, "marks": [bad]})
+            return real_remove(proj, cid, **kw)
+
+        write_json(project.root / "marks.json", {"schema_version": 1, "marks": [all_off]})
+        monkeypatch.setattr(chain_mod, "remove_candidate", mutate_before_remove)
+        rc = cli.main(["render", str(project.root), "mb", "--expect-mark", json.dumps(all_off)])
+        monkeypatch.setattr(chain_mod, "remove_candidate", real_remove)
+        assert rc == 1, label
+        assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes, label
+        assert [c["id"] for c in project.candidates] == ["cards-mb"], label
+
+        # Active card path: mutate just after encode -> WAV and candidate survive.
+        def mutate_after_encode(samples, target, sr, _mut=mutate, **kw):
+            real_encode(samples, target, sr, **kw)
+            bad = dict(base)
+            _mut(bad)
+            write_json(project.root / "marks.json", {"schema_version": 1, "marks": [bad]})
+
+        write_json(project.root / "marks.json", {"schema_version": 1, "marks": [base]})
+        monkeypatch.setattr(cand_mod, "encode", mutate_after_encode)
+        with pytest.raises(ProjectError):
+            chain_mod.render(project, "mb", expected_mark=base)
+        monkeypatch.setattr(cand_mod, "encode", real_encode)
+        assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes, label
+        assert [c["id"] for c in project.candidates] == ["cards-mb"], label
+
+    # CLI rejects invalid --expect-mark JSON contract directly (missing kind/amount/etc.).
+    for drop_key in ("kind", "amount", "keep", "created"):
+        bad_exp = dict(base)
+        bad_exp.pop(drop_key)
+        assert cli.main(["render", str(project.root), "mb", "--expect-mark", json.dumps(bad_exp)]) == 1
+        assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes
+
+
+def test_empty_chain_matches_rust_all_off_semantics(project):
+    from aftertake_engine import chain as chain_mod
+    from aftertake_engine import cli
+    from aftertake_engine import master as master_mod
+    from aftertake_engine.project import write_json
+
+    base = {
+        "id": "me",
+        "start": 0.5,
+        "end": 1.2,
+        "kind": "noise",
+        "note": "",
+        "status": "resolved",
+        "chosen_candidate_id": "cards-me",
+        "amount": "normal",
+        "keep": ["melody", "timing"],
+        "created": "2026-12-27T00:00:00.000+00:00",
+        "updated": "2026-12-27T00:00:00.000+00:00",
+        "chain": None,
+    }
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [base]})
+    created_item = chain_mod.render(project, "me", expected_mark=base)
+    wav_path = project.root / created_item["file"]
+    assert wav_path.exists()
+
+    # Absent/null vs empty list mismatch is refused and leaves the candidate intact.
+    empty_mark = dict(base, chain=[])
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [empty_mark]})
+    with pytest.raises(ProjectError):
+        chain_mod.render(project, "me", expected_mark=base)
+    assert wav_path.exists()
+    assert [c["id"] for c in project.candidates] == ["cards-me"]
+
+    # Master stale detection distinguishes [] (all off) from None (default denoise on).
+    assert master_mod.stale_chosen_marks(project)[0]["why"] == ["chain"]
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [base]})
+    assert master_mod.stale_chosen_marks(project) == []
+
+    # When candidate was rendered with chain: [], [] is clean while None is stale.
+    empty_cand = dict(created_item, rendered_mark={**created_item["rendered_mark"], "chain": []})
+    project.save_candidates([empty_cand])
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [empty_mark]})
+    assert master_mod.stale_chosen_marks(project) == []
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [base]})
+    assert master_mod.stale_chosen_marks(project)[0]["why"] == ["chain"]
+
+    # Rendering a mark with explicit chain: [] takes the all-off removal path (never default denoise).
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [empty_mark]})
+    assert cli.main(["render", str(project.root), "me", "--expect-mark", json.dumps(empty_mark)]) == 0
+    assert not wav_path.exists()
+    assert project.candidates == []

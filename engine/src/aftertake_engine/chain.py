@@ -24,6 +24,7 @@ every card).
 from __future__ import annotations
 
 import json
+import math
 import uuid
 
 import numpy as np
@@ -33,7 +34,7 @@ from .ai_marks import find_mark
 from .bands import check_band, mark_band, split_band
 from .candidates import add_candidate, measure_lag, remove_candidate
 from .messages import lang, t as tr
-from .project import Project, ProjectError, decode, encode, file_lock, ffmpeg, read_json
+from .project import MARK_KINDS, Project, ProjectError, decode, encode, file_lock, ffmpeg, read_json
 
 CARDS = ("declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq", "dyneq", "warmth", "pitch")
 NAMES = {"declick": "클릭", "tonal": "고정음", "attenuate": "기준만큼", "denoise": "광대역 잡음", "deess": "치찰음",
@@ -1200,17 +1201,108 @@ def _opt_float_eq(a, b, tol: float = 1e-6) -> bool:
     return abs(float(a) - float(b)) <= tol
 
 
+def _is_finite_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _is_exact_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def validate_expected_mark_shape(obj: object, *, require_disk_fields: bool = False) -> bool:
+    """Validate mark fields strictly against Rust's Mark schema without default substitution."""
+    if not isinstance(obj, dict):
+        return False
+    if not isinstance(obj.get("id"), str) or not obj["id"]:
+        return False
+    if not (_is_finite_number(obj.get("start")) and _is_finite_number(obj.get("end"))):
+        return False
+    if not isinstance(obj.get("kind"), str) or obj["kind"] not in MARK_KINDS:
+        return False
+    if not isinstance(obj.get("amount"), str) or obj["amount"] not in AMOUNT:
+        return False
+    keep = obj.get("keep")
+    if not isinstance(keep, list) or not all(isinstance(item, str) for item in keep):
+        return False
+    if not isinstance(obj.get("created"), str):
+        return False
+    if require_disk_fields:
+        for req in ("note", "status", "updated"):
+            if not isinstance(obj.get(req), str):
+                return False
+        anchor = obj.get("anchor")
+        if anchor is not None:
+            if not isinstance(anchor, dict):
+                return False
+            if not (
+                _is_exact_int(anchor.get("line"))
+                and _is_exact_int(anchor.get("word"))
+                and isinstance(anchor.get("text"), str)
+                and _is_finite_number(anchor.get("word_start"))
+                and _is_finite_number(anchor.get("offset"))
+                and isinstance(anchor.get("est"), bool)
+            ):
+                return False
+        for opt in ("requested", "source", "chosen_candidate_id"):
+            val = obj.get(opt)
+            if val is not None and not isinstance(val, str):
+                return False
+    for opt_num in ("fmin", "fmax"):
+        val = obj.get(opt_num)
+        if val is not None and not _is_finite_number(val):
+            return False
+    for opt_str in ("harmonics", "stem", "pitch_part"):
+        val = obj.get(opt_str)
+        if val is not None and not isinstance(val, str):
+            return False
+    pitch = obj.get("pitch")
+    if pitch is not None and not _is_exact_int(pitch):
+        return False
+    chain = obj.get("chain")
+    if chain is not None:
+        if not isinstance(chain, list):
+            return False
+        seen: set[str] = set()
+        for card in chain:
+            if not isinstance(card, dict):
+                return False
+            kind = card.get("kind")
+            if not isinstance(kind, str) or kind not in CARDS or kind in seen:
+                return False
+            seen.add(kind)
+            if not isinstance(card.get("on"), bool):
+                return False
+            amount = card.get("amount")
+            if not _is_finite_number(amount) or not (0.0 <= float(amount) <= 1.0):
+                return False
+            ref = card.get("ref")
+            if ref is not None and (not isinstance(ref, str) or ref not in REFS):
+                return False
+            for opt_card_num in ("offset", "cents", "shift_ms"):
+                cval = card.get(opt_card_num)
+                if cval is not None and not _is_finite_number(cval):
+                    return False
+            formant = card.get("formant")
+            if formant is not None and not isinstance(formant, bool):
+                return False
+    return True
+
+
 def _mark_matches_expected(mark: dict, expected: dict) -> bool:
+    if not validate_expected_mark_shape(expected, require_disk_fields=False):
+        return False
+    if not validate_expected_mark_shape(mark, require_disk_fields=True):
+        return False
     try:
-        if mark.get("id") != expected.get("id"):
+        if mark["id"] != expected["id"]:
             return False
-        if (mark.get("created") or "") != (expected.get("created") or ""):
+        if mark["created"] != expected["created"]:
             return False
-        if (mark.get("kind") or "noise") != (expected.get("kind") or "noise"):
+        if mark["kind"] != expected["kind"]:
             return False
-        if (mark.get("amount") or "normal") != (expected.get("amount") or "normal"):
+        if mark["amount"] != expected["amount"]:
             return False
-        if sorted(set(mark.get("keep") or ())) != sorted(set(expected.get("keep") or ())):
+        if sorted(set(mark["keep"])) != sorted(set(expected["keep"])):
             return False
         if abs(float(mark["start"]) - float(expected["start"])) > 1e-6:
             return False
@@ -1223,7 +1315,7 @@ def _mark_matches_expected(mark: dict, expected: dict) -> bool:
             return False
         if mark.get("stem") != expected.get("stem"):
             return False
-        if mark.get("pitch") != expected.get("pitch"):
+        if type(mark.get("pitch")) is not type(expected.get("pitch")) or mark.get("pitch") != expected.get("pitch"):
             return False
         if mark.get("pitch_part") != expected.get("pitch_part"):
             return False
@@ -1291,7 +1383,7 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
         mark_id = mark["id"]                     # an AI mark the app took as a duplicate: render on that mark
         guard = None
         lock_app_write = False
-    chain = check_chain(chain if chain is not None else (mark.get("chain") or default_chain(mark)))
+    chain = check_chain(chain if chain is not None else (default_chain(mark) if mark.get("chain") is None else mark["chain"]))
     # the mark as it was rendered (the 완성본 refuses a chosen card fix whose mark moved or changed since)
     rendered_mark = rendered_mark_of(mark, chain)
     pitch = next((c for c in chain if c["kind"] == "pitch"), None)
