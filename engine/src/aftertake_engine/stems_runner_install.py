@@ -955,9 +955,20 @@ def _safe_extract_zip(
                     or stat.S_ISSOCK(unix_mode)
                 ):
                     raise ProjectError(tr("압축 파일에 허용되지 않는 항목이 있어요: {name}", name=info.filename))
+                raw_name = getattr(info, "orig_filename", info.filename)
                 name = info.filename
-                if not name or name.startswith("/") or "\\" in name or ":" in name:
-                    raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=name))
+                if (
+                    not name
+                    or not raw_name
+                    or "\x00" in raw_name
+                    or name.startswith("/")
+                    or raw_name.startswith("/")
+                    or "\\" in raw_name
+                    or "\\" in name
+                    or ":" in raw_name
+                    or ":" in name
+                ):
+                    raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=raw_name or name))
                 parts = Path(name).parts
                 if ".." in parts:
                     raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=name))

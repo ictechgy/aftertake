@@ -1274,7 +1274,9 @@ def _make_zip(path: Path, entries: list[tuple[str, bytes | str, int | None]]) ->
 
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name, data, mode in entries:
-            info = zipfile.ZipInfo(filename=name)
+            # Assign after construction so ZipInfo.__init__ on Windows does not normalize '\' to '/'.
+            info = zipfile.ZipInfo(filename="placeholder")
+            info.filename = name
             if mode is not None:
                 info.external_attr = (mode & 0xFFFF) << 16
             raw = data.encode("utf-8") if isinstance(data, str) else data
@@ -1290,6 +1292,7 @@ def test_safe_extract_zip_refuses_traversal_links_drives_and_zip_bomb(tmp_path: 
         ("abs.zip", [("/abs.txt", b"boom", None)]),
         ("drive.zip", [("C:drive.txt", b"boom", None)]),
         ("backslash.zip", [(r"a\b.txt", b"boom", None)]),
+        ("nullbyte.zip", [("uv\x00.exe", b"boom", None)]),
         ("symlink.zip", [("uv.exe", b"/etc/passwd", stat.S_IFLNK | 0o777)]),
     ]
     for idx, (fname, entries) in enumerate(bad_cases):
