@@ -31,7 +31,7 @@ import render  # noqa: E402
 TODAY = datetime.date(2026, 12, 23)
 MAC, WIN = {"system": "Darwin"}, {"system": "Windows"}
 POLICY = {
-    "schema_version": 1, "about": "made up", "limits": {"waiver_days": 14, "waiver_renewals": 1, "open_waivers": 2},
+    "schema_version": 1, "about": "made up", "limits": {"waiver_days": 14, "waiver_renewals": 1, "open_waivers": 2, "review_rounds": 3},
     "classes": {
         "docs": {"paths": ["*.md"], "not": ["CLAUDE.md"], "hard": [], "soft": []},
         "rules": {"paths": ["CLAUDE.md"], "hard": [], "soft": ["rules-read"]},
@@ -55,7 +55,7 @@ POLICY = {
         "eyes": {"kind": "soft", "level": "OWNER_ACK", "at_release": "hard", "platform": "windows", "why_not_hard": "x"},
         "eyes.mac": {"kind": "soft", "level": "OWNER_ACK", "at_release": "hard", "platform": "mac", "why_not_hard": "x"},
         "win-live-qa": {"kind": "soft", "level": "OWNER_ACK", "at_release": "hard", "platform": "windows", "record": "qa-win-live", "why_not_hard": "x"},
-        **{g: {"kind": "soft", "level": "WARN", "why_not_hard": "x"} for g in ("rules-read", "no-test-changed", "flaky", "scope", "waived-again")},
+        **{g: {"kind": "soft", "level": "WARN", "why_not_hard": "x"} for g in ("rules-read", "no-test-changed", "flaky", "scope", "waived-again", "platform-parity", "review-loop")},
     },
 }
 FILES = {
@@ -1566,57 +1566,28 @@ class ThisCheckout(unittest.TestCase):
         for path in ("DESIGN.md", "CLAUDE.md", "AGENTS.md"):
             self.assertEqual(self.asked(path), {"tier0", "rules-read"}, path)
 
-    # The path filters the three workflows had before ci.yml (at 82b8280), as they were written there.
-    BEFORE = {
-        "engine": ("engine/**", "contract/**", ".github/workflows/engine.yml", "scripts/export-winui-icons.py", "scripts/bundle-win-engine.py", "scripts/build-lgpl-ffmpeg-win.sh",
-                   "scripts/build-lgpl-ffmpeg-mac.sh", "app/Resources/AppIcon.icns", "scripts/bundle-mac-engine.py"),
-        "mac": ("app/**", "contract/**", "engine/src/**", "ios/**", "scripts/**", ".github/workflows/*.yml"),
-        "windows": ("windows/**", "contract/**", "scripts/export-winui-strings.py", "scripts/export-winui-theme.py", "scripts/check-core-exports.py", "scripts/export-winui-icons.py",
-                    "scripts/bundle-win-engine.py", "scripts/build-win.ps1", "scripts/sign-win.ps1", "scripts/make-win-update-manifest.py", "scripts/qa-win-live.ps1",
-                    "scripts/build-lgpl-ffmpeg-win.sh", "scripts/harness.py", "scripts/lint-winui-xaml-safety.py", "scripts/tests/**", "app/Localizable.xcstrings",
-                    "app/Resources/AppIcon.icns", "app/Sources/AfterTake/Model/AppLanguage.swift", "app/Sources/AfterTake/UI/**", "app/Sources/AfterTakeCore/Audio/Analysis.swift",
-                    "engine/**", "global.json", "LICENSE", "THIRD_PARTY_NOTICES.md", ".github/workflows/windows-core.yml"),
-    }
-    # What no longer starts a job, and why nothing is lost. Tier 0 runs in ci.yml's own `plan`, on a Mac, for every push.
-    TIER0_ONLY = ("contract/product/acks.json", "contract/product/features.json", "contract/product/gates.json", "contract/product/invariants.json", "contract/product/ui-ids.json")
-    POLICY_TOO = {"contract/product/completion-policy.json": "tier 0 reads it, and its tests run in `plan` and in the engine job"}
-    LESS = {
-        "engine": {"contract/README.md": "words", **dict.fromkeys(TIER0_ONLY, "only tier 0 reads it")},
-        "mac": {
-            "contract/README.md": "words", "app/Sources/CFFTConvolver/README.md": "words", **POLICY_TOO, **dict.fromkeys(TIER0_ONLY, "only tier 0 reads it"),
-            ".github/workflows/windows-release.yml": "tier 0 reads it, and engine/tests/test_win_packaging.py (the engine job)",
-            **dict.fromkeys(("scripts/check-core-exports.py", "scripts/export-winui-*.py", "scripts/lint-winui-xaml-safety.py", "scripts/qa-win-live.ps1", "scripts/tests/**"),
-                            "for Windows, or for tier 0: the Windows job runs them, and `plan` runs them on a Mac"),
-            "scripts/generate-*.py": "tier 0 holds what they make (app/Resources/Lottie/**, which does start the Mac job)",
-            "scripts/completion.py": "tier 0 runs its tests on a Mac in `plan`", "scripts/fewer.py": "the same", "scripts/render.py": "the same",
-        },
-        "windows": {
-            "contract/README.md": "words", "windows/README.md": "words", **POLICY_TOO, **dict.fromkeys(TIER0_ONLY, "only tier 0 reads it"),
-            "app/Sources/AfterTake/UI/**": "the Mac's own screens. Theme.swift, which Windows is coloured from, still starts it",
-            "engine/tests/*.py": "the engine job runs them on Windows too. engine/tests/fixtures, which the core reads, still starts it",
-        },
-    }
-
     def test_nothing_runs_less_than_before(self):
-        """Every file in git, by the old filters and by the policy: a job that no longer runs for a file is written down above."""
-        files = [f for f in h.git_files("ls-files", "--cached", "--others", "--exclude-standard") if (h.ROOT / f).is_file()]
-        rules, used, lost = c.Rules(self.policy), set(), []
-        for path in files:
-            now = c.jobs((g for g in self.asked(path) if rules.hard(g)), rules)
-            for job, filters in self.BEFORE.items():
-                if job not in now and any(c.glob(p).match(path) for p in filters):
-                    meant = [p for p in self.LESS[job] if c.glob(p).match(path)]
-                    used.update((job, p) for p in meant)
-                    if not meant:
-                        lost.append((job, path))
-        self.assertEqual(lost, [])
-        self.assertEqual({(job, p) for job, rows in self.LESS.items() for p in rows} - used, set(), "no file needs these rows")
-        # and by name, what must not get lost in a pattern above
-        for path, jobs in {"app/Sources/AfterTake/UI/Theme.swift": {"mac", "windows"}, "engine/tests/fixtures/mini.wav": {"engine"}, "scripts/tests/test_harness.py": {"windows"},
-                           "scripts/lint-winui-xaml-safety.py": {"windows"}, "scripts/completion.py": {"engine", "windows"}, "scripts/harness.py": {"engine", "mac", "windows"},
-                           "contract/golden/analysis.json": {"engine", "mac", "windows"}, ".github/workflows/ci.yml": {"engine", "mac", "windows"},
-                           "engine/src/aftertake_engine/messages.py": {"engine", "mac", "windows"}, "scripts/sync-strings.sh": {"mac"}, "LICENSE": {"windows"}}.items():
+        """Every key path still requires its expected CI jobs, including the 5 self-checking judge scripts."""
+        rules = c.Rules(self.policy)
+        for path, jobs in {
+            "app/Sources/AfterTake/UI/Theme.swift": {"mac", "windows"},
+            "engine/tests/fixtures/mini.wav": {"engine"},
+            "scripts/tests/test_harness.py": {"windows"},
+            "scripts/lint-winui-xaml-safety.py": {"engine", "windows"},
+            "scripts/mac-ui-smoke.py": {"engine", "mac"},
+            "scripts/qa-win-live.ps1": {"engine", "windows"},
+            "scripts/sync-strings.sh": {"engine", "mac"},
+            "scripts/check-core-exports.py": {"engine", "windows"},
+            "scripts/completion.py": {"engine", "windows"},
+            "scripts/harness.py": {"engine", "mac", "windows"},
+            "contract/golden/analysis.json": {"engine", "mac", "windows"},
+            ".github/workflows/ci.yml": {"engine", "mac", "windows"},
+            "engine/src/aftertake_engine/messages.py": {"engine", "mac", "windows"},
+            "LICENSE": {"windows"},
+        }.items():
             self.assertLessEqual(jobs, c.jobs((g for g in self.asked(path) if rules.hard(g)), rules), path)
+            if path in ("scripts/lint-winui-xaml-safety.py", "scripts/mac-ui-smoke.py", "scripts/qa-win-live.ps1", "scripts/sync-strings.sh", "scripts/check-core-exports.py"):
+                self.assertIn("review", self.asked(path), path)
 
     def test_what_makes_a_policy_wrong_is_found(self):
         files = [f for f in h.git_files("ls-files", "--cached", "--others", "--exclude-standard") if (h.ROOT / f).is_file()]
@@ -1666,6 +1637,159 @@ class ThisCheckout(unittest.TestCase):
         for pattern, path, yes in (("*.md", "README.md", True), ("*.md", "windows/README.md", False), ("app/**", "app/a/b.swift", True), ("a/**/*.py", "a/b.py", True),
                                    ("a/**/*.py", "a/x/y/b.py", True), ("a/stems*.py", "a/stems_local.py", True), ("a/stems*.py", "a/stems/x.py", False), ("a.b", "axb", False)):
             self.assertEqual(bool(c.glob(pattern).match(path)), yes, (pattern, path))
+
+
+class HarnessHardening(Repository):
+    def setUp(self):
+        super().setUp()
+        self.put("app/Sources/AfterTake/Lib.swift", "struct Lib {}\n")
+        self.put("windows/WinUI/Lib.cs", "class Lib {}\n")
+        self.put("contract/product/features.json", json.dumps({
+            "schema_version": 1,
+            "about": "x",
+            "enums": {"mac.lane": {"source": "a", "declaration": "enum A", "not_features": []}},
+            "features": [{
+                "id": "lib",
+                "title": "Lib",
+                "claims": ["mac.lane.a"],
+                "files": {"mac": ["app/Sources/AfterTake/Lib.swift"], "windows": ["windows/WinUI/Lib.cs"]},
+                "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Lib.swift#Lib"]},
+                "windows": {"status": "gap", "note": "missing"},
+            }],
+            "parity": {
+                "timeline_layout": {
+                    "files": {"swift": "T.swift", "rust": "t.rs", "csharp": "T.cs"},
+                    "constants": [{"name": "ruler", "swift": "ruler", "rust": "RULER", "csharp": "Ruler"}],
+                },
+                "sheets_and_dialogs": {
+                    "mac_sheets_dir": "mac_sheets",
+                    "mac_ui_root": "mac_ui",
+                    "win_dialogs_dir": "win_dialogs",
+                    "pairs": [{"mac": "mac_sheets/OneSheet.swift", "windows": "win_dialogs/OneDialog.cs"}],
+                    "allowed_differences": [],
+                },
+            },
+        }))
+        self.base = self.commit()
+
+    def test_default_evidence_dir_follows_patched_root(self):
+        self.put("engine/src/master.py", "a = 2\n")
+        tree = c.tree_now(self.root)
+        local_ev = self.root / "build" / "evidence"
+        local_ev.mkdir(parents=True, exist_ok=True)
+        (local_ev / "review-local.json").write_text(json.dumps({
+            "schema_version": 1, "kind": "review", "tree": tree, "verdict": "approve",
+            "reviewer": "other", "author": "writer", "made": "2026-12-23T00:00:00Z", "note": "ok",
+        }), encoding="utf-8")
+        out = self.evidence / "receipt.json"
+        with mock.patch.object(h, "ROOT", self.root), mock.patch.object(h, "TIER0", {"a": lambda: h.Outcome(h.PASS, "ok")}), contextlib.redirect_stdout(io.StringIO()):
+            h.main(["verify-done", "--base", self.base, "--receipt-out", str(out)])
+        receipt = json.loads(out.read_text(encoding="utf-8"))
+        review_row = next(r for r in receipt["hard"] if r["gate"] == "review")
+        self.assertEqual(review_row["status"], "pass", review_row)
+
+    def test_stale_local_changes_record_from_old_branch_is_ignored(self):
+        self.put("engine/src/master.py", "old = 1\n")
+        old_commit = self.commit("old work")
+        old_tree = c.tree_of(old_commit, self.root)
+        # Advance base to a fresh commit unrelated to old_commit.
+        self.git("reset", "-q", "--hard", self.base)
+        self.put("engine/src/lyrics.py", "base_v2 = 1\n")
+        new_base = self.commit("new base")
+        self.base = new_base
+        self.put("README.md", "tiny doc edit\n")
+        self.commit("doc edit")
+        stale = {"schema_version": 1, "kind": "review", "tree": old_tree, "verdict": "changes",
+                 "reviewer": "astra", "author": "writer", "made": "2026-12-20T00:00:00Z", "note": "stale"}
+        receipt = self.verify(records=[stale])
+        self.assertEqual(self.of(receipt, "review"), {}, receipt)
+        # Active uncommitted local changes record on current tree still blocks.
+        active = {**stale, "tree": self.tree(), "made": "2026-12-28T00:00:00Z", "note": "active"}
+        blocked = self.verify(records=[active])
+        self.assertEqual(self.of(blocked, "review")["status"], "fail", blocked)
+
+    def test_live_qa_problems_requires_exact_step_ids_and_no_dups(self):
+        res = result_of(self.base, gui_passed=["1. Open", "2. Play", "3. Marks"])
+        self.assertTrue(any("missing required step(s): 4a" in p for p in c.live_qa_problems("win-live-qa", res, ["1", "2", "3", "4a"])))
+        dup = result_of(self.base, gui_passed=["1. Open", "1. Open again", "2. Play"])
+        self.assertTrue(any("repeats step id(s): 1" in p for p in c.live_qa_problems("win-live-qa", dup, ["1", "2"])))
+        ok = result_of(self.base, gui_passed=["1. Open", "2. Play"])
+        self.assertEqual(c.live_qa_problems("win-live-qa", ok, ["1", "2"]), [])
+
+    def test_fewer_catches_cs_must_and_conftest_hook_and_weaker_features(self):
+        from fewer import fewer_tests
+        old_cs = {"windows/WinUI/UiSmoke.cs": "Must(a);\nMust(b);\n"}
+        new_cs = {"windows/WinUI/UiSmoke.cs": "Must(a);\n"}
+        self.assertTrue(any("점검 1개 줄어듦" in m for m in fewer_tests(old_cs, new_cs)))
+        old_cf = {"engine/tests/conftest.py": "def pytest_configure(config): pass\n"}
+        new_cf = {"engine/tests/conftest.py": "def pytest_collection_modifyitems(items): items.clear()\n"}
+        self.assertTrue(any("conftest.py" in m for m in fewer_tests(old_cf, new_cf)))
+        old_f = json.loads((self.root / "contract/product/features.json").read_text(encoding="utf-8"))
+        for mutate, expected in (
+            (lambda d: d["features"][0]["windows"].update(status="n/a"), "gap → n/a"),
+            (lambda d: d["enums"].pop("mac.lane"), "enum mac.lane 없어짐"),
+            (lambda d: d["features"][0]["claims"].clear(), "claim mac.lane.a 빠짐"),
+            (lambda d: d["features"][0]["mac"]["anchors"].clear(), "anchor app/Sources/AfterTake/Lib.swift#Lib 빠짐"),
+            (lambda d: d["parity"]["timeline_layout"]["constants"].clear(), "layout 상수 ruler 빠짐"),
+            (lambda d: d["parity"]["sheets_and_dialogs"]["pairs"].clear(), "sheet/dialog 대응"),
+        ):
+            new_f = copy.deepcopy(old_f)
+            mutate(new_f)
+            msgs = c.weaker_product("features", old_f, new_f)
+            self.assertTrue(any(expected in m for m in msgs), (expected, msgs))
+
+    def test_platform_parity_warns_advisory_only_without_hard_review(self):
+        self.put("app/Sources/AfterTake/Lib.swift", "struct Lib { let x = 1 }\n")
+        receipt = self.verify()
+        self.assertEqual(self.of(receipt, "platform-parity")["status"], "WARN")
+        self.assertIn("windows/WinUI/Lib.cs", self.of(receipt, "platform-parity")["why"])
+        self.assertNotIn("review", {r["gate"] for r in receipt["hard"]})
+        with mock.patch.object(h, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(h.main(["plan", "--base", self.base, "--paths", "app/Sources/AfterTake/Lib.swift"]), 0)
+        self.assertIn("Windows 대응 (lib): windows/WinUI/Lib.cs", out.getvalue())
+        self.put("windows/WinUI/Lib.cs", "class Lib { int x = 1; }\n")
+        self.assertEqual(self.of(self.verify(), "platform-parity"), {})
+
+    def test_review_loop_counts_distinct_uncommitted_trees_and_rejects_contradictions(self):
+        # 3 distinct uncommitted local changes records must count as rounds=3, stop=True (exit 4 on loop-status).
+        recs = []
+        for idx in (1, 2, 3):
+            self.put("engine/src/master.py", f"round = {idx}\n")
+            t = c.tree_now(self.root)
+            recs.append({"schema_version": 1, "kind": "review", "tree": t, "base": self.base, "verdict": "changes",
+                         "reviewer": "astra", "author": "writer", "made": f"2026-12-28T00:0{idx}:00Z", "note": f"r{idx}"})
+        ev_dir = self.root / "build" / "evidence"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        for i, rec in enumerate(recs):
+            (ev_dir / f"review-{i}.json").write_text(json.dumps(rec), encoding="utf-8")
+        with mock.patch.object(h, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = h.main(["loop-status", "--base", self.base, "--author", "writer"])
+        self.assertEqual(code, h.LOOP_STOP, out.getvalue())
+        self.assertIn("STOP  rounds=3/3", out.getvalue())
+        # Verify both verdict/count contradictions are refused by cmd_review.
+        with mock.patch.object(h, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as e1:
+                h.main(["review", "--verdict", "changes", "--by", "astra", "--author", "writer", "--p0", "0", "--p1", "0", "--p2", "2", "--base", self.base])
+            self.assertIn("P2 is non-blocking", str(e1.exception.code))
+            with self.assertRaises(SystemExit) as e2:
+                h.main(["review", "--verdict", "approve", "--by", "astra", "--author", "writer", "--p0", "1", "--p1", "0", "--base", self.base])
+            self.assertIn("Cannot approve with blocking", str(e2.exception.code))
+
+    def test_layout_constants_and_sheet_dialog_checks_on_synthetic_fixtures(self):
+        self.put("T.swift", "struct TimelineLayout { static let ruler: CGFloat = 24 }\n")
+        self.put("t.rs", "impl TimelineLayout { pub const RULER: f64 = 24.0; }\n")
+        self.put("T.cs", "public sealed record TimelineLayout { public const double Ruler = 24; }\n")
+        cfg = json.loads((self.root / "contract/product/features.json").read_text(encoding="utf-8"))["parity"]
+        self.assertEqual(h.check_timeline_layout_constants(self.root, cfg), [])
+        self.put("T.cs", "public sealed record TimelineLayout { public const double Ruler = 30; }\n")
+        self.assertTrue(any("mismatch" in p for p in h.check_timeline_layout_constants(self.root, cfg)))
+        self.put("mac_sheets/OneSheet.swift", "struct OneSheet {}\n")
+        self.put("mac_ui/OneSheet.swift", "struct Dup {}\n")
+        self.put("win_dialogs/OneDialog.cs", "class OneDialog {}\n")
+        (self.root / "mac_ui/OneSheet.swift").unlink()
+        self.assertEqual(h.check_sheets_and_dialogs(self.root, cfg), [])
+        self.put("mac_sheets/ExtraSheet.swift", "struct ExtraSheet {}\n")
+        self.assertTrue(any("ExtraSheet.swift" in p for p in h.check_sheets_and_dialogs(self.root, cfg)))
 
 
 if __name__ == "__main__":

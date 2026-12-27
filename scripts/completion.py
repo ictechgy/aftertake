@@ -589,7 +589,7 @@ HASH = re.compile(r"(?!0+\Z)[0-9a-f]{64}\Z")             # of a file: nothing bu
 # Whose changes a second pair of eyes always reads (the owner's decision). Not in the policy file, which could drop it.
 REVIEWED_CLASSES = ("contract", "audio", "judge", "signing", "packaging")
 # Gates the rules below ask for by name.
-BUILT_IN = ("tier0", "review", "no-test-changed", "flaky", "scope", "waived-again")
+BUILT_IN = ("tier0", "review", "no-test-changed", "flaky", "scope", "waived-again", "platform-parity", "review-loop")
 PLATFORMS = ("mac", "windows")                           # what is released, each on its own day
 
 
@@ -779,7 +779,8 @@ class Rules:
         return platform == "all" or any(p["gates"][gate].get("platform") in (None, platform) for p in self.policies if gate in p["gates"])
 
     def limits(self) -> dict[str, int]:
-        return {k: min(p["limits"][k] for p in self.policies if k in p["limits"]) for k in self.policies[0]["limits"]}
+        keys = dict.fromkeys(k for p in self.policies for k in p.get("limits", {}))
+        return {k: min(p["limits"][k] for p in self.policies if k in p.get("limits", {})) for k in keys}
 
     def classes(self, changed: Iterable[str]) -> list[str]:
         return sorted({c for f in changed for c in classes_of(f, self.policies[0]) or ["(분류 없음)"]})
@@ -835,7 +836,7 @@ def began(base: str, head: str, root: Path) -> str:
 # -- what a change takes away -------------------------------------------------------------------------------------------
 
 SOURCE = re.compile(r"^(engine/src|app/Sources|ios/Sources|windows/core/src|windows/WinUI)/.*\.(py|swift|rs|cs|cpp|c|h)$")
-RANK = {"n/a": 0, "off": 0, "gap": 0, "beta": 1, "shipped": 2}
+RANK = {"n/a": 0, "off": 0, "gap": 1, "beta": 2, "shipped": 3}
 PRODUCT = "contract/product/"
 
 
@@ -872,12 +873,38 @@ def show(value: object) -> str:
 def weaker_product(name: str, old: dict, new: dict) -> list[str]:
     found = []
     if name == "features":
+        old_enums, new_enums = old.get("enums") or {}, new.get("enums") or {}
+        for ename, ecfg in old_enums.items():
+            now_ecfg = new_enums.get(ename)
+            if now_ecfg is None:
+                found.append(f"enum {ename} 없어짐")
+                continue
+            old_nf = set(ecfg.get("not_features") or [])
+            for nf in now_ecfg.get("not_features") or []:
+                if nf not in old_nf:
+                    found.append(f"enum {ename} not_features에 {nf} 추가됨")
         now = {f["id"]: f for f in new.get("features", [])}
         for feature in old.get("features", []):
+            fid = feature["id"]
+            now_f = now.get(fid, {})
             for side in ("mac", "windows"):
-                was, is_now = feature[side]["status"], now.get(feature["id"], {}).get(side, {}).get("status")
+                was, is_now = feature[side]["status"], now_f.get(side, {}).get("status")
                 if is_now is None or RANK.get(is_now, 0) < RANK[was]:
-                    found.append(f"{feature['id']} ({side}) {was} → {is_now or '없음'}")
+                    found.append(f"{fid} ({side}) {was} → {is_now or '없음'}")
+                old_anchors = set(feature[side].get("anchors") or [])
+                if old_anchors and now_f:
+                    now_anchors = set(now_f.get(side, {}).get("anchors") or [])
+                    found += [f"{fid} ({side}) anchor {a} 빠짐" for a in sorted(old_anchors - now_anchors)]
+            if now_f:
+                now_claims = set(now_f.get("claims") or [])
+                found += [f"{fid}: claim {cl} 빠짐" for cl in feature.get("claims") or [] if cl not in now_claims]
+        old_parity, new_parity = old.get("parity") or {}, new.get("parity") or {}
+        old_consts = {e.get("name") for e in (old_parity.get("timeline_layout") or {}).get("constants") or [] if e.get("name")}
+        new_consts = {e.get("name") for e in (new_parity.get("timeline_layout") or {}).get("constants") or [] if e.get("name")}
+        found += [f"layout 상수 {n} 빠짐" for n in sorted(old_consts - new_consts)]
+        old_pairs = {(p.get("mac"), p.get("windows")) for p in (old_parity.get("sheets_and_dialogs") or {}).get("pairs") or []}
+        new_pairs = {(p.get("mac"), p.get("windows")) for p in (new_parity.get("sheets_and_dialogs") or {}).get("pairs") or []}
+        found += [f"sheet/dialog 대응 {m} <-> {w} 빠짐" for m, w in sorted(old_pairs - new_pairs)]
     elif name == "invariants":
         now = {i["id"]: i for i in new.get("invariants", [])}
         for rule in old.get("invariants", []):
@@ -930,6 +957,26 @@ def no_test_changed(changed: Iterable[str]) -> list[str]:
 
 # -- one change ----------------------------------------------------------------------------------------------------------
 
+def platform_parity_drift(changed: Iterable[str], features_spec: dict) -> dict:
+    """Advisory one-sided Mac edits on shared areas declared in features.json (files + parity.shell_surfaces)."""
+    changed_list = list(changed)
+    surfaces: list[tuple[str, list[str], list[str]]] = []
+    for feature in features_spec.get("features") or []:
+        files = feature.get("files") or {}
+        if files.get("mac") and files.get("windows"):
+            surfaces.append((str(feature.get("id") or "?"), list(files["mac"]), list(files["windows"])))
+    for sid, entry in ((features_spec.get("parity") or {}).get("shell_surfaces") or {}).items():
+        if entry.get("mac") and entry.get("windows"):
+            surfaces.append((str(sid), list(entry["mac"]), list(entry["windows"])))
+    mac_only_surfaces: list[tuple[str, list[str], list[str]]] = []
+    for sid, mac_globs, win_globs in surfaces:
+        mac_hit = [f for f in changed_list if any(glob(p).match(f) for p in mac_globs)]
+        win_hit = [f for f in changed_list if any(glob(p).match(f) for p in win_globs)]
+        if mac_hit and not win_hit:
+            mac_only_surfaces.append((sid, mac_hit, win_globs))
+    return {"mac_only_surfaces": mac_only_surfaces}
+
+
 class Change:
     """From where it began to what is in the folder now, under the strictest of the policies on the way."""
 
@@ -940,9 +987,14 @@ class Change:
         policies = [spec(text_at(ref, POLICY, root)) for ref in (self.tree, self.began, start.base)]
         self.had_policy = bool(policies[1])
         self.rules = Rules(*policies)
+        self.features_spec = spec(text_at(self.tree, f"{PRODUCT}features.json", root))
         self.changed = changed_files(tree_of(self.began, root), self.tree, root)
         self.less = [*start.odd, *weaker(tree_of(self.began, root), self.tree, root)]
         self.acks = spec(text_at(self.tree, ACKS, root)).get("acks", [])
+
+    def parity_drift(self, paths: Optional[Iterable[str]] = None) -> dict:
+        target = self.changed if paths is None else paths
+        return platform_parity_drift(target, self.features_spec)
 
     def counts(self, tree: object, gate: str) -> bool:
         """A record is stale for a gate once a file that asks for the gate has changed since: the same globs say both."""
@@ -963,6 +1015,10 @@ class Change:
             found.setdefault("review", []).extend(self.less)
         if no_test_changed(self.changed):
             found.setdefault("no-test-changed", no_test_changed(self.changed))
+        drift = self.parity_drift()
+        if drift["mac_only_surfaces"]:
+            notes = [f"{sid}: Mac 변경({some(mac_hit)}) — Windows 대응 미변경({', '.join(win_globs)})" for sid, mac_hit, win_globs in drift["mac_only_surfaces"]]
+            found.setdefault("platform-parity", []).extend(notes)
         return {g: found[g] for g in [*self.rules.gates(), *found] if g in found and self.rules.concerns(g, self.platform)}
 
 
@@ -1089,12 +1145,74 @@ def said_in_commits(base: str, head: str, root: Path) -> list[dict]:
     return said
 
 
-def with_records(said: list[dict], records: Iterable[dict]) -> list[dict]:
+def relevant_local_record(record: dict, change: Change, valid_trees: set[str]) -> bool:
+    """Keep a local review record only if it belongs to this change (never let stale branch reviews block unrelated work)."""
+    rec_base = record.get("base")
+    if isinstance(rec_base, str) and rec_base:
+        return rec_base == change.began
+    rec_tree = str(record.get("tree") or "")
+    if rec_tree in valid_trees:
+        return True
+    if not FIXED.match(rec_tree):
+        return False
+    try:
+        diff = set(changed_files(tree_of(change.began, change.root), rec_tree, change.root))
+    except LookupError:
+        return False
+    return bool(diff) and diff <= set(change.changed)
+
+
+def with_records(said: list[dict], records: Iterable[dict], change: Optional[Change] = None) -> list[dict]:
     """The reviews left on this computer, each put before the first commit made after it."""
     found = list(said)
+    valid_trees = ({e["tree"] for e in said if e["kind"] == "commit"} | {change.tree}) if change is not None else set()
     for r in sorted((r for r in records if r["kind"] == "review"), key=lambda r: str(r.get("made"))):
+        if change is not None and not relevant_local_record(r, change, valid_trees):
+            continue
         found.insert(next((n for n, e in enumerate(found) if e["made"] > str(r.get("made"))), len(found)), {**r, "made": str(r.get("made")), "here": True})
     return found
+
+
+def review_loop(said: list[dict], change: Change, limits: dict[str, int], review: Optional[Look] = None, release: bool = False) -> dict:
+    """Count distinct rejected review trees and detect oscillation (without churn ceremony or permanent owner lockout)."""
+    round_limit = limits.get("review_rounds", 3)
+    if release:
+        return {"rounds": 0, "limit": round_limit, "oscillated": False, "stop": False, "reasons": []}
+    seen_reviews: set[tuple[str, str, str]] = set()
+    rejected_trees: list[str] = []
+    commit_trees = [e["tree"] for e in said if e["kind"] == "commit"]
+    current_tree = change.tree
+    for r in said:
+        if r["kind"] != "review":
+            continue
+        reviewer = str(r.get("reviewer") or "")
+        key = re.sub(r"[\W_]", "", reviewer.casefold())
+        verdict = str(r.get("verdict") or "")
+        if verdict != "changes" or not key:
+            continue
+        rtree = str(r.get("tree") or "")
+        if not FIXED.match(rtree):
+            rtree = commit_trees[-1] if commit_trees else current_tree
+        dedupe = (rtree, key, verdict)
+        if dedupe in seen_reviews:
+            continue
+        seen_reviews.add(dedupe)
+        if not rejected_trees or rejected_trees[-1] != rtree:
+            rejected_trees.append(rtree)
+    oscillated = len(rejected_trees) != len(set(rejected_trees))
+    if not oscillated and len(rejected_trees) >= 1 and current_tree in set(rejected_trees):
+        last_pos = max(i for i, t in enumerate(rejected_trees) if t == current_tree)
+        # Returning to an earlier rejected tree after an intervening commit or rejected tree.
+        if last_pos < len(rejected_trees) - 1 or (commit_trees and commit_trees[-1] != current_tree):
+            oscillated = True
+    rounds = len(rejected_trees)
+    reasons: list[str] = []
+    if rounds >= round_limit:
+        reasons.append(f"검토-수정 {rounds}/{round_limit}회 도달")
+    if oscillated:
+        reasons.append("이전에 반려된 트리로 되돌아감 (진동)")
+    unresolved = review is None or review.status != PASS
+    return {"rounds": rounds, "limit": round_limit, "oscillated": oscillated, "stop": bool(unresolved and reasons), "reasons": reasons}
 
 
 def is_one_of(name: object, names: Iterable[object]) -> bool:
@@ -1195,7 +1313,7 @@ NOT_PASSED = ("gui_failed", "gui_skipped", "gui_missing")
 NONE_OF = (*NOT_PASSED, "crash_log_lines")
 
 
-def live_qa_problems(gate: str, result: object) -> list[str]:
+def live_qa_problems(gate: str, result: object, required_steps: Iterable[str] = ()) -> list[str]:
     """Why a qa-result.json is no pass for a gate. Its status alone is a word: what it counted has to say the same."""
     if not isinstance(result, dict) or result.get("kind") != "qa-win-live":
         return ["it is no result of scripts/qa-win-live.ps1"]
@@ -1204,6 +1322,17 @@ def live_qa_problems(gate: str, result: object) -> list[str]:
     passed = result.get("gui_passed")
     if not (isinstance(passed, list) and passed and all(isinstance(step, str) and step.strip() for step in passed)):
         found.append("gui_passed names no step that passed, or one without a name")
+    else:
+        ids = [step.split(".", 1)[0].strip() for step in passed]
+        counts = collections.Counter(ids)
+        dups = sorted(sid for sid, n in counts.items() if n > 1)
+        if dups:
+            found.append(f"gui_passed repeats step id(s): {', '.join(dups)}")
+        req = [s for s in required_steps if str(s).strip()]
+        if req:
+            missing = sorted(set(req) - set(counts))
+            if missing:
+                found.append(f"gui_passed is missing required step(s): {', '.join(missing)}")
     found += [f"{key} is {show(result.get(key))}, and not an empty list" for key in NOT_PASSED if result.get(key) != []]
     if result.get("git_dirty") is not False:
         found.append("the bundle was made with changes that are in no commit, or does not say")
@@ -1350,7 +1479,9 @@ def verify(change: Change, *, records: Iterable[dict] = (), author: str = "", ti
     today, release, rules, root = today or today_utc(), stage == "release", change.rules, change.root
     needed, expect = change.needs(everything), list(expect)
     said = said_in_commits(change.began, change.head, root)
-    review = of_review(said if needs is not None else with_records(said, records), author, change, release)
+    review_timeline = said if needs is not None else with_records(said, records, change)
+    review = of_review(review_timeline, author, change, release)
+    loop = review_loop(review_timeline, change, rules.limits(), review, release)
     if review.status == FAIL:                            # somebody who was asked nothing, and says that it is wrong, is heard
         needed.setdefault("review", [])
     hard, left, soft = [], [], []
@@ -1414,6 +1545,10 @@ def verify(change: Change, *, records: Iterable[dict] = (), author: str = "", ti
     outside = [f for f in change.changed if expect and not any(glob(p).match(f) for p in expect)]
     if outside:
         soft.append({"gate": "scope", "status": "WARN", "why": f"말한 범위 밖: {some(outside)}"})
+    if loop["stop"]:
+        soft.append({"gate": "review-loop", "status": "WARN", "why": f"{'; '.join(loop['reasons'])} — 자동 수정 중단, 주인에게 결정 요청 (보류·1회 추가·범위 분리)"})
+    elif loop["rounds"] >= loop["limit"]:
+        soft.append({"gate": "review-loop", "status": "WARN", "why": f"승인 전 검토-수정 {loop['rounds']}/{loop['limit']}회 반복됨"})
     for job, said in (needs or {}).items():              # a job nobody asked about that did not go well is still not fine
         if said.get("result") not in ("success", "skipped") and job not in jobs(needed, rules):
             hard.append({"gate": f"job {job}", "status": FAIL, "why": str(said.get("result"))})
@@ -1437,6 +1572,7 @@ def verify(change: Change, *, records: Iterable[dict] = (), author: str = "", ti
         "policy_sha256": hashlib.sha256(json.dumps(policy, sort_keys=True).encode("utf-8")).hexdigest(), "policies": len(change.rules.policies),
         "changed_files": len(change.changed), "classes": rules.classes(change.changed),
         "hard": hard, "left_to_ci": left, "soft": soft, "weaker": change.less,
+        "review_loop": {k: loop[k] for k in ("rounds", "limit", "oscillated", "stop")},
         "open": [*(f"직접 적음: {o.strip()}" for o in opened if o.strip()), *limits],
         "exit_code": {"FAIL": 1, "INCOMPLETE": 3}.get(verdict, 0),
     }
@@ -1455,7 +1591,12 @@ def crashed(problem: str, stage: str) -> dict:
 # -- the policy itself ----------------------------------------------------------------------------------------------------
 
 CLASS_KEYS, GATE_KEYS = {"paths", "not", "hard", "soft"}, {"kind", "always", "step", "system", "ci", "record", "or_record", "level", "at_release", "platform", "proven_by", "why_not_hard", "leaves_open"}
-JUDGES = ("scripts/harness.py", "scripts/completion.py", "scripts/fewer.py", "scripts/render.py", POLICY, ".github/workflows/ci.yml", ".github/workflows/windows-release.yml", ".githooks/pre-push")
+JUDGES = (
+    "scripts/harness.py", "scripts/completion.py", "scripts/fewer.py", "scripts/render.py",
+    "scripts/lint-winui-xaml-safety.py", "scripts/mac-ui-smoke.py", "scripts/qa-win-live.ps1",
+    "scripts/sync-strings.sh", "scripts/check-core-exports.py",
+    POLICY, ".github/workflows/ci.yml", ".github/workflows/windows-release.yml", ".githooks/pre-push",
+)
 
 
 def check_policy(policy: dict, files: list[str], tier1: dict, tier2: list[str], ci_jobs: Iterable[str]) -> list[str]:
@@ -1516,7 +1657,14 @@ def check_policy(policy: dict, files: list[str], tier1: dict, tier2: list[str], 
     for path in files:
         need(classes_of(path, policy), f"{path}: in no class of completion-policy.json. Say there what a change to it has to show")
     limits = policy["limits"]
-    need(set(limits) == {"waiver_days", "waiver_renewals", "open_waivers"} and all(type(v) is int and v >= 0 for v in limits.values()), f"limits: {limits}")
+    expected_limits = {"waiver_days", "waiver_renewals", "open_waivers", "review_rounds"}
+    limits_ok = (
+        set(limits) == expected_limits
+        and all(type(v) is int for v in limits.values())
+        and all(limits[k] >= 0 for k in ("waiver_days", "waiver_renewals", "open_waivers"))
+        and limits["review_rounds"] >= 1
+    )
+    need(limits_ok, f"limits: {limits}")
     return found
 
 

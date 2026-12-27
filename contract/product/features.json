@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "about": "What AfterTake does and on which platform. scripts/harness.py tier0 checks that every anchor is in the source and that every member of the enums below is claimed by a feature, so a new lane, tab or guide cannot appear on one platform unrecorded. scripts/harness.py parity-table prints this as a table.",
+  "about": "What AfterTake does and on which platform. scripts/harness.py tier0 checks that every anchor is in the source, every member of the enums below is claimed by a feature, every files glob matches a tracked file, 3-way TimelineLayout constants match across Swift/Rust/C#, and Mac sheets match Windows dialogs. scripts/harness.py parity-table prints this as a table.",
   "statuses": {
     "shipped": "in the app a user has",
     "beta": "in the app, and the app says it is not finished",
@@ -22,6 +22,10 @@
       "id": "library",
       "title": "Library: import a song, find it, open it",
       "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/Shell/EmptyProject.swift", "app/Sources/AfterTake/Model/AppModel+Import.swift", "app/Sources/AfterTake/Model/ProjectListSummary.swift"],
+        "windows": ["windows/WinUI/Views/LibraryView.cs", "windows/WinUI/Core/LibraryCatalog.cs", "windows/WinUI/Core/UserFolders.cs", "windows/core/src/files/project.rs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Shell/EmptyProject.swift#EmptyProject", "app/Sources/AfterTake/Model/AppModel+Import.swift#AppModel"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/LibraryView.cs#MainWindow", "windows/WinUI/Core/LibraryCatalog.cs#LibraryCatalog"]}
     },
@@ -29,6 +33,10 @@
       "id": "timeline.overview",
       "title": "Timeline: the whole song as one waveform, with its time ruler",
       "claims": ["mac.lane.overview", "win.lane.Ruler"],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/TimelineView.swift", "app/Sources/AfterTake/Model/AppModel+Transport.swift", "app/Sources/AfterTake/Model/AppModel+Bands.swift"],
+        "windows": ["windows/WinUI/Views/TimelineCanvas.cs", "windows/WinUI/Views/Redraw.cs", "windows/WinUI/Core/TimelineLayout.cs", "windows/WinUI/Core/TimelineData.cs", "windows/core/src/layout.rs", "windows/core/src/app/folds.rs", "windows/core/src/app/state.rs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawRuler"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawOverview"]}
     },
@@ -36,8 +44,19 @@
       "id": "timeline.markers",
       "title": "Markers: drag over a spot, name what is wrong, see it on the timeline",
       "claims": ["mac.lane.markers", "mac.guide.markerDetail", "win.lane.Markers", "win.pane.Marks", "win.guide.MarkerDetail"],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/Marks/MarksPanel.swift", "app/Sources/AfterTake/UI/Marks/MarkList.swift", "app/Sources/AfterTake/UI/Marks/PanelBars.swift", "app/Sources/AfterTake/Model/AppModel+Marks.swift", "app/Sources/AfterTake/Model/AppModel+AIMarks.swift", "app/Sources/AfterTake/Model/AppModel+Slots.swift"],
+        "windows": ["windows/WinUI/Views/SidePanel.cs", "windows/core/src/app/marks.rs", "windows/core/src/app/slots.rs", "windows/core/src/app/ai.rs", "windows/core/src/app/undo.rs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawFlags", "app/Sources/AfterTake/UI/MarkDetail/MarkDetail.swift#MarkDetail"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawFlags", "windows/WinUI/Views/MarkerDetail.cs#MainWindow"]}
+    },
+    {
+      "id": "timeline.marker-resize",
+      "title": "Markers: drag a marker body or its start/end edges to adjust timing",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#mouseDragged"]},
+      "windows": {"status": "gap", "note": "MarkerDetail offers +-0.01s nudge buttons only; core drag/timing commands (BeginMarkDrag, MoveMark, EndMarkDrag, SetMarkTiming) are not wired in WinUI yet."}
     },
     {
       "id": "timeline.original",
@@ -71,20 +90,46 @@
       "id": "timeline.lyrics",
       "title": "Timeline: the sung words under the waveform",
       "claims": ["mac.lane.lyrics", "win.lane.Lyrics"],
+      "files": {
+        "mac": ["app/Sources/AfterTake/Model/AppModel+Words.swift"],
+        "windows": ["windows/WinUI/Views/TimelineCanvas.cs", "windows/WinUI/Core/AfterTakeCoreClient.Song.cs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawLyrics"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawLyrics"]}
+    },
+    {
+      "id": "timeline.lyrics-offset",
+      "title": "Lyrics: nudge or reset sync offset in the UI",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppModel+Words.swift#nudgeLyrics", "app/Sources/AfterTake/AfterTakeApp.swift#nudgeLyrics"]},
+      "windows": {"status": "gap", "note": "Core commands and client wrappers (NudgeLyrics, ResetLyricsOffset) exist in AfterTakeCoreClient.Song.cs, with no WinUI menu or shortcut wired yet."}
     },
     {
       "id": "timeline.sections",
       "title": "Timeline: song sections, bars and tempo",
       "claims": ["mac.lane.sections", "mac.lane.tempo", "win.lane.Sections"],
+      "files": {
+        "mac": ["app/Sources/AfterTake/Model/AppModel+Beats.swift"],
+        "windows": ["windows/WinUI/Views/TimelineCanvas.cs", "windows/core/src/app/mod.rs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawSections", "app/Sources/AfterTake/UI/TimelineView.swift#drawBars"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawSections", "windows/WinUI/Views/TimelineCanvas.cs#DrawBars"]}
+    },
+    {
+      "id": "timeline.beat-analysis",
+      "title": "Tempo: run beat and bar analysis from the app",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppModel+Melody.swift#analyzeBeats"]},
+      "windows": {"status": "gap", "note": "Reads tempo.json created externally; WinUI and Rust core do not yet expose a UI action to run the engine 'beats' command."}
     },
     {
       "id": "timeline.notes",
       "title": "Timeline: transcribed or imported notes as a piano roll",
       "claims": ["mac.lane.notes", "win.lane.Notes"],
+      "files": {
+        "mac": ["app/Sources/AfterTake/Model/AppModel+Melody.swift"],
+        "windows": ["windows/WinUI/Views/TimelineCanvas.cs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawNotes"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawNotes"]}
     },
@@ -92,6 +137,10 @@
       "id": "stems",
       "title": "Stems: split on this computer or import, play and mute one part",
       "claims": ["mac.lane.stems", "mac.pane.stems", "mac.guide.stems", "mac.guide.stemsDownload", "win.lane.Stems", "win.guide.Stems", "win.guide.StemsDownload"],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/Stems/**", "app/Sources/AfterTake/UI/Sheets/StemSeparationConsentSheet.swift", "app/Sources/AfterTake/UI/Sheets/ImportStemsSheet.swift", "app/Sources/AfterTake/Model/AppModel+Stems.swift", "app/Sources/AfterTake/Model/StemTimeEstimator.swift"],
+        "windows": ["windows/WinUI/Views/Dialogs/StemsDialog.cs", "windows/WinUI/Views/SongTopBar.cs", "windows/WinUI/Views/TimelineCanvas.cs", "windows/WinUI/Core/StemTimeEstimator.cs", "windows/core/src/app/split.rs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Stems/StemsSection.swift#StemsSection", "app/Sources/AfterTake/UI/TimelineView.swift#drawStems"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/StemsDialog.cs#StemsDialog", "windows/WinUI/Views/TimelineCanvas.cs#DrawStems"], "note": "In the top bar, timeline stem lanes, and a dialog; no MLX-only splits."}
     },
@@ -99,6 +148,10 @@
       "id": "stems.runners",
       "title": "Stems: a separation tool the user installed",
       "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/Sheets/CustomStemRunnersSheet.swift"],
+        "windows": ["windows/WinUI/Views/Dialogs/StemsDialog.cs", "windows/WinUI/Core/ManagedStemRunners.cs", "windows/WinUI/Core/StemRunnerRecovery.cs", "windows/core/src/files/runners.rs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Sheets/CustomStemRunnersSheet.swift#CustomStemRunnersSheet"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/StemsDialog.cs#CustomRunnersAsync"]}
     },
@@ -106,6 +159,10 @@
       "id": "stages",
       "title": "Two stages: the simple one, and the detailed one that opens under it",
       "claims": ["mac.guide.detailClosed", "mac.guide.detailOpened", "win.guide.DetailClosed", "win.guide.DetailOpened"],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/EasyStage.swift", "app/Sources/AfterTake/UI/EasyPanel.swift"],
+        "windows": ["windows/WinUI/Views/TimelineCanvas.cs", "windows/WinUI/Views/SongTopBar.cs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/EasyStage.swift#EasyStage"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#Lanes"]}
     },
@@ -120,6 +177,10 @@
       "id": "requests",
       "title": "Ask an AI tool for a fix, and take the ones it brings",
       "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/MarkDetail/**", "app/Sources/AfterTake/Model/AppModel+Easy.swift", "app/Sources/AfterTake/Model/AppModel+Cards.swift", "app/Sources/AfterTake/Model/AppModel+Candidates.swift", "app/Sources/AfterTake/Model/AppModel+Requests.swift", "app/Sources/AfterTake/Model/AppModel+Similar.swift"],
+        "windows": ["windows/WinUI/Views/MarkerDetail.cs", "windows/core/src/app/easy.rs", "windows/core/src/app/deck.rs", "windows/core/src/app/search.rs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/MarkDetail/AskClaude.swift#AskClaude"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/MarkerDetail.cs#AddRequest"]}
     },
@@ -127,6 +188,10 @@
       "id": "ai-setup",
       "title": "Connect an AI tool over MCP",
       "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/Sheets/SetupGuideSheet.swift"],
+        "windows": ["windows/WinUI/Views/Dialogs/SetupGuideDialog.cs", "windows/WinUI/Core/SetupGuideLogic.cs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Sheets/SetupGuideSheet.swift#SetupGuideSheet"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/SetupGuideDialog.cs#SetupGuideDialog"]}
     },
@@ -134,6 +199,10 @@
       "id": "checkup",
       "title": "Checkup: places the app thinks may need a listen",
       "claims": ["mac.pane.checkup", "mac.guide.checkupTab", "win.pane.Checkup", "win.guide.CheckupTab"],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/Marks/CheckupSection.swift", "app/Sources/AfterTake/Model/AppModel+Checkup.swift"],
+        "windows": ["windows/WinUI/Views/SidePanel.cs", "windows/core/src/app/ai.rs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Marks/CheckupSection.swift#CheckupSection"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SidePanel.cs#CheckupEmpty"]}
     },
@@ -141,6 +210,10 @@
       "id": "master",
       "title": "Finished song: put the chosen fixes together, and hear it as streaming services send it",
       "claims": ["mac.pane.master", "mac.guide.masterTab", "win.pane.Master", "win.guide.MasterTab"],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/Master/**", "app/Sources/AfterTake/UI/Sheets/SaveSongSheet.swift", "app/Sources/AfterTake/Model/AppModel+Master.swift"],
+        "windows": ["windows/WinUI/Views/SidePanel.cs", "windows/WinUI/Views/Dialogs/SaveSongDialog.cs", "windows/core/src/ffi/core/commands/engine.rs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Master/MasterSection.swift#MasterSection", "app/Sources/AfterTake/UI/Master/CodecBlock.swift#CodecBlock"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SidePanel.cs#MakeMaster", "windows/WinUI/Views/SidePanel.cs#MakeCodecs"]}
     },
@@ -148,6 +221,10 @@
       "id": "vocal-retake",
       "title": "Sing one spot again and put it in the song",
       "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/VocalRetakeSheet.swift", "app/Sources/AfterTake/Model/AppModel+VocalRetake.swift", "app/Sources/AfterTake/Model/SongVocalRetake.swift"],
+        "windows": ["windows/WinUI/Views/Dialogs/RetakeDialog.cs", "windows/WinUI/Core/RetakeState.cs", "windows/WinUI/Core/AfterTakeCoreClient.Retake.cs", "windows/core/src/app/retake.rs", "windows/core/src/ffi/core/commands/retake.rs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/VocalRetakeSheet.swift#VocalRetakeSheet"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/RetakeDialog.cs#RetakeDialog"]}
     },
@@ -155,6 +232,10 @@
       "id": "release-checklist",
       "title": "Checks before a release",
       "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/ReleaseChecklistSheet.swift", "app/Sources/AfterTake/Model/ReleaseChecklist.swift"],
+        "windows": ["windows/WinUI/Views/Dialogs/ChecklistDialog.cs", "windows/core/src/app/checklist.rs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/ReleaseChecklistSheet.swift#ReleaseChecklistSheet"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/ChecklistDialog.cs#ChecklistDialog"]}
     },
@@ -162,13 +243,35 @@
       "id": "beat.sections",
       "title": "Beat: sections, drum steps and chords",
       "claims": ["mac.beat_tab.section"],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/BeatView.swift", "app/Sources/AfterTake/UI/BeatEasyPanels.swift", "app/Sources/AfterTake/UI/BeatBar.swift", "app/Sources/AfterTake/UI/BeatLanes.swift", "app/Sources/AfterTake/UI/BeatTracksView.swift", "app/Sources/AfterTake/Beat/BeatModel.swift", "app/Sources/AfterTake/Beat/BeatModel+DAW.swift", "app/Sources/AfterTake/Beat/BeatPresets.swift", "app/Sources/AfterTake/Beat/BeatFillPresets.swift", "app/Sources/AfterTake/Beat/BeatSchedule.swift"],
+        "windows": ["windows/WinUI/BeatWorkbenchView.cs", "windows/WinUI/Core/AfterTakeCoreClient.Beat.cs", "windows/core/src/beat/**", "windows/core/src/ffi/core/commands/beat.rs"]
+      },
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/BeatEasyPanels.swift#BeatSectionDock"]},
       "windows": {"status": "beta", "anchors": ["windows/WinUI/BeatWorkbenchView.cs#MainWindow"]}
+    },
+    {
+      "id": "beat.section-editing",
+      "title": "Beat: rename, resize, duplicate and reorder sections",
+      "claims": [],
+      "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/Beat/BeatModel.swift#renameSection", "app/Sources/AfterTake/Beat/BeatModel.swift#setSectionBars", "app/Sources/AfterTake/Beat/BeatModel.swift#moveSection"]},
+      "windows": {"status": "gap", "note": "WinUI supports add, delete, and chord editing only; BeatSetSection name/bars/pattern_bars and section move/duplicate are not exposed in WinUI yet."}
+    },
+    {
+      "id": "beat.export-song",
+      "title": "Beat: export a beat to a Song project repeatedly with matching folder and slug",
+      "claims": [],
+      "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/Model/AppModel+Bridge.swift#createSong"]},
+      "windows": {"status": "gap", "note": "Windows bounce.rs exports to a fixed {slug}-song directory (second export fails with AlreadyExists) and writes the beat's slug into project.json instead of the folder name."}
     },
     {
       "id": "beat.piano-roll",
       "title": "Beat: notes in a piano roll, MIDI files in and out",
       "claims": ["mac.beat_tab.pianoRoll"],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/PianoRollView.swift", "app/Sources/AfterTake/Beat/BeatModel+MIDI.swift"],
+        "windows": ["windows/WinUI/Views/BeatPianoRoll.cs", "windows/core/src/beat/schedule.rs"]
+      },
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/PianoRollView.swift#PianoRollView"]},
       "windows": {"status": "beta", "anchors": ["windows/WinUI/Views/BeatPianoRoll.cs#MainWindow"]}
     },
@@ -176,6 +279,10 @@
       "id": "beat.proposals",
       "title": "Beat: take or leave a beat an AI proposed",
       "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/BeatView.swift"],
+        "windows": ["windows/WinUI/Core/BeatProposal.cs", "windows/WinUI/BeatWorkbenchView.cs"]
+      },
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/BeatView.swift#BeatView"]},
       "windows": {"status": "beta", "anchors": ["windows/WinUI/Core/BeatProposal.cs#BeatProposal"]}
     },
@@ -197,6 +304,10 @@
       "id": "onboarding",
       "title": "First run: language question and guided tours",
       "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/UI/Shell/SpotlightOnboardingOverlay.swift", "app/Sources/AfterTake/UI/Sheets/FirstLaunchLanguageSheet.swift"],
+        "windows": ["windows/WinUI/Views/SpotlightOverlay.cs", "windows/WinUI/Views/Dialogs/FirstLaunchLanguageDialog.cs", "windows/WinUI/Core/OnboardingLogic.cs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Shell/SpotlightOnboardingOverlay.swift#SpotlightOnboardingOverlay", "app/Sources/AfterTake/UI/Sheets/FirstLaunchLanguageSheet.swift#FirstLaunchLanguageSheet"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SpotlightOverlay.cs#MainWindow", "windows/WinUI/Views/Dialogs/FirstLaunchLanguageDialog.cs#FirstLaunchLanguageDialog"]}
     },
@@ -204,6 +315,10 @@
       "id": "languages",
       "title": "Korean, English, Japanese and Simplified Chinese",
       "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/Model/AppLanguage.swift"],
+        "windows": ["windows/WinUI/Core/UiLogic.cs"]
+      },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppLanguage.swift#AppLanguage"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Core/UiLogic.cs#AppLanguages"]}
     },
@@ -228,5 +343,95 @@
       "mac": {"status": "off", "anchors": ["app/Sources/AfterTake/Model/AppModel.swift#phoneLinkAvailable"]},
       "windows": {"status": "off", "anchors": ["windows/WinUI/MainWindow.cs#PhoneLinkAvailable"]}
     }
-  ]
+  ],
+  "parity": {
+    "shell_surfaces": {
+      "shell-and-settings": {
+        "mac": [
+          "app/Sources/AfterTake/AfterTakeApp.swift",
+          "app/Sources/AfterTake/UI/ContentView.swift",
+          "app/Sources/AfterTake/UI/Shell/TopBar.swift",
+          "app/Sources/AfterTake/UI/Shell/Banners.swift",
+          "app/Sources/AfterTake/UI/Shell/Overlays.swift",
+          "app/Sources/AfterTake/UI/Common/**",
+          "app/Sources/AfterTake/UI/Sheets/ReleaseNotesSheet.swift",
+          "app/Sources/AfterTake/UI/Sheets/TermsAndNoticesSheet.swift",
+          "app/Sources/AfterTake/Model/AppModel.swift",
+          "app/Sources/AfterTake/Model/AppModel+Open.swift",
+          "app/Sources/AfterTake/Model/AppModel+Polling.swift",
+          "app/Sources/AfterTake/Model/AppModel+Bridge.swift",
+          "app/Sources/AfterTake/Model/AppModel+Environment.swift",
+          "app/Sources/AfterTake/Model/AppModel+Notices.swift"
+        ],
+        "windows": [
+          "windows/WinUI/MainWindow.cs",
+          "windows/WinUI/Views/SongTopBar.cs",
+          "windows/WinUI/Views/ShellSettings.cs",
+          "windows/WinUI/Views/Notices.cs",
+          "windows/WinUI/Views/StudioUi.cs",
+          "windows/WinUI/Views/Ui.cs",
+          "windows/WinUI/Views/WindowSize.cs",
+          "windows/WinUI/Views/Dialogs/ReleaseNotesDialog.cs",
+          "windows/WinUI/Views/Dialogs/NoticesDialog.cs",
+          "windows/WinUI/Core/AppPreferences.cs",
+          "windows/WinUI/Core/DialogQueue.cs",
+          "windows/WinUI/Core/ReleaseNotesCatalog.cs",
+          "windows/WinUI/Core/AfterTakeCoreClient.cs",
+          "windows/WinUI/Core/AfterTakeCoreClient.Song.cs"
+        ]
+      },
+      "shortcuts": {
+        "mac": ["app/Sources/AfterTake/UI/Sheets/ShortcutsSheet.swift"],
+        "windows": ["windows/WinUI/Views/Dialogs/ShortcutsDialog.cs", "windows/WinUI/Input/Shortcuts.cs"]
+      }
+    },
+    "timeline_layout": {
+      "files": {
+        "swift": "app/Sources/AfterTake/UI/TimelineView.swift",
+        "rust": "windows/core/src/layout.rs",
+        "csharp": "windows/WinUI/Core/TimelineLayout.cs"
+      },
+      "constants": [
+        {"name": "overviewIdeal", "swift": "overviewIdeal", "rust": "OVERVIEW_IDEAL", "csharp": "OverviewIdeal"},
+        {"name": "overviewMin", "swift": "overviewMin", "rust": "OVERVIEW_MIN", "csharp": "OverviewMin"},
+        {"name": "detailMinRoom", "swift": "detailMinRoom", "rust": "DETAIL_MIN_ROOM", "csharp": "DetailMinRoom"},
+        {"name": "ruler", "swift": "ruler", "rust": "RULER", "csharp": "Ruler"},
+        {"name": "markers", "swift": "markers", "rust": "MARKERS", "csharp": "Markers"},
+        {"name": "sections", "swift": "sections", "rust": "SECTIONS", "csharp": "Sections"},
+        {"name": "lyrics", "swift": "lyrics", "rust": "LYRICS", "csharp": "Lyrics"},
+        {"name": "waveMax", "swift": "waveMax", "rust": "WAVE_MAX", "csharp": "WaveMax"},
+        {"name": "waveWithSpectrum", "swift": "waveWithSpectrum", "rust": "WAVE_WITH_SPECTRUM", "csharp": "WaveWithSpectrum"},
+        {"name": "waveMin", "swift": "waveMin", "rust": "WAVE_MIN", "csharp": "WaveMin"},
+        {"name": "spectroMin", "swift": "spectroMin", "rust": "SPECTRO_MIN", "csharp": "SpectroMin"},
+        {"name": "groupHeader", "swift": "groupHeader", "rust": "GROUP_HEADER", "csharp": "GroupHeader"},
+        {"name": "takeHeader", "swift": "takeHeader", "rust": "TAKE_HEADER", "csharp": "TakeHeader"},
+        {"name": "takeRow", "swift": "takeRow", "rust": "TAKE_ROW", "csharp": "TakeRow"},
+        {"name": "diffRow", "swift": "diffRow", "rust": "DIFF_ROW", "csharp": "DiffRow"},
+        {"name": "gutterPlain", "swift": "gutterPlain", "rust": "GUTTER_PLAIN", "csharp": "Gutter"}
+      ]
+    },
+    "sheets_and_dialogs": {
+      "mac_sheets_dir": "app/Sources/AfterTake/UI/Sheets",
+      "mac_ui_root": "app/Sources/AfterTake/UI",
+      "win_dialogs_dir": "windows/WinUI/Views/Dialogs",
+      "pairs": [
+        {"mac": "app/Sources/AfterTake/UI/LinkSheet.swift", "windows": "windows/WinUI/Views/Dialogs/LinkDialog.cs"},
+        {"mac": "app/Sources/AfterTake/UI/ReleaseChecklistSheet.swift", "windows": "windows/WinUI/Views/Dialogs/ChecklistDialog.cs"},
+        {"mac": "app/Sources/AfterTake/UI/VocalRetakeSheet.swift", "windows": "windows/WinUI/Views/Dialogs/RetakeDialog.cs"},
+        {"mac": "app/Sources/AfterTake/UI/Sheets/FirstLaunchLanguageSheet.swift", "windows": "windows/WinUI/Views/Dialogs/FirstLaunchLanguageDialog.cs"},
+        {"mac": "app/Sources/AfterTake/UI/Sheets/ReleaseNotesSheet.swift", "windows": "windows/WinUI/Views/Dialogs/ReleaseNotesDialog.cs"},
+        {"mac": "app/Sources/AfterTake/UI/Sheets/SaveSongSheet.swift", "windows": "windows/WinUI/Views/Dialogs/SaveSongDialog.cs"},
+        {"mac": "app/Sources/AfterTake/UI/Sheets/SetupGuideSheet.swift", "windows": "windows/WinUI/Views/Dialogs/SetupGuideDialog.cs"},
+        {"mac": "app/Sources/AfterTake/UI/Sheets/ShortcutsSheet.swift", "windows": "windows/WinUI/Views/Dialogs/ShortcutsDialog.cs"},
+        {"mac": "app/Sources/AfterTake/UI/Sheets/TermsAndNoticesSheet.swift", "windows": "windows/WinUI/Views/Dialogs/NoticesDialog.cs"}
+      ],
+      "allowed_differences": [
+        {"side": "mac", "path": "app/Sources/AfterTake/UI/Sheets/StemSeparationConsentSheet.swift", "counterpart": "windows/WinUI/Views/Dialogs/StemsDialog.cs#SeparateAsync", "reason": "Local stem separation consent is integrated directly into StemsDialog.cs on Windows."},
+        {"side": "mac", "path": "app/Sources/AfterTake/UI/Sheets/ImportStemsSheet.swift", "counterpart": "windows/WinUI/Views/Dialogs/StemsDialog.cs#ImportAsync", "reason": "External stem import is integrated directly into StemsDialog.cs on Windows."},
+        {"side": "mac", "path": "app/Sources/AfterTake/UI/Sheets/CustomStemRunnersSheet.swift", "counterpart": "windows/WinUI/Views/Dialogs/StemsDialog.cs#CustomRunnersAsync", "reason": "Custom stem runner management is integrated directly into StemsDialog.cs on Windows."},
+        {"side": "windows", "path": "windows/WinUI/Views/Dialogs/StemsDialog.cs", "counterpart": "app/Sources/AfterTake/UI/Stems/StemsSection.swift#StemsSection", "reason": "Consolidates StemSeparationConsentSheet.swift, ImportStemsSheet.swift, and CustomStemRunnersSheet.swift into one Windows stems dialog."},
+        {"side": "windows", "path": "windows/WinUI/Views/Dialogs/UpdateDialog.cs", "counterpart": "app/Sources/AfterTake/Model/AppUpdater.swift#AppUpdater", "reason": "macOS presents Sparkle's native updater UI via AppUpdater.swift rather than a custom SwiftUI sheet."}
+      ]
+    }
+  }
 }

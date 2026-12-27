@@ -4,7 +4,8 @@
   "limits": {
     "waiver_days": 14,
     "waiver_renewals": 1,
-    "open_waivers": 5
+    "open_waivers": 5,
+    "review_rounds": 3
   },
   "classes": {
     "docs": {
@@ -135,7 +136,12 @@
       "soft": []
     },
     "judge": {
-      "paths": ["scripts/harness.py", "scripts/completion.py", "scripts/fewer.py", "scripts/render.py", "contract/product/completion-policy.json", ".github/**", ".githooks/**"],
+      "paths": [
+        "scripts/harness.py", "scripts/completion.py", "scripts/fewer.py", "scripts/render.py",
+        "scripts/lint-winui-xaml-safety.py", "scripts/mac-ui-smoke.py", "scripts/qa-win-live.ps1",
+        "scripts/sync-strings.sh", "scripts/check-core-exports.py",
+        "contract/product/completion-policy.json", ".github/**", ".githooks/**"
+      ],
       "hard": ["review", "engine-tests.mac", "engine-tests.win"],
       "soft": []
     },
@@ -347,6 +353,16 @@
       "kind": "soft",
       "level": "WARN",
       "why_not_hard": "미루는 것은 주인의 권한이다. 거듭 미룬 것이 눈에 띄면 된다."
+    },
+    "platform-parity": {
+      "kind": "soft",
+      "level": "WARN",
+      "why_not_hard": "순수 Mac 버그 수정에 가짜 Windows 수정을 강제하면 과적합이 된다. 공유 기능의 Mac 단독 변경은 대응 Windows 경로 힌트와 WARN으로만 알리고, 실제 패리티는 features.json gap 행과 공유 동작 시험으로 지킨다."
+    },
+    "review-loop": {
+      "kind": "soft",
+      "level": "WARN",
+      "why_not_hard": "반복 한도나 진동이 나면 자율 수정을 멈추고 주인에게 결정(보류·1회 추가·범위 분리)을 묻는 안내다. 승인된 변경을 영구 차단하지 않는다."
     }
   }
 }

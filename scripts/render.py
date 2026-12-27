@@ -45,8 +45,14 @@ def parts(r: dict) -> list:
     good = [passed(h) for h in r["hard"] if h["status"] == "pass"]
     order = ("NEEDS_OWNER_ACK", "WAIVED", "ACKED")
     owner = sorted((s for s in r["soft"] if s["status"] in order), key=lambda s: order.index(s["status"]))
+    loop = r.get("review_loop") or {}
+    stop_rows = []
+    if loop.get("stop"):
+        loop_why = next((s["why"] for s in r["soft"] if s["gate"] == "review-loop"), f"검토-수정 {loop.get('rounds', 0)}/{loop.get('limit', 0)}회 도달")
+        stop_rows.append(loop_why)
     return [(name, [one(row) for row in rows]) for name, rows in (
         ("HARD FAIL", [f"{h['gate']}: {h['why']}" for h in r["hard"] if h["status"] == "fail"]),
+        ("루프 중단", stop_rows),
         ("HARD 안 돌림", [f"{h['gate']}: {h['why']}" for h in r["hard"] if h["status"] == "not_run"]),
         ("HARD PASS", [" · ".join(good)] if good else []),
         ("CI에 남음", [f"{job}: {', '.join(gates)}" for job, gates in jobs.items()]),

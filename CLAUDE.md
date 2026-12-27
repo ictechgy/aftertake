@@ -1,6 +1,6 @@
 # AfterTake
 
-macOS app for refining Suno songs (SwiftUI + AppKit in `app/`, Python engine + stdio MCP server in `engine/`). The app and the engine share state only through files in `projects/<slug>/`. The contract is in DESIGN.md; keep DESIGN.md, the Swift `Models.swift` and the engine in step when it changes.
+macOS app (SwiftUI + AppKit in `app/`), Windows app (WinUI 3 + Rust core in `windows/`), and shared Python engine + stdio MCP server (`engine/`) for refining Suno songs. The apps and the engine share state only through files in `projects/<slug>/`. The contract is in DESIGN.md; keep DESIGN.md, the Swift `Models.swift`, the Rust core models, and the engine in step when it changes.
 
 ## Build and test
 - Engine: `cd engine && uv run pytest -q` (base deps stay minimal: `+mido`, `+python-stretch`; optional AI extras `--extra ml-onnx`, `--extra ml-mlx`)
@@ -15,6 +15,7 @@ macOS app for refining Suno songs (SwiftUI + AppKit in `app/`, Python engine + s
 - Work on `agent/<work>` and push that. When `.github/workflows/ci.yml` is green there (`completion`), the same commits go to `main`. `harness.py plan` says beforehand what a change has to show; the gates are in `contract/product/completion-policy.json`.
 - What is not proven goes into the receipt (`--open "..."`), never only into a commit message or a report.
 - Never write an ack, a waiver or a `Reviewed-Tree:` line for your own work. A hard gate has no waiver.
+- Bounded review loops: only P0/P1 block approval; log P2s as follow-ups. Round 2+ checks prior blockers and the fix delta only. Check `python3 scripts/harness.py loop-status --base origin/main` — at `review_rounds` (3) or oscillation, stop autonomous fixes and ask the owner.
 - Changing a check (`scripts/tests`, the UI smokes) is a warning, `checks-changed`. Taking away a test, a check or an expected result is allowed and is shown: it calls a reviewer. So does any change to what judges: `scripts/{harness,completion,fewer,render}.py`, the policy, `.github/`, `.githooks/`.
 - A release is checked for its own platform: `verify-done --stage release --platform mac|windows --base <prev-release-sha>` (the commit `harness.py previous-release` prints; without `--base` it is refused). The Windows release's tag has to be of the very commit the workflow runs on.
 
@@ -25,6 +26,7 @@ macOS app for refining Suno songs (SwiftUI + AppKit in `app/`, Python engine + s
 - Single writer per file: the app writes `marks.json`, `app.json` (including beat `handled_proposals`), `session.json`, and in a beat project `beat.json` (created with `create_beat` before `project.json`, then app-owned) and `bases/` (WAVs); the engine writes `project.json` (also a beat's, via `new-beat`/`create_beat`), `lyrics.json`, `candidates.json`, `candidates/`, `work/` (including `work/clap-embeddings.npz`), `ai_marks.json`, `stems.json`, `stems/`, `melody.json`, `midi/manifest.json`, `tempo.json`, `master.json`, `codec.json`, `bases/beat-*.mid` (`export_beat_midi`), and `beat_proposals.json`. Global AI model downloads live outside projects in the user cache folder, `models/models_manifest.json` (macOS `~/Library/Caches/AfterTake`, Windows `%LOCALAPPDATA%\AfterTake`; `AFTERTAKE_MODEL_CACHE`). Writes are temp file + rename; WAV before JSON.
 - The engine runs on macOS and Windows. Platform code lives only in `engine/src/aftertake_engine/_os.py`: use `_os.run` (not `subprocess.run`), `_os.replace` / `_os.publish_mode` (not `os.replace` / `os.chmod`), `_os.user_cache_dir()` (no `~/Library` paths), `_os.pid_alive`, `_os.is_link`, `file_lock`; write text with `newline="\n"`; no `/usr/bin/...` paths outside `_os.py`. `tests/test_os_compat.py` fails on a line that breaks this. CI: `.github/workflows/engine.yml` (macOS + Windows).
 - When Swift text changes: `scripts/sync-strings.sh`, add the translations to `app/translations.py`, then `scripts/apply-translations.py`.
+- When changing a Mac feature or UI/UX area (`app/Sources/AfterTake/**`): run `python3 scripts/harness.py plan --paths <files>` first to see Windows counterparts from `contract/product/features.json`; update both platforms in the same change unless the fix is genuinely Mac-only.
 - External stem runners: `stem_runners.json` stays schema v1 (shared with `windows/core`); a managed install never overwrites or removes an entry it does not own (`registered_id` in its receipt), and `mcp_server.py` never gets runner install/uninstall/run.
 
 ## Audio repair notes

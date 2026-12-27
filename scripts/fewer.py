@@ -20,9 +20,9 @@ from pathlib import PurePosixPath
 from typing import Iterable, NamedTuple, Optional
 
 TEST_FILE = re.compile(r"(^|/)(tests|[\w.]*Tests)/|_tests\.rs$|/UiSmoke\.cs$")
-SKIPS = re.compile(r"XCTSkip|XCTExpectFailure|pytest\.skip|pytest\.xfail|mark\.skip|mark\.xfail|importorskip|collect_ignore|unittest\.skip|expectedFailure|SkipTest\b|skipTest\(|__test__\s*=\s*False"
+SKIPS = re.compile(r"XCTSkip|XCTExpectFailure|pytest\.skip|pytest\.xfail|mark\.skip|mark\.xfail|importorskip|collect_ignore|pytest_collection_modifyitems|unittest\.skip|expectedFailure|SkipTest\b|skipTest\(|__test__\s*=\s*False"
                    r"|\.disabled\(|\.enabled\(|#\[ignore|cfg_attr\([^\]]*\bignore\b|#!?\[cfg\((?!test\)\])")
-CHECKS = {".cs": re.compile(r"\bCheck\("), ".ps1": re.compile(r"(?<![-\w])Assert(?:-\w+)?[ \t]+[(\[${'\"]")}
+CHECKS = {".cs": re.compile(r"\b(?:Check|Must)\("), ".ps1": re.compile(r"(?<![-\w])Assert(?:-\w+)?[ \t]+[(\[${'\"]")}
 # What begins a part of a file, and what is written above it and belongs to it.
 DECLARES = {
     ".py": re.compile(r"(?:async\s+)?(def|class)\s+(\w+)"),

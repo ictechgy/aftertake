@@ -63,7 +63,7 @@ import render  # noqa: E402  (the receipt on one screen)
 
 PRODUCT = "contract/product"
 PASS, FAIL, BLOCKED, SKIP = "pass", "fail", "blocked_env", "skip"
-OK, FAILED, NOT_TESTED = 0, 1, 3
+OK, FAILED, NOT_TESTED, LOOP_STOP = 0, 1, 3, 4
 EVIDENCE_VERSION = completion.EVIDENCE_VERSION
 
 
@@ -490,6 +490,220 @@ def check_release_notes(root: Path) -> Problems:
     return found
 
 
+def _extract_brace_block(text: str, pattern: str) -> str:
+    """Return the content inside the first { ... } after regex pattern (comments/strings ignored for braces)."""
+    match = re.search(pattern, text, re.S)
+    if match is None:
+        raise LookupError(f"pattern not found: {pattern}")
+    brace = text.find("{", match.end())
+    if brace < 0:
+        raise LookupError(f"opening brace not found after: {pattern}")
+    depth, i, n = 0, brace, len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl < 0 else nl + 1
+            continue
+        if ch == "/" and nxt == "*":
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        if ch == "@" and nxt == '"':
+            i += 2
+            while i < n:
+                if text[i] == '"':
+                    if i + 1 < n and text[i + 1] == '"':
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace + 1:i]
+        i += 1
+    raise LookupError(f"unclosed brace block after: {pattern}")
+
+
+def _parse_swift_layout_consts(block: str) -> dict[str, float]:
+    return {name: float(raw.replace("_", "")) for name, raw in re.findall(r"\bstatic\s+let\s+(\w+)\s*(?::\s*CGFloat)?\s*=\s*(-?\d+(?:\.\d+)?)\b", block)}
+
+
+def _parse_rust_layout_consts(block: str) -> dict[str, float]:
+    return {name: float(raw.replace("_", "")) for name, raw in re.findall(r"\bpub\s+const\s+(\w+)\s*:\s*f64\s*=\s*(-?\d+(?:\.\d+)?)\s*;", block)}
+
+
+def _parse_csharp_layout_consts(block: str) -> dict[str, float]:
+    values: dict[str, float] = {}
+    for stmt in re.findall(r"\bpublic\s+const\s+double\s+([^;]+);", block):
+        for part in stmt.split(","):
+            m = re.fullmatch(r"\s*(\w+)\s*=\s*(-?\d+(?:\.\d+)?)\s*", part)
+            if m:
+                values[m.group(1)] = float(m.group(2).replace("_", ""))
+    for name, raw in re.findall(r"\bpublic\s+double\s+(\w+)\s*\{\s*get;\s*init;\s*\}\s*=\s*(-?\d+(?:\.\d+)?)\s*;", block):
+        values[name] = float(raw.replace("_", ""))
+    return values
+
+
+def check_feature_files(root: Path, spec: dict, tracked_files: list[str]) -> Problems:
+    """Validate optional files.{mac,windows} globs in features.json and parity.shell_surfaces match tracked files."""
+    found = Problems()
+    entries: list[tuple[str, dict]] = [(str(f.get("id") or "?"), f["files"]) for f in spec.get("features") or [] if isinstance(f.get("files"), dict)]
+    for sid, entry in ((spec.get("parity") or {}).get("shell_surfaces") or {}).items():
+        if isinstance(entry, dict):
+            entries.append((str(sid), entry))
+    for label, entry in entries:
+        for side in ("mac", "windows"):
+            globs = entry.get(side)
+            if not isinstance(globs, list) or not globs:
+                found.append(f"features.json: {label}.files.{side} must be a non-empty list")
+                continue
+            for pattern in globs:
+                if not isinstance(pattern, str) or not pattern.strip():
+                    found.append(f"features.json: {label}.files.{side} has an empty pattern")
+                else:
+                    found.need(any(completion.glob(pattern).match(f) for f in tracked_files), f"features.json: {label}.files.{side}: {pattern} matches no tracked file")
+    return found
+
+
+def check_timeline_layout_constants(root: Path, parity_cfg: dict) -> Problems:
+    """Compare named TimelineLayout numeric constants across Swift, Rust, and C# (no 4th JSON value copy)."""
+    found = Problems()
+    cfg = parity_cfg.get("timeline_layout")
+    if not isinstance(cfg, dict):
+        return found
+    files = cfg["files"]
+    patterns = {
+        "swift": r"\bstruct\s+TimelineLayout\b",
+        "rust": r"\bimpl\s+TimelineLayout\b",
+        "csharp": r"\bpublic\s+sealed\s+record\s+TimelineLayout\b",
+    }
+    blocks: dict[str, str] = {}
+    for lang, rel in files.items():
+        if not found.need((root / rel).is_file(), f"timeline-layout: missing {rel}"):
+            continue
+        try:
+            blocks[lang] = _extract_brace_block(read(root, rel), patterns[lang])
+        except LookupError as exc:
+            found.append(f"timeline-layout: {rel}: {exc}")
+    if len(blocks) != 3:
+        return found
+    parsed = {
+        "swift": _parse_swift_layout_consts(blocks["swift"]),
+        "rust": _parse_rust_layout_consts(blocks["rust"]),
+        "csharp": _parse_csharp_layout_consts(blocks["csharp"]),
+    }
+    for entry in cfg.get("constants") or []:
+        cname = entry["name"]
+        got: dict[str, float] = {}
+        for lang in ("swift", "rust", "csharp"):
+            sym = entry[lang]
+            if sym not in parsed[lang]:
+                found.append(f"timeline-layout: {cname}: {lang} constant '{sym}' not found in {files[lang]}")
+            else:
+                got[lang] = parsed[lang][sym]
+        if len(got) == 3 and len(set(got.values())) != 1:
+            detail = ", ".join(f"{lang}={got[lang]:g}" for lang in ("swift", "rust", "csharp"))
+            found.append(f"timeline-layout: {cname}: mismatch ({detail})")
+    return found
+
+
+def check_sheets_and_dialogs(root: Path, parity_cfg: dict) -> Problems:
+    """Validate bidirectional Mac Sheet <-> Windows Dialog coverage against pairs and allowed_differences."""
+    found = Problems()
+    cfg = parity_cfg.get("sheets_and_dialogs")
+    if not isinstance(cfg, dict):
+        return found
+    mac_sheets_dir = root / cfg["mac_sheets_dir"]
+    mac_ui_root = root / cfg["mac_ui_root"]
+    win_dialogs_dir = root / cfg["win_dialogs_dir"]
+    if not (found.need(mac_sheets_dir.is_dir(), f"sheets-dialogs: missing {cfg['mac_sheets_dir']}")
+            and found.need(win_dialogs_dir.is_dir(), f"sheets-dialogs: missing {cfg['win_dialogs_dir']}")):
+        return found
+    discovered_mac = {p.relative_to(root).as_posix() for p in mac_sheets_dir.glob("*.swift")}
+    discovered_mac |= {p.relative_to(root).as_posix() for p in mac_ui_root.rglob("*Sheet*.swift")}
+    discovered_win = {p.relative_to(root).as_posix() for p in win_dialogs_dir.glob("*.cs")}
+    reg_mac: set[str] = set()
+    reg_win: set[str] = set()
+    for pair in cfg.get("pairs") or []:
+        mac_rel, win_rel = pair["mac"], pair["windows"]
+        found.need(mac_rel not in reg_mac, f"sheets-dialogs: duplicate Mac entry {mac_rel}")
+        found.need(win_rel not in reg_win, f"sheets-dialogs: duplicate Windows entry {win_rel}")
+        reg_mac.add(mac_rel)
+        reg_win.add(win_rel)
+        found.need((root / mac_rel).is_file(), f"sheets-dialogs: mapped Mac sheet missing: {mac_rel}")
+        found.need((root / win_rel).is_file(), f"sheets-dialogs: mapped Windows dialog missing: {win_rel}")
+    for entry in cfg.get("allowed_differences") or []:
+        side, rel, reason = entry.get("side"), entry.get("path", ""), str(entry.get("reason") or "").strip()
+        found.need(bool(reason), f"sheets-dialogs: allowed difference {rel} must include a reason")
+        if side == "mac":
+            found.need(rel not in reg_mac, f"sheets-dialogs: duplicate Mac entry {rel}")
+            reg_mac.add(rel)
+        elif side == "windows":
+            found.need(rel not in reg_win, f"sheets-dialogs: duplicate Windows entry {rel}")
+            reg_win.add(rel)
+        else:
+            found.append(f"sheets-dialogs: invalid side {side!r} for {rel}")
+            continue
+        found.need((root / rel).is_file(), f"sheets-dialogs: allowed difference file missing: {rel}")
+        if entry.get("counterpart"):
+            err = check_anchor(root, entry["counterpart"])
+            found.need(err is None, f"sheets-dialogs: {rel}: counterpart {err}")
+    for extra in sorted(discovered_mac - reg_mac):
+        found.append(f"sheets-dialogs: unregistered Mac sheet: {extra}")
+    for extra in sorted(discovered_win - reg_win):
+        found.append(f"sheets-dialogs: unregistered Windows dialog: {extra}")
+    return found
+
+
+def live_qa_required_steps(root: Path) -> list[str]:
+    """Read $RequiredGuiSteps from scripts/qa-win-live.ps1 (empty list when absent in synthetic test repos)."""
+    path = root / "scripts" / "qa-win-live.ps1"
+    if not path.is_file():
+        return []
+    match = re.search(r"(?m)^\$RequiredGuiSteps\s*=\s*@\(([^)]*)\)", path.read_text(encoding="utf-8-sig"))
+    return re.findall(r"'([^']+)'", match.group(1)) if match else []
+
+
+def unreferenced_winui_core_methods(root: Path) -> list[str]:
+    """Advisory list of public AfterTakeCoreClient methods with no callers outside Core/ and Core.Tests/."""
+    core_dir = root / "windows" / "WinUI" / "Core"
+    winui_dir = root / "windows" / "WinUI"
+    if not core_dir.is_dir():
+        return []
+    methods: set[str] = set()
+    for path in sorted(core_dir.glob("AfterTakeCoreClient*.cs")):
+        text = path.read_text(encoding="utf-8-sig")
+        methods.update(re.findall(r"\bpublic\s+(?:async\s+)?[\w<>?\[\],.\s]+\s+([A-Z]\w*)\s*\(", text))
+    # Skip trivial property-like/class/ctor names.
+    methods -= {"AfterTakeCoreClient", "Dispose", "Close"}
+    caller_parts: list[str] = []
+    for path in sorted(winui_dir.rglob("*.cs")):
+        if {"Core", "Core.Tests", "bin", "obj"} & set(path.parts):
+            continue
+        caller_parts.append(path.read_text(encoding="utf-8-sig"))
+    corpus = "\n".join(caller_parts)
+    return sorted(m for m in methods if re.search(rf"\b{re.escape(m)}\b", corpus) is None)
+
+
 def product_step(root: Path = ROOT) -> Outcome:
     found = Problems()
     specs = {}
@@ -507,10 +721,17 @@ def product_step(root: Path = ROOT) -> Outcome:
             found += check(root, specs[name])
         except (KeyError, TypeError, AttributeError) as e:
             found.append(f"{name}.json: not in the expected shape ({type(e).__name__}: {e})")
+    tracked_files = [f for f in git_files("ls-files", "--cached", "--others", "--exclude-standard", root=root) if (root / f).is_file()]
+    found += check_feature_files(root, specs["features"], tracked_files)
+    parity_cfg = specs["features"].get("parity") or {}
+    found += check_timeline_layout_constants(root, parity_cfg)
+    found += check_sheets_and_dialogs(root, parity_cfg)
     found += check_theme(root)
     found += check_release_notes(root)
     ids = sum(len(v) for v in specs["ui-ids"]["windows"].values())
-    return found.outcome(f"{len(specs['features']['features'])} features, {ids} AutomationIds, {len(specs['invariants']['invariants'])} invariants")
+    n_consts = len((parity_cfg.get("timeline_layout") or {}).get("constants") or [])
+    n_pairs = len((parity_cfg.get("sheets_and_dialogs") or {}).get("pairs") or [])
+    return found.outcome(f"{len(specs['features']['features'])} features, {ids} AutomationIds, {len(specs['invariants']['invariants'])} invariants, {n_consts} layout consts, {n_pairs} sheet/dialog pairs")
 
 
 # -- the other tier 0 checks --------------------------------------------------------------------------------------
@@ -1204,6 +1425,9 @@ def parity_table(spec: dict) -> str:
 
 def cmd_parity(args: argparse.Namespace) -> int:
     print(parity_table(load(ROOT, "features")))
+    unused = unreferenced_winui_core_methods(ROOT)
+    if unused:
+        print(f"\nAdvisory — AfterTakeCoreClient public methods with no WinUI caller outside Core/ ({len(unused)}): {', '.join(unused)}")
     return OK
 
 
@@ -1237,6 +1461,10 @@ def cmd_report(args: argparse.Namespace) -> int:
 EVIDENCE_FOLDER = ROOT / "build" / "evidence"
 
 
+def evidence_dir_of(args: argparse.Namespace) -> Path:
+    return getattr(args, "evidence_dir", None) or (ROOT / "build" / "evidence")
+
+
 def how(gate: str, about: dict) -> str:
     """Where a gate is run."""
     here = about.get("system") in (None, platform.system())
@@ -1264,6 +1492,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
         about = change.rules.forms(gate)[0]
         print(f"  {'HARD' if change.rules.hard(gate) else 'SOFT'}  {gate:<18} {how(gate, about):<44} {completion.some(files)}")
     print(f"  CI 작업: {', '.join(sorted(jobs))}")
+    for sid, _mac_hit, win_globs in change.parity_drift(paths)["mac_only_surfaces"]:
+        print(f"  Windows 대응 ({sid}): {', '.join(win_globs)}")
     if args.github_output and os.environ.get("GITHUB_OUTPUT"):
         every = completion.jobs(change.rules.gates(), change.rules) - {"plan"}
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as f:
@@ -1281,7 +1511,8 @@ def tier0_now(tree: str) -> completion.Look:
 
 def run_missing(change: completion.Change, args: argparse.Namespace) -> None:
     """The steps of tier 1 this change needs, this computer can run and nothing here has passed yet."""
-    records, todo = completion.read_records(args.evidence_dir), []
+    ev_dir = evidence_dir_of(args)
+    records, todo = completion.read_records(ev_dir), []
     for gate in change.needs(args.all):
         for about in change.rules.forms(gate):
             if about.get("step") and about.get("system") in (None, platform.system()) and completion.of_steps(gate, about, records, change).status != PASS:
@@ -1289,13 +1520,14 @@ def run_missing(change: completion.Change, args: argparse.Namespace) -> None:
     todo = [step for step in dict.fromkeys(todo) if step != "win-ui-smoke" or args.exe]
     if todo:
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        out = args.evidence_dir / f"tier1-{platform.system()}-{stamp}.json"
+        out = ev_dir / f"tier1-{platform.system()}-{stamp}.json"
         cmd_tier1(argparse.Namespace(only=todo, exe=args.exe, app=None, keep=False, evidence_out=out))
 
 
 def receipt_of(args: argparse.Namespace) -> dict:
     if args.platform != "all" and args.stage != "release":
         raise SystemExit("--platform goes with --stage release: a change is done on both or not at all")
+    ev_dir = evidence_dir_of(args)
     change = completion.Change(ROOT, completion.start_of(args.base, ROOT), args.platform)
     needs = tier0 = None
     if args.needs:
@@ -1306,7 +1538,7 @@ def receipt_of(args: argparse.Namespace) -> dict:
             run_missing(change, args)
             if completion.tree_now(ROOT) != change.tree:
                 raise RuntimeError("도는 동안 파일이 바뀜: 다시 돌릴 것")
-    return completion.verify(change, records=completion.read_records(args.evidence_dir), author=args.author, tier0=tier0, needs=needs,
+    return completion.verify(change, records=completion.read_records(ev_dir), author=args.author, tier0=tier0, needs=needs,
                              trusted=os.environ.get("GITHUB_ACTIONS") == "true", system=platform.system(), everything=args.all, stage=args.stage,
                              expect=args.expect or (), opened=args.open or ())
 
@@ -1333,14 +1565,59 @@ def cmd_review(args: argparse.Namespace) -> int:
             raise SystemExit(f"{who!r}: an ID is one word")
     if completion.same_name(args.by, args.author):
         raise SystemExit(f"{args.by} wrote it: somebody else reviews it")
+    counts = None
+    if any(v is not None for v in (args.p0, args.p1, args.p2)):
+        p0, p1, p2 = (0 if v is None else v for v in (args.p0, args.p1, args.p2))
+        if min(p0, p1, p2) < 0:
+            raise SystemExit("finding counts (--p0/--p1/--p2) cannot be negative")
+        if args.verdict == "changes" and p0 == 0 and p1 == 0:
+            raise SystemExit("P0=0, P1=0 findings cannot request changes (P2 is non-blocking). Record --verdict approve and log P2s as follow-ups.")
+        if args.verdict == "approve" and (p0 > 0 or p1 > 0):
+            raise SystemExit("Cannot approve with blocking P0/P1 findings (--p0/--p1 > 0). Record --verdict changes instead.")
+        counts = {"p0": p0, "p1": p1, "p2": p2}
     tree = completion.tree_now(ROOT)
     made = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    record = {"schema_version": 1, "kind": "review", "tree": tree, "verdict": args.verdict, "reviewer": args.by, "author": args.author, "made": made, "note": without_home(args.note)}
-    file = args.evidence_dir / f"review-{tree[:12]}-{re.sub(r'[^0-9A-Za-z.-]', '_', args.by)}.json"
+    ev_dir = evidence_dir_of(args)
+    change = None
+    try:
+        change = completion.Change(ROOT, completion.start_of(args.base or "origin/main", ROOT))
+    except LookupError:
+        pass
+    record = {
+        "schema_version": 1, "kind": "review", "tree": tree, "verdict": args.verdict,
+        "reviewer": args.by, "author": args.author, "made": made, "note": without_home(args.note),
+        **({"base": change.began} if change is not None else {}),
+        **({"counts": counts} if counts is not None else {}),
+    }
+    file = ev_dir / f"review-{tree[:12]}-{re.sub(r'[^0-9A-Za-z.-]', '_', args.by)}.json"
     write_json(file, record)
+    if args.verdict == "changes" and change is not None:
+        said = completion.said_in_commits(change.began, change.head, ROOT)
+        timeline = completion.with_records(said, completion.read_records(ev_dir), change)
+        review_look = completion.of_review(timeline, args.author, change)
+        loop = completion.review_loop(timeline, change, change.rules.limits(), review_look)
+        if loop["stop"]:
+            print(f"LOOP_STOP: {'; '.join(loop['reasons'])} — stop autonomous fixes and escalate to the owner (defer non-P0 / authorize one targeted round / split scope).")
     print(f"review: {file.name}. CI reads only the message of a commit in the change (git commit --allow-empty will do), with this line:")
     print(f"Reviewed-Tree: {tree} {args.verdict} by={args.by} author={args.author}")
     return OK
+
+
+def cmd_loop_status(args: argparse.Namespace) -> int:
+    ev_dir = evidence_dir_of(args)
+    change = completion.Change(ROOT, completion.start_of(args.base, ROOT))
+    said = completion.said_in_commits(change.began, change.head, ROOT)
+    timeline = completion.with_records(said, completion.read_records(ev_dir), change)
+    review_look = completion.of_review(timeline, args.author, change)
+    loop = completion.review_loop(timeline, change, change.rules.limits(), review_look)
+    scope = "prior_blockers_and_fix_delta_only" if loop["rounds"] >= 1 else "full_diff"
+    verdict = "STOP" if loop["stop"] else "OK"
+    print(f"review-loop: {verdict}  rounds={loop['rounds']}/{loop['limit']}  oscillated={str(loop['oscillated']).lower()}  next_review_scope={scope}")
+    if loop["stop"]:
+        for reason in loop["reasons"]:
+            print(f"  reason: {reason}")
+        print("  owner_decision_options: defer_non_p0_and_approve, authorize_one_targeted_round, split_or_revert_scope")
+    return LOOP_STOP if loop["stop"] else OK
 
 
 def add_answer(change: completion.Change, record: dict) -> int:
@@ -1365,7 +1642,7 @@ def cmd_ack(args: argparse.Namespace) -> int:
         if not args.file:
             raise SystemExit(f"{args.gate} is answered with the qa-result.json of scripts/qa-win-live.ps1 (--file)")
         result = json.loads(args.file.read_text(encoding="utf-8-sig"))
-        problems = completion.live_qa_problems(args.gate, result)
+        problems = completion.live_qa_problems(args.gate, result, required_steps=live_qa_required_steps(ROOT))
         if not problems and not completion.is_commit(result["git_commit"], ROOT):
             problems = [f"it is of {result['git_commit'][:12]}, and that is no commit of this repository"]
         if not problems:
@@ -1434,7 +1711,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.set_defaults(run=cmd_plan)
     p = verify = sub.add_parser("verify-done", help="the receipt: whether this change may be called done")
     p.add_argument("--base", help=f"{base} (default: origin/main; --stage release has none, and has to be told)")
-    p.add_argument("--evidence-dir", type=Path, default=EVIDENCE_FOLDER)
+    p.add_argument("--evidence-dir", type=Path, default=None)
     p.add_argument("--run", dest="run_first", action="store_true", help="first run what is missing and this computer can run")
     p.add_argument("--exe", type=Path, help="Windows, with --run: the AfterTake.exe of a bundle made from HEAD")
     p.add_argument("--stage", choices=["done", "release"], default="done", help="release: the owner's answers since the last release, none of them put off")
@@ -1452,8 +1729,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--by", required=True, metavar="ID")
     p.add_argument("--author", required=True, metavar="ID")
     p.add_argument("--note", default="")
-    p.add_argument("--evidence-dir", type=Path, default=EVIDENCE_FOLDER)
+    p.add_argument("--p0", type=int, default=None, help="number of P0 findings")
+    p.add_argument("--p1", type=int, default=None, help="number of P1 findings")
+    p.add_argument("--p2", type=int, default=None, help="number of P2 findings")
+    p.add_argument("--base", default=None, help="where the change began (for scoping and loop check)")
+    p.add_argument("--evidence-dir", type=Path, default=None)
     p.set_defaults(run=cmd_review)
+    p = sub.add_parser("loop-status", help="check review-fix round limit and oscillation (exit 4 on STOP)")
+    p.add_argument("--base", default="origin/main", help=base)
+    p.add_argument("--evidence-dir", type=Path, default=None)
+    p.add_argument("--author", default="", help="who wrote the change")
+    p.set_defaults(run=cmd_loop_status)
     p = sub.add_parser("ack", help="the owner looked at it or listened to it, and it is fine")
     p.add_argument("gate")
     p.add_argument("--note", required=True)

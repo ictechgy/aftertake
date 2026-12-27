@@ -84,6 +84,40 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           python3 scripts/harness.py verify-done --base auto --needs "$NEEDS" --receipt-out build/receipt/receipt.json --markdown "$GITHUB_STEP_SUMMARY"
+      - name: Cross-check judge changes against base
+        run: |
+          python3 -c '
+          import subprocess, sys, tempfile
+          from pathlib import Path
+          root = Path(".").resolve()
+          sys.path.insert(0, str(root / "scripts"))
+          import completion as cur
+          start = cur.start_of("auto", root)
+          began = cur.began(start.base, cur.commit_of("HEAD", root), root)
+          if began == cur.EMPTY_TREE:
+              sys.exit(0)
+          judge_files = ("scripts/harness.py", "scripts/completion.py", "scripts/fewer.py", "scripts/render.py", ".github/workflows/ci.yml")
+          changed = cur.changed_files(cur.tree_of(began, root), cur.tree_of("HEAD", root), root)
+          if not any(f in judge_files for f in changed):
+              sys.exit(0)
+          with tempfile.TemporaryDirectory(prefix="aftertake-base-judge-") as tmp:
+              tmp_path = Path(tmp)
+              for name in ("harness.py", "completion.py", "fewer.py", "render.py"):
+                  text = cur.text_at(cur.tree_of(began, root), f"scripts/{name}", root)
+                  if text is not None:
+                      (tmp_path / name).write_text(text, encoding="utf-8")
+              if not (tmp_path / "completion.py").is_file():
+                  sys.exit(0)
+              sys.path.insert(0, str(tmp_path))
+              sys.modules.pop("completion", None)
+              sys.modules.pop("fewer", None)
+              import completion as base_c
+              base_change = base_c.Change(root, start)
+              said = base_c.said_in_commits(base_change.began, base_change.head, root)
+              look = base_c.of_review(said, "", base_change)
+              print(f"base-judge review check: {look.status} ({look.why})")
+              sys.exit(0 if look.status == base_c.PASS else 1)
+          '
       - uses: actions/upload-artifact@v4
         if: always()
         with:
