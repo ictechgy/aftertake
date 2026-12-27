@@ -1529,9 +1529,11 @@ impl SongApp {
             .collect();
         let root_for_check = has_files.then(|| self.root.clone()).flatten();
         let mut added: Vec<String> = Vec::new();
+        let mut to_bump: Vec<String> = Vec::new();
         let mut skipped_chosen = false;
         let wrote = match self.mutate_settings_checked(|disk| {
             added.clear();
+            to_bump.clear();
             skipped_chosen = false;
             let disk_marks = match root_for_check.as_deref() {
                 Some(root) => super::file_tx::read_marks_file_under_lock(root)?,
@@ -1550,14 +1552,17 @@ impl SongApp {
                     list.push(id.clone());
                     added.push(id.clone());
                 }
+                to_bump.push(id.clone());
             }
             if list.is_empty() {
                 disk.archived_candidates = None;
             }
-            for id in &added {
+            let mut token_bumped = false;
+            for id in &to_bump {
                 super::file_tx::set_archive_token(disk, id);
+                token_bumped = true;
             }
-            Ok(!added.is_empty())
+            Ok(!added.is_empty() || token_bumped)
         }) {
             Ok(w) => w,
             Err(e) => {
@@ -1602,10 +1607,16 @@ impl SongApp {
         let has_files = self.files.is_some();
         let root_for_check = has_files.then(|| self.root.clone()).flatten();
         let mem_marks = self.marks.clone();
+        let retired: Vec<(String, Option<String>)> = unique
+            .iter()
+            .filter_map(|cid| self.pending_unarchive.remove_entry(cid.as_str()))
+            .collect();
         let mut added: Vec<String> = Vec::new();
+        let mut to_bump: Vec<String> = Vec::new();
         let mut skipped_chosen = false;
         let wrote = match self.mutate_settings_checked(|disk| {
             added.clear();
+            to_bump.clear();
             rejections.clear();
             skipped_chosen = false;
             let disk_marks = match root_for_check.as_deref() {
@@ -1631,30 +1642,39 @@ impl SongApp {
                     list.push(cid.clone());
                     added.push(cid.clone());
                 }
+                to_bump.push(cid.clone());
             }
             if list.is_empty() {
                 disk.archived_candidates = None;
             }
-            for cid in &added {
+            for cid in &to_bump {
                 super::file_tx::set_archive_token(disk, cid);
             }
-            Ok(!added.is_empty())
+            Ok(!added.is_empty() || !to_bump.is_empty())
         }) {
             Ok(w) => w,
             Err(crate::error::CoreError::Decode { ref file, .. }
                 | crate::error::CoreError::UnsupportedSchemaVersion { ref file, .. })
                 if file == "marks.json" =>
             {
+                for (cid, tok) in retired {
+                    self.pending_unarchive.insert(cid, tok);
+                }
                 return Err("marks_unreadable");
             }
-            Err(_) => return Err("settings_write_failed"),
+            Err(_) => {
+                for (cid, tok) in retired {
+                    self.pending_unarchive.insert(cid, tok);
+                }
+                return Err("settings_write_failed");
+            }
         };
         if skipped_chosen {
             self.reconcile_marks_from_disk();
         }
-        for cid in &unique {
-            if !rejections.contains_key(cid) {
-                self.pending_unarchive.remove(cid);
+        for (cid, tok) in retired {
+            if rejections.contains_key(&cid) {
+                self.pending_unarchive.insert(cid, tok);
             }
         }
         if wrote && !added.is_empty() {

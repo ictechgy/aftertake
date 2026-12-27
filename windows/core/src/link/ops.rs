@@ -1414,6 +1414,40 @@ mod tests {
             assert!(res3.is_err());
             assert!(archived_in(&root3).is_empty());
         }
+
+        // (d) Already-archived candidate with a pending unarchive retry: explicit Link archive bumps token,
+        // retires the retry before trailing retries run, and keeps the candidate archived.
+        let root4 = temp.path().join("song-idempotent-archive");
+        write_link_project(&root4, vec![make_link_test_mark("a", 0.1, 0.2, "")]);
+        std::fs::create_dir_all(root4.join("candidates")).unwrap();
+        std::fs::write(root4.join("candidates/ca.wav"), b"wav").unwrap();
+        ProjectFiles::new(&root4)
+            .write(
+                "candidates.json",
+                &serde_json::json!({"schema_version":1,"candidates":[{"id":"ca","mark_id":"a","file":"candidates/ca.wav","label":"Fix","created":iso::now()}]}),
+            )
+            .unwrap();
+        std::fs::write(
+            root4.join("app.json"),
+            br#"{"schema_version":1,"lyrics_offset":0.0,"archived_candidates":["ca"],"archive_tokens":{"ca":"old-tok"}}"#,
+        )
+        .unwrap();
+        let mut app4 = SongApp::new();
+        let mut deck4 = crate::app::test_support::deck();
+        app4.open(&root4, &mut deck4).unwrap();
+        app4.pending_unarchive.insert("ca".into(), Some("old-tok".into()));
+        let req4: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [{"op_id": "arch-idemp", "type": "archive_candidate", "mark_id": "a", "candidate_id": "ca"}]
+        }))
+        .unwrap();
+        let res4 = apply_open(&mut app4, &mut deck4, &root4, &req4, false).unwrap();
+        assert_eq!(res4.response.receipts[0].status, "applied");
+        assert!(!app4.pending_unarchive.contains_key("ca"));
+        assert!(archived_in(&root4).contains("ca"));
+        let disk4: AppSettingsFile = ProjectFiles::new(&root4).read("app.json").unwrap();
+        let tok4 = crate::app::file_tx::archive_token_of(&disk4, "ca");
+        assert!(tok4.is_some() && tok4.as_deref() != Some("old-tok"), "expected fresh archive token: {tok4:?}");
     }
 
     #[test]
