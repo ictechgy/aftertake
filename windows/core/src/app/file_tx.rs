@@ -282,6 +282,7 @@ fn publish_create_exclusive(path: &Path, tmp: &Path) -> Result<PublishOutcome> {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn check_nested_swap_backup(bak: &Path, expected_bak: &[u8]) -> io::Result<()> {
     match fs::read(bak) {
         Ok(after_fwd) if after_fwd == expected_bak => Ok(()),
