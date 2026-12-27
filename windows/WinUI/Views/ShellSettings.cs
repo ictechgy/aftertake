@@ -234,19 +234,21 @@ public sealed partial class MainWindow
         var langBox = new ComboBox
         {
             ItemsSource = langChoices.Select(x => x.Item2).ToArray(),
-            SelectedIndex = Math.Max(0, Array.FindIndex(langChoices, x => x.Code == _prefs.Language)),
+            SelectedIndex = Math.Max(0, Array.FindIndex(langChoices, x => x.Item1 == _prefs.Language)),
             MinWidth = 170,
         };
         AutomationProperties.SetName(langBox, T("언어"));
         langBox.SelectionChanged += (_, _) =>
         {
             if (syncing || langBox.SelectedIndex < 0) return;
-            SwitchLanguage(langChoices[langBox.SelectedIndex].Code);
+            SwitchLanguage(langChoices[langBox.SelectedIndex].Item1);
         };
 
         FrameworkElement SettingRow(string title, string detail, FrameworkElement control) =>
             Across(12,
-                (Column(2, Label(title, 13.5, true), Label(detail, 12, color: "AfterTakeSubBrush")), -1),
+                (string.IsNullOrEmpty(detail)
+                    ? (FrameworkElement)Label(title, 13.5, true)
+                    : Column(2, Label(title, 13.5, true), Label(detail, 12, color: "AfterTakeSubBrush")), -1),
                 (control, 0));
 
         var content = Column(16,
@@ -255,7 +257,7 @@ public sealed partial class MainWindow
                 StudioCard(Column(12,
                     SettingRow(T("화면 테마"), T("라이트, 다크, 또는 Windows 시스템 설정을 따라가요."), themeSeg),
                     new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") },
-                    SettingRow(T("언어"), T("언어"), langBox)), 14)));
+                    SettingRow(T("언어"), "", langBox)), 14)));
 
         if (_viewKind == WorkbenchView.Song && _projectDir is not null)
         {
