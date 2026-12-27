@@ -58,7 +58,7 @@ def parts(r: dict) -> list:
         ("CI에 남음", [f"{job}: {', '.join(gates)}" for job, gates in jobs.items()]),
         ("약해진 것", r["weaker"]),
         ("SOFT 주인", [f"{s['gate']}: {s['status']} ({s['why']})" for s in owner]),
-        ("SOFT WARN", [f"{s['gate']}: {s['why']}" for s in r["soft"] if s["status"] == "WARN"]),
+        ("SOFT WARN", [f"{s['gate']}: {s['why']}" for s in r["soft"] if s["status"] == "WARN" and not (stop_rows and s["gate"] == "review-loop")]),
         ("확인 안 된 것", limits(r)),
     ) if rows]
 

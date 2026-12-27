@@ -78,46 +78,159 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Cross-check judge changes against base
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 -I -c '
+          import json, os, re, subprocess, sys, tempfile
+          from pathlib import Path
+
+          EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+          POLICY_PATH = "contract/product/completion-policy.json"
+          JUDGE_FALLBACK = (
+              "scripts/harness.py", "scripts/completion.py", "scripts/fewer.py", "scripts/render.py",
+              "scripts/lint-winui-xaml-safety.py", "scripts/mac-ui-smoke.py", "scripts/qa-win-live.ps1",
+              "scripts/sync-strings.sh", "scripts/check-core-exports.py",
+              POLICY_PATH, ".github/**", ".githooks/**",
+          )
+          root = Path(".").resolve()
+
+          def git(*args):
+              env = {k: v for k, v in os.environ.items() if not re.match(r"GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|COMMON_DIR|PREFIX|NAMESPACE)$", k)}
+              done = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=str(root), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              if done.returncode != 0:
+                  err = done.stderr.decode("utf-8", "replace").strip() or done.returncode
+                  raise LookupError(f"git {args}: {err}")
+              return done.stdout
+
+          def commit_of(ref):
+              return ref if ref == EMPTY_TREE else git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}").decode("ascii").strip()
+
+          def tree_of(ref):
+              return ref if ref == EMPTY_TREE else git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{tree}}").decode("ascii").strip()
+
+          def is_part_of(one, other):
+              try:
+                  git("merge-base", "--is-ancestor", commit_of(one), other)
+                  return True
+              except LookupError:
+                  return False
+
+          def blob_text(tree, path):
+              try:
+                  return git("cat-file", "blob", f"{tree}:{path}").decode("utf-8", "replace")
+              except LookupError:
+                  return None
+
+          def glob_re(pattern):
+              words = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}
+              return re.compile("".join(words.get(p, re.escape(p)) for p in re.split(r"(\*\*/|\*\*|\*)", pattern)) + r"\Z")
+
+          def judge_spec(text):
+              try:
+                  data = json.loads(text or "{}")
+              except ValueError:
+                  return (), ()
+              j = ((data.get("classes") or {}).get("judge") or {}) if isinstance(data, dict) else {}
+              return tuple(j.get("paths") or ()), tuple(j.get("not") or ())
+
+          def fail_receipt(problem, receipt=None, head="", tree="", base=""):
+              out = Path("build/receipt/receipt.json")
+              out.parent.mkdir(parents=True, exist_ok=True)
+              if receipt is None:
+                  receipt = {
+                      "schema_version": 1, "kind": "receipt", "verdict": "FAIL", "stage": "done", "platform": "all",
+                      "issuer": "ci", "git_head": head, "tree": tree, "committed": True, "base": base,
+                      "changed_files": 0, "classes": [], "left_to_ci": [], "soft": [], "weaker": [], "open": [],
+                      "hard": [{"gate": "base-judge", "status": "fail", "why": problem}],
+                      "ci_run": os.environ.get("GITHUB_RUN_ID"), "exit_code": 1,
+                  }
+              out.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+              summary = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary:
+                  verdict = receipt.get("verdict", "FAIL")
+                  with open(summary, "a", encoding="utf-8", newline="\n") as f:
+                      f.write(f"### {verdict} · base-judge cross-check\n\n{problem}\n")
+              print(f"base-judge cross-check FAIL: {problem}")
+              sys.exit(1)
+
+          head = ""
+          head_tree = ""
+          began = ""
+          try:
+              env = os.environ
+              head = commit_of("HEAD")
+              head_tree = tree_of(head)
+              event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8")) if env.get("GITHUB_EVENT_PATH") else {}
+              name = env.get("GITHUB_EVENT_NAME", "")
+              if name.startswith("pull_request"):
+                  base = commit_of(event["pull_request"]["base"]["sha"])
+              elif env.get("GITHUB_REF") != "refs/heads/main":
+                  main = commit_of("origin/main")
+                  base = EMPTY_TREE if (env.get("GITHUB_REF") and is_part_of("HEAD", main)) else main
+              else:
+                  before = str(event.get("before") or "") if name == "push" else ""
+                  base = commit_of(before) if (before.strip("0") and is_part_of(before, "HEAD")) else EMPTY_TREE
+              began = base if base == EMPTY_TREE else git("merge-base", base, head).decode("ascii").strip()
+              if began == EMPTY_TREE:
+                  sys.exit(0)
+              began_tree = tree_of(began)
+              raw_diff = git("diff", "--name-only", "--no-renames", "-z", began_tree, head_tree, "--")
+              changed = [f for f in raw_diff.decode("utf-8", "replace").split("\0") if f]
+              base_policy_text = blob_text(began_tree, POLICY_PATH)
+              head_policy_text = blob_text(head_tree, POLICY_PATH)
+              base_p, base_n = judge_spec(base_policy_text)
+              head_p, head_n = judge_spec(head_policy_text)
+              def is_judge(path):
+                  if any(glob_re(p).match(path) for p in JUDGE_FALLBACK):
+                      return True
+                  if any(glob_re(p).match(path) for p in base_p) and not any(glob_re(p).match(path) for p in base_n):
+                      return True
+                  if any(glob_re(p).match(path) for p in head_p) and not any(glob_re(p).match(path) for p in head_n):
+                      return True
+                  return False
+              if not any(is_judge(f) for f in changed):
+                  sys.exit(0)
+              if base_policy_text is None:
+                  sys.exit(0)
+              with tempfile.TemporaryDirectory(prefix="aftertake-base-judge-") as tmp:
+                  tmp_path = Path(tmp)
+                  for fname in ("completion.py", "fewer.py", "render.py", "harness.py"):
+                      text = blob_text(began_tree, f"scripts/{fname}")
+                      if text is not None:
+                          (tmp_path / fname).write_text(text, encoding="utf-8")
+                  for required in ("completion.py", "fewer.py"):
+                      if not (tmp_path / required).is_file():
+                          fail_receipt(f"base scripts/{required} missing while base {POLICY_PATH} exists", head=head, tree=head_tree, base=began)
+                  sys.path.insert(0, str(tmp_path))
+                  import completion as base_c
+                  base_start = base_c.start_of("auto", root)
+                  base_change = base_c.Change(root, base_start)
+                  said = base_c.said_in_commits(base_change.began, base_change.head, root)
+                  look = base_c.of_review(said, "", base_change)
+                  needs_raw = env.get("NEEDS", "")
+                  base_receipt = base_c.verify(base_change, needs=json.loads(needs_raw), trusted=True) if needs_raw else None
+                  if look.status != base_c.PASS:
+                      fail_receipt(f"base-judge review check: {look.status} ({look.why})", receipt=base_receipt if (base_receipt and base_receipt.get("verdict") != "DONE") else None, head=head, tree=head_tree, base=began)
+                  if base_receipt is not None and base_receipt.get("verdict") != "DONE":
+                      base_verdict = base_receipt.get("verdict")
+                      fail_receipt(f"base-judge verify verdict: {base_verdict}", receipt=base_receipt, head=head, tree=head_tree, base=began)
+                  print(f"base-judge cross-check: PASS ({look.why})")
+                  sys.exit(0)
+          except (Exception, SystemExit) as exc:
+              if isinstance(exc, SystemExit) and exc.code == 0:
+                  raise
+              if isinstance(exc, SystemExit) and exc.code == 1 and Path("build/receipt/receipt.json").is_file():
+                  raise
+              fail_receipt(f"{type(exc).__name__}: {exc}", head=head, tree=head_tree, base=began)
+          '
       # DONE is exit 0. INCOMPLETE (3) and FAIL (1) are red, and the receipt says why
       - name: The receipt
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           python3 scripts/harness.py verify-done --base auto --needs "$NEEDS" --receipt-out build/receipt/receipt.json --markdown "$GITHUB_STEP_SUMMARY"
-      - name: Cross-check judge changes against base
-        run: |
-          python3 -c '
-          import subprocess, sys, tempfile
-          from pathlib import Path
-          root = Path(".").resolve()
-          sys.path.insert(0, str(root / "scripts"))
-          import completion as cur
-          start = cur.start_of("auto", root)
-          began = cur.began(start.base, cur.commit_of("HEAD", root), root)
-          if began == cur.EMPTY_TREE:
-              sys.exit(0)
-          judge_files = ("scripts/harness.py", "scripts/completion.py", "scripts/fewer.py", "scripts/render.py", ".github/workflows/ci.yml")
-          changed = cur.changed_files(cur.tree_of(began, root), cur.tree_of("HEAD", root), root)
-          if not any(f in judge_files for f in changed):
-              sys.exit(0)
-          with tempfile.TemporaryDirectory(prefix="aftertake-base-judge-") as tmp:
-              tmp_path = Path(tmp)
-              for name in ("harness.py", "completion.py", "fewer.py", "render.py"):
-                  text = cur.text_at(cur.tree_of(began, root), f"scripts/{name}", root)
-                  if text is not None:
-                      (tmp_path / name).write_text(text, encoding="utf-8")
-              if not (tmp_path / "completion.py").is_file():
-                  sys.exit(0)
-              sys.path.insert(0, str(tmp_path))
-              sys.modules.pop("completion", None)
-              sys.modules.pop("fewer", None)
-              import completion as base_c
-              base_change = base_c.Change(root, start)
-              said = base_c.said_in_commits(base_change.began, base_change.head, root)
-              look = base_c.of_review(said, "", base_change)
-              print(f"base-judge review check: {look.status} ({look.why})")
-              sys.exit(0 if look.status == base_c.PASS else 1)
-          '
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -630,6 +630,15 @@ def tree_of(ref: str, root: Path) -> str:
     return named(ref, "tree", root)
 
 
+def branch_of(root: Path) -> str:
+    """Current branch name, or empty string when detached or unavailable."""
+    try:
+        name = say("rev-parse", "--abbrev-ref", "HEAD", root=root)
+    except LookupError:
+        return ""
+    return "" if not name or name == "HEAD" else name
+
+
 def is_commit(name: object, root: Path) -> bool:
     """The full name of a commit that is here. Of a tree's name git would also say which tree it is."""
     try:
@@ -887,6 +896,8 @@ def weaker_product(name: str, old: dict, new: dict) -> list[str]:
         for feature in old.get("features", []):
             fid = feature["id"]
             now_f = now.get(fid, {})
+            old_files = feature.get("files") or {}
+            now_files = (now_f.get("files") or {}) if now_f else {}
             for side in ("mac", "windows"):
                 was, is_now = feature[side]["status"], now_f.get(side, {}).get("status")
                 if is_now is None or RANK.get(is_now, 0) < RANK[was]:
@@ -895,16 +906,55 @@ def weaker_product(name: str, old: dict, new: dict) -> list[str]:
                 if old_anchors and now_f:
                     now_anchors = set(now_f.get(side, {}).get("anchors") or [])
                     found += [f"{fid} ({side}) anchor {a} 빠짐" for a in sorted(old_anchors - now_anchors)]
+                if now_f and old_files.get(side):
+                    now_side_globs = set(now_files.get(side) or [])
+                    found += [f"{fid} ({side}) files glob {g} 빠짐" for g in old_files[side] if g not in now_side_globs]
             if now_f:
                 now_claims = set(now_f.get("claims") or [])
                 found += [f"{fid}: claim {cl} 빠짐" for cl in feature.get("claims") or [] if cl not in now_claims]
         old_parity, new_parity = old.get("parity") or {}, new.get("parity") or {}
-        old_consts = {e.get("name") for e in (old_parity.get("timeline_layout") or {}).get("constants") or [] if e.get("name")}
-        new_consts = {e.get("name") for e in (new_parity.get("timeline_layout") or {}).get("constants") or [] if e.get("name")}
-        found += [f"layout 상수 {n} 빠짐" for n in sorted(old_consts - new_consts)]
-        old_pairs = {(p.get("mac"), p.get("windows")) for p in (old_parity.get("sheets_and_dialogs") or {}).get("pairs") or []}
-        new_pairs = {(p.get("mac"), p.get("windows")) for p in (new_parity.get("sheets_and_dialogs") or {}).get("pairs") or []}
-        found += [f"sheet/dialog 대응 {m} <-> {w} 빠짐" for m, w in sorted(old_pairs - new_pairs)]
+        old_shell, new_shell = old_parity.get("shell_surfaces") or {}, new_parity.get("shell_surfaces") or {}
+        for sid, old_entry in old_shell.items():
+            now_entry = new_shell.get(sid)
+            if not isinstance(now_entry, dict):
+                found.append(f"parity.shell_surfaces.{sid} 없어짐")
+                continue
+            for side in ("mac", "windows"):
+                now_side_globs = set(now_entry.get(side) or [])
+                found += [f"parity.shell_surfaces.{sid} ({side}) glob {g} 빠짐" for g in (old_entry or {}).get(side) or [] if g not in now_side_globs]
+        old_tl, new_tl = old_parity.get("timeline_layout") or {}, new_parity.get("timeline_layout") or {}
+        if old_tl and not new_tl:
+            found.append("parity.timeline_layout 없어짐")
+        elif old_tl:
+            old_tl_files, new_tl_files = old_tl.get("files") or {}, new_tl.get("files") or {}
+            for lang in sorted({*old_tl_files, *new_tl_files}):
+                if old_tl_files.get(lang) != new_tl_files.get(lang):
+                    found.append(f"layout files.{lang} 바뀜 ({show(old_tl_files.get(lang))} → {show(new_tl_files.get(lang))})")
+            old_consts = {e.get("name"): e for e in old_tl.get("constants") or [] if e.get("name")}
+            new_consts = {e.get("name"): e for e in new_tl.get("constants") or [] if e.get("name")}
+            found += [f"layout 상수 {n} 빠짐" for n in sorted(set(old_consts) - set(new_consts))]
+            for cname in sorted(set(old_consts) & set(new_consts)):
+                old_e, new_e = old_consts[cname], new_consts[cname]
+                for lang in ("swift", "rust", "csharp"):
+                    if old_e.get(lang) != new_e.get(lang):
+                        found.append(f"layout 상수 {cname} ({lang}) 기호 바뀜 ({show(old_e.get(lang))} → {show(new_e.get(lang))})")
+        old_sd, new_sd = old_parity.get("sheets_and_dialogs") or {}, new_parity.get("sheets_and_dialogs") or {}
+        if old_sd and not new_sd:
+            found.append("parity.sheets_and_dialogs 없어짐")
+        elif old_sd:
+            for key in ("mac_sheets_dir", "mac_ui_root", "win_dialogs_dir"):
+                if old_sd.get(key) != new_sd.get(key):
+                    found.append(f"sheets_and_dialogs.{key} 바뀜 ({show(old_sd.get(key))} → {show(new_sd.get(key))})")
+            old_pairs = {(p.get("mac"), p.get("windows")) for p in old_sd.get("pairs") or []}
+            new_pairs = {(p.get("mac"), p.get("windows")) for p in new_sd.get("pairs") or []}
+            found += [f"sheet/dialog 대응 {m} <-> {w} 빠짐" for m, w in sorted(old_pairs - new_pairs)]
+            old_diff = {(e.get("side"), e.get("path")): e.get("counterpart") for e in old_sd.get("allowed_differences") or []}
+            new_diff = {(e.get("side"), e.get("path")): e.get("counterpart") for e in new_sd.get("allowed_differences") or []}
+            for key in sorted(set(new_diff) - set(old_diff)):
+                found.append(f"sheet/dialog 예외 추가됨 ({key[0]}:{key[1]})")
+            for key in sorted(set(old_diff) & set(new_diff)):
+                if old_diff[key] != new_diff[key]:
+                    found.append(f"sheet/dialog 예외 counterpart 바뀜 ({key[0]}:{key[1]})")
     elif name == "invariants":
         now = {i["id"]: i for i in new.get("invariants", [])}
         for rule in old.get("invariants", []):
@@ -982,7 +1032,7 @@ class Change:
 
     def __init__(self, root: Path, start: Start, platform: str = "all"):
         self.root, self.start, self.platform = root, start, platform
-        self.tree, self.head = tree_now(root), commit_of("HEAD", root)
+        self.tree, self.head, self.branch = tree_now(root), commit_of("HEAD", root), branch_of(root)
         self.began = began(start.base, self.head, root)
         policies = [spec(text_at(ref, POLICY, root)) for ref in (self.tree, self.began, start.base)]
         self.had_policy = bool(policies[1])
@@ -1146,20 +1196,30 @@ def said_in_commits(base: str, head: str, root: Path) -> list[dict]:
 
 
 def relevant_local_record(record: dict, change: Change, valid_trees: set[str]) -> bool:
-    """Keep a local review record only if it belongs to this change (never let stale branch reviews block unrelated work)."""
-    rec_base = record.get("base")
-    if isinstance(rec_base, str) and rec_base:
-        return rec_base == change.began
+    """Keep a local review record only if it belongs to this change (never cross sibling branches, never drop exact-tree rejections after rebase)."""
     rec_tree = str(record.get("tree") or "")
-    if rec_tree in valid_trees:
+    if rec_tree and rec_tree in valid_trees:
         return True
     if not FIXED.match(rec_tree):
         return False
-    try:
-        diff = set(changed_files(tree_of(change.began, change.root), rec_tree, change.root))
-    except LookupError:
+    rec_branch = record.get("branch")
+    if isinstance(rec_branch, str) and rec_branch and change.branch and rec_branch != change.branch:
         return False
-    return bool(diff) and diff <= set(change.changed)
+    rec_base = record.get("base")
+    has_base = isinstance(rec_base, str) and bool(rec_base)
+    if has_base and rec_base != change.began:
+        return False
+    rec_changed = record.get("changed")
+    if isinstance(rec_changed, list) and all(isinstance(p, str) for p in rec_changed):
+        diff = set(rec_changed)
+    else:
+        try:
+            diff = set(changed_files(tree_of(change.began, change.root), rec_tree, change.root))
+        except LookupError:
+            return False
+    if not diff:
+        return False
+    return bool(diff & set(change.changed)) if has_base else diff <= set(change.changed)
 
 
 def with_records(said: list[dict], records: Iterable[dict], change: Optional[Change] = None) -> list[dict]:
@@ -1174,37 +1234,48 @@ def with_records(said: list[dict], records: Iterable[dict], change: Optional[Cha
 
 
 def review_loop(said: list[dict], change: Change, limits: dict[str, int], review: Optional[Look] = None, release: bool = False) -> dict:
-    """Count distinct rejected review trees and detect oscillation (without churn ceremony or permanent owner lockout)."""
+    """Count distinct rejected review trees and detect true oscillation (returning to a rejected tree after moving away)."""
     round_limit = limits.get("review_rounds", 3)
     if release:
         return {"rounds": 0, "limit": round_limit, "oscillated": False, "stop": False, "reasons": []}
     seen_reviews: set[tuple[str, str, str]] = set()
+    states: list[str] = []
+    first_rejected_pos: dict[str, int] = {}
     rejected_trees: list[str] = []
-    commit_trees = [e["tree"] for e in said if e["kind"] == "commit"]
-    current_tree = change.tree
-    for r in said:
-        if r["kind"] != "review":
+
+    def push_state(tree: str) -> int:
+        if not states or states[-1] != tree:
+            states.append(tree)
+        return len(states) - 1
+
+    for e in said:
+        if e["kind"] == "commit":
+            push_state(e["tree"])
             continue
-        reviewer = str(r.get("reviewer") or "")
+        if e["kind"] != "review":
+            continue
+        reviewer = str(e.get("reviewer") or "")
         key = re.sub(r"[\W_]", "", reviewer.casefold())
-        verdict = str(r.get("verdict") or "")
+        verdict = str(e.get("verdict") or "")
         if verdict != "changes" or not key:
             continue
-        rtree = str(r.get("tree") or "")
+        rtree = str(e.get("tree") or "")
         if not FIXED.match(rtree):
-            rtree = commit_trees[-1] if commit_trees else current_tree
+            rtree = states[-1] if states else change.tree
         dedupe = (rtree, key, verdict)
         if dedupe in seen_reviews:
             continue
         seen_reviews.add(dedupe)
-        if not rejected_trees or rejected_trees[-1] != rtree:
+        if e.get("here") or rtree not in states:
+            pos = push_state(rtree)
+        else:
+            pos = len(states) - 1 - states[::-1].index(rtree)
+        first_rejected_pos.setdefault(rtree, pos)
+        if rtree not in rejected_trees:
             rejected_trees.append(rtree)
-    oscillated = len(rejected_trees) != len(set(rejected_trees))
-    if not oscillated and len(rejected_trees) >= 1 and current_tree in set(rejected_trees):
-        last_pos = max(i for i, t in enumerate(rejected_trees) if t == current_tree)
-        # Returning to an earlier rejected tree after an intervening commit or rejected tree.
-        if last_pos < len(rejected_trees) - 1 or (commit_trees and commit_trees[-1] != current_tree):
-            oscillated = True
+
+    push_state(change.tree)
+    oscillated = any(t in states[pos + 1:] for t, pos in first_rejected_pos.items())
     rounds = len(rejected_trees)
     reasons: list[str] = []
     if rounds >= round_limit:
@@ -1342,27 +1413,169 @@ def live_qa_problems(gate: str, result: object, required_steps: Iterable[str] = 
     return found
 
 
+def _strip_ps_comments(text: str) -> str:
+    """Replace PowerShell comments (<#...#> and #...) outside quotes with spaces while preserving newlines."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "<" and i + 1 < n and text[i + 1] == "#":
+            end = text.find("#>", i + 2)
+            stop = n if end < 0 else end + 2
+            out.append("".join("\n" if c == "\n" else " " for c in text[i:stop]))
+            i = stop
+            continue
+        if ch == "#":
+            end = text.find("\n", i + 1)
+            stop = n if end < 0 else end
+            out.append(" " * (stop - i))
+            i = stop
+            continue
+        if ch == "'":
+            start = i
+            i += 1
+            while i < n:
+                if text[i] == "'":
+                    if i + 1 < n and text[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            out.append(text[start:i])
+            continue
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if text[i] == "`" and i + 1 < n:
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    if i + 1 < n and text[i + 1] == '"':
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            out.append(text[start:i])
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> Optional[list[str]]:
+    """Strictly parse $RequiredGuiSteps from scripts/qa-win-live.ps1 (None only when the script is absent)."""
+    rel = "scripts/qa-win-live.ps1"
+    if tree is not None:
+        text = text_at(tree, rel, root)
+        if text is None:
+            return None
+    else:
+        path = root / rel
+        if not path.is_file():
+            return None
+        text = path.read_text(encoding="utf-8-sig")
+    cleaned = _strip_ps_comments(text.lstrip("\ufeff"))
+    match = re.search(r"(?m)^\s*\$RequiredGuiSteps\s*=\s*@\(", cleaned)
+    if match is None:
+        raise ValueError(f"{rel}: $RequiredGuiSteps declaration not found")
+    i, n = match.end(), len(cleaned)
+    items: list[str] = []
+    expect_item = True
+    closed = False
+    while i < n:
+        while i < n and cleaned[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        ch = cleaned[i]
+        if ch == ")":
+            closed = True
+            break
+        if expect_item:
+            if ch not in ("'", '"'):
+                raise ValueError(f"{rel}: $RequiredGuiSteps contains non-literal entry near {cleaned[i:i + 20]!r}")
+            quote = ch
+            i += 1
+            chars: list[str] = []
+            terminated = False
+            while i < n:
+                c = cleaned[i]
+                if quote == '"' and c == "`" and i + 1 < n:
+                    chars.append(cleaned[i + 1])
+                    i += 2
+                    continue
+                if c == quote:
+                    if i + 1 < n and cleaned[i + 1] == quote:
+                        chars.append(quote)
+                        i += 2
+                        continue
+                    i += 1
+                    terminated = True
+                    break
+                chars.append(c)
+                i += 1
+            if not terminated:
+                raise ValueError(f"{rel}: $RequiredGuiSteps has an unterminated string literal")
+            val = "".join(chars).strip()
+            if not val:
+                raise ValueError(f"{rel}: $RequiredGuiSteps contains a blank step id")
+            items.append(val)
+            expect_item = False
+        else:
+            if ch != ",":
+                raise ValueError(f"{rel}: $RequiredGuiSteps expected ',' near {cleaned[i:i + 20]!r}")
+            i += 1
+            expect_item = True
+    if not closed:
+        raise ValueError(f"{rel}: $RequiredGuiSteps declaration is unclosed")
+    if not items:
+        raise ValueError(f"{rel}: $RequiredGuiSteps is empty")
+    if len(set(items)) != len(items):
+        raise ValueError(f"{rel}: $RequiredGuiSteps contains duplicate step ids")
+    return items
+
+
 def proof_of(gate: str, name: str, sha: str, result: dict) -> dict:
     """What `ack --file` writes down of a result that passed. acks.json is public: hashes and counts, and none of the names, paths
     and rows that are in the file."""
     return {"file": name, "qa_sha256": sha, "commit": result["git_commit"], "exe_sha256": result["exe_sha256"], "app_sha256": result["app_sha256"],
             **{key: result[key] for key in LIVE_QA.get(gate, ("gui_status",))}, **{key: len(result[key]) for key in ("gui_passed", *NOT_PASSED)},
+            "gui_step_ids": sorted({step.split(".", 1)[0].strip() for step in result["gui_passed"]}),
             "crash_log_lines": result["crash_log_lines"]}
 
 
-def is_proof(gate: str, proof: object) -> bool:
+def is_proof(gate: str, proof: object, required_steps: Optional[Iterable[str]] = None) -> bool:
     """Whether that is all there, and says what a pass says. What it cannot say is that the file was ever there: the owner does."""
     if not isinstance(proof, dict):
         return False
     counts = {key: proof.get(key) for key in ("gui_passed", *NONE_OF)}
-    return bool(proof.get("file") and FIXED.match(str(proof.get("commit"))) and all(HASH.match(str(proof.get(key))) for key in ("qa_sha256", "exe_sha256", "app_sha256"))
-                and all(proof.get(key) == "PASS" for key in LIVE_QA.get(gate, ("gui_status",)))
-                and all(type(n) is int for n in counts.values()) and counts["gui_passed"] > 0 and not any(counts[key] for key in NONE_OF))
+    base_ok = bool(proof.get("file") and FIXED.match(str(proof.get("commit"))) and all(HASH.match(str(proof.get(key))) for key in ("qa_sha256", "exe_sha256", "app_sha256"))
+                   and all(proof.get(key) == "PASS" for key in LIVE_QA.get(gate, ("gui_status",)))
+                   and all(type(n) is int for n in counts.values()) and counts["gui_passed"] > 0 and not any(counts[key] for key in NONE_OF))
+    if not base_ok:
+        return False
+    if "gui_step_ids" in proof:
+        ids = proof["gui_step_ids"]
+        if not (isinstance(ids, list) and all(isinstance(s, str) and s == s.strip() and bool(s) for s in ids)):
+            return False
+        if len(set(ids)) != len(ids) or len(ids) != counts["gui_passed"]:
+            return False
+    if required_steps is not None:
+        req = [str(s).strip() for s in required_steps if str(s).strip()]
+        if not req or "gui_step_ids" not in proof:
+            return False
+        if not (set(req) <= set(proof["gui_step_ids"])):
+            return False
+    return True
 
 
-def is_proven(record: dict, root: Path) -> bool:
+def is_proven(record: dict, root: Path, required_steps: Optional[Iterable[str]] = None) -> bool:
     """The result it names is of a commit that is here, with the very tree the record is of."""
-    return is_proof(record["gate"], record.get("proof")) and is_commit(record["proof"]["commit"], root) and tree_of(record["proof"]["commit"], root) == record["tree"]
+    return (is_proof(record["gate"], record.get("proof"), required_steps=required_steps)
+            and is_commit(record["proof"]["commit"], root) and tree_of(record["proof"]["commit"], root) == record["tree"])
 
 
 def check_acks(acks: list, rules: Rules, today: Optional[datetime.date] = None) -> list[str]:
@@ -1428,8 +1641,18 @@ def of_owner(gate: str, change: Change, today: datetime.date, release: bool = Fa
         return ("WAIVED", f"{a['until']}까지: {a['note']}") if open_waivers([a], today) else (no, f"{a['until']}에 미룬 기한이 끝남")
     if not change.counts(a["tree"], gate):
         return no, "확인한 뒤에 바뀜"
-    if change.rules.said(gate, "record") and not is_proven(a, change.root):
-        return no, "증명에 적힌 것이 여기 있는 커밋이 아니거나 그 트리가 아님"
+    if change.rules.said(gate, "record"):
+        if change.rules.said(gate, "record") == "qa-win-live":
+            try:
+                req = required_live_qa_steps(change.root, change.tree)
+            except ValueError as e:
+                return no, f"필수 live QA 단계를 읽지 못함: {e}"
+            if not is_proven(a, change.root, required_steps=req):
+                if req is not None and is_proven(a, change.root, required_steps=None):
+                    return no, "증명이 현재 필수 live QA 단계를 모두 덮지 못함 — 새 qa-result.json으로 다시 확인 필요"
+                return no, "증명에 적힌 것이 여기 있는 커밋이 아니거나 그 트리가 아님"
+        elif not is_proven(a, change.root):
+            return no, "증명에 적힌 것이 여기 있는 커밋이 아니거나 그 트리가 아님"
     return "ACKED", a["note"]
 
 
@@ -1439,14 +1662,21 @@ def stands_in(record: str, gate: str, change: Change, today: datetime.date) -> O
     if of_owner(record, change, today, release=True)[0] != "ACKED":
         return None
     a = next(a for a in reversed(change.acks) if a["gate"] == record)
-    return a if is_proven(a, change.root) and change.counts(a["tree"], gate) else None
+    try:
+        req = required_live_qa_steps(change.root, change.tree) if change.rules.said(record, "record") == "qa-win-live" else None
+    except ValueError:
+        return None
+    return a if is_proven(a, change.root, required_steps=req) and change.counts(a["tree"], gate) else None
 
 
-def with_record(acks: list[dict], record: dict, rules: Rules) -> list[dict]:
+def with_record(acks: list[dict], record: dict, rules: Rules, required_steps: Optional[Iterable[str]] = None) -> list[dict]:
     """The records with one more, or SystemExit with why not."""
     problems = check_acks([*acks, record], rules, today_utc())
     if problems:
         raise SystemExit("\n".join(p.split(": ", 1)[1] if p.startswith(f"acks.json {len(acks) + 1}: ") else p for p in problems))
+    if (record.get("what") == "ack" and rules.said(record.get("gate", ""), "record") == "qa-win-live"
+            and required_steps is not None and not is_proof(record["gate"], record.get("proof"), required_steps=required_steps)):
+        raise SystemExit(f"{record['gate']} proof does not cover all required live QA steps")
     return [*acks, record]
 
 

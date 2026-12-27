@@ -20,7 +20,7 @@ from pathlib import PurePosixPath
 from typing import Iterable, NamedTuple, Optional
 
 TEST_FILE = re.compile(r"(^|/)(tests|[\w.]*Tests)/|_tests\.rs$|/UiSmoke\.cs$")
-SKIPS = re.compile(r"XCTSkip|XCTExpectFailure|pytest\.skip|pytest\.xfail|mark\.skip|mark\.xfail|importorskip|collect_ignore|pytest_collection_modifyitems|unittest\.skip|expectedFailure|SkipTest\b|skipTest\(|__test__\s*=\s*False"
+SKIPS = re.compile(r"XCTSkip|XCTExpectFailure|pytest\.skip|pytest\.xfail|mark\.skip|mark\.xfail|importorskip|collect_ignore|pytest_collection_modifyitems|pytest_ignore_collect|unittest\.skip|expectedFailure|SkipTest\b|skipTest\(|__test__\s*=\s*False"
                    r"|\.disabled\(|\.enabled\(|#\[ignore|cfg_attr\([^\]]*\bignore\b|#!?\[cfg\((?!test\)\])")
 CHECKS = {".cs": re.compile(r"\b(?:Check|Must)\("), ".ps1": re.compile(r"(?<![-\w])Assert(?:-\w+)?[ \t]+[(\[${'\"]")}
 # What begins a part of a file, and what is written above it and belongs to it.
@@ -39,7 +39,7 @@ NAMED = re.compile(r"[ \t]*(?:(?:private|static|let|var)\s+)*(\w+)[ \t]*(?::[^=\
 
 
 def is_test(path: str) -> bool:
-    return bool(TEST_FILE.search(path)) or path.endswith(".rs")          # Rust keeps its tests beside the code
+    return bool(TEST_FILE.search(path)) or path.endswith(".rs") or PurePosixPath(path).name == "conftest.py"          # Rust keeps its tests beside the code; parent conftest.py affects collection
 
 
 class Part(NamedTuple):

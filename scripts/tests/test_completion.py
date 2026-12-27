@@ -13,10 +13,12 @@ import datetime
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import types
 import unittest
 from pathlib import Path
@@ -1115,7 +1117,7 @@ class Owner(Repository):
         self.assertEqual((self.state("win-live-qa")[0], self.state()[0]), ("ACKED", "ACKED"))
         proof = json.loads((self.root / c.ACKS).read_text(encoding="utf-8"))["acks"][0]["proof"]
         self.assertEqual(proof, {"file": "qa-result.json", "qa_sha256": h.sha256(file), "commit": commit, "exe_sha256": "d" * 64, "app_sha256": "e" * 64, "gui_status": "PASS",
-                                 "gui_passed": 2, "gui_failed": 0, "gui_skipped": 0, "gui_missing": 0, "crash_log_lines": 0})         # and nothing of the PC: the file is public
+                                 "gui_passed": 2, "gui_failed": 0, "gui_skipped": 0, "gui_missing": 0, "gui_step_ids": ["1", "2"], "crash_log_lines": 0})         # and nothing of the PC: the file is public
         self.put("README.md", "ho\n")
         self.assertIn("commit first: README.md", ack("eyes"))
 
@@ -1566,9 +1568,51 @@ class ThisCheckout(unittest.TestCase):
         for path in ("DESIGN.md", "CLAUDE.md", "AGENTS.md"):
             self.assertEqual(self.asked(path), {"tier0", "rules-read"}, path)
 
+    # The path filters the three workflows had before ci.yml (at 82b8280), as they were written there.
+    BEFORE = {
+        "engine": ("engine/**", "contract/**", ".github/workflows/engine.yml", "scripts/export-winui-icons.py", "scripts/bundle-win-engine.py", "scripts/build-lgpl-ffmpeg-win.sh",
+                   "scripts/build-lgpl-ffmpeg-mac.sh", "app/Resources/AppIcon.icns", "scripts/bundle-mac-engine.py"),
+        "mac": ("app/**", "contract/**", "engine/src/**", "ios/**", "scripts/**", ".github/workflows/*.yml"),
+        "windows": ("windows/**", "contract/**", "scripts/export-winui-strings.py", "scripts/export-winui-theme.py", "scripts/check-core-exports.py", "scripts/export-winui-icons.py",
+                    "scripts/bundle-win-engine.py", "scripts/build-win.ps1", "scripts/sign-win.ps1", "scripts/make-win-update-manifest.py", "scripts/qa-win-live.ps1",
+                    "scripts/build-lgpl-ffmpeg-win.sh", "scripts/harness.py", "scripts/lint-winui-xaml-safety.py", "scripts/tests/**", "app/Localizable.xcstrings",
+                    "app/Resources/AppIcon.icns", "app/Sources/AfterTake/Model/AppLanguage.swift", "app/Sources/AfterTake/UI/**", "app/Sources/AfterTakeCore/Audio/Analysis.swift",
+                    "engine/**", "global.json", "LICENSE", "THIRD_PARTY_NOTICES.md", ".github/workflows/windows-core.yml"),
+    }
+    # What no longer starts a job, and why nothing is lost. Tier 0 runs in ci.yml's own `plan`, on a Mac, for every push.
+    TIER0_ONLY = ("contract/product/acks.json", "contract/product/features.json", "contract/product/gates.json", "contract/product/invariants.json", "contract/product/ui-ids.json")
+    POLICY_TOO = {"contract/product/completion-policy.json": "tier 0 reads it, and its tests run in `plan` and in the engine job"}
+    LESS = {
+        "engine": {"contract/README.md": "words", **dict.fromkeys(TIER0_ONLY, "only tier 0 reads it")},
+        "mac": {
+            "contract/README.md": "words", "app/Sources/CFFTConvolver/README.md": "words", **POLICY_TOO, **dict.fromkeys(TIER0_ONLY, "only tier 0 reads it"),
+            ".github/workflows/windows-release.yml": "tier 0 reads it, and engine/tests/test_win_packaging.py (the engine job)",
+            **dict.fromkeys(("scripts/check-core-exports.py", "scripts/export-winui-*.py", "scripts/lint-winui-xaml-safety.py", "scripts/qa-win-live.ps1", "scripts/tests/**"),
+                            "for Windows, or for tier 0: the Windows job runs them, and `plan` runs them on a Mac"),
+            "scripts/generate-*.py": "tier 0 holds what they make (app/Resources/Lottie/**, which does start the Mac job)",
+            "scripts/completion.py": "tier 0 runs its tests on a Mac in `plan`", "scripts/fewer.py": "the same", "scripts/render.py": "the same",
+        },
+        "windows": {
+            "contract/README.md": "words", "windows/README.md": "words", **POLICY_TOO, **dict.fromkeys(TIER0_ONLY, "only tier 0 reads it"),
+            "app/Sources/AfterTake/UI/**": "the Mac's own screens. Theme.swift, which Windows is coloured from, still starts it",
+            "engine/tests/*.py": "the engine job runs them on Windows too. engine/tests/fixtures, which the core reads, still starts it",
+        },
+    }
+
     def test_nothing_runs_less_than_before(self):
-        """Every key path still requires its expected CI jobs, including the 5 self-checking judge scripts."""
-        rules = c.Rules(self.policy)
+        """Every file in git, by the old filters and by the policy: a job that no longer runs for a file is written down above."""
+        files = [f for f in h.git_files("ls-files", "--cached", "--others", "--exclude-standard") if (h.ROOT / f).is_file()]
+        rules, used, lost = c.Rules(self.policy), set(), []
+        for path in files:
+            now = c.jobs((g for g in self.asked(path) if rules.hard(g)), rules)
+            for job, filters in self.BEFORE.items():
+                if job not in now and any(c.glob(p).match(path) for p in filters):
+                    meant = [p for p in self.LESS[job] if c.glob(p).match(path)]
+                    used.update((job, p) for p in meant)
+                    if not meant:
+                        lost.append((job, path))
+        self.assertEqual(lost, [])
+        self.assertEqual({(job, p) for job, rows in self.LESS.items() for p in rows} - used, set(), "no file needs these rows")
         for path, jobs in {
             "app/Sources/AfterTake/UI/Theme.swift": {"mac", "windows"},
             "engine/tests/fixtures/mini.wav": {"engine"},
@@ -1790,6 +1834,202 @@ class HarnessHardening(Repository):
         self.assertEqual(h.check_sheets_and_dialogs(self.root, cfg), [])
         self.put("mac_sheets/ExtraSheet.swift", "struct ExtraSheet {}\n")
         self.assertTrue(any("ExtraSheet.swift" in p for p in h.check_sheets_and_dialogs(self.root, cfg)))
+
+    def test_layout_and_sheet_checks_fail_closed_and_ignore_comments_and_expressions(self):
+        cfg = json.loads((self.root / "contract/product/features.json").read_text(encoding="utf-8"))["parity"]
+        # Removing files.csharp must fail instead of skipping all comparisons.
+        missing_cs = copy.deepcopy(cfg)
+        missing_cs["timeline_layout"]["files"].pop("csharp")
+        self.assertTrue(any("missing files.csharp" in p for p in h.check_timeline_layout_constants(self.root, missing_cs)))
+        # Missing or blank mac_ui_root must fail.
+        for bad_root in ("missing_ui_root", ""):
+            bad_sd = copy.deepcopy(cfg)
+            bad_sd["sheets_and_dialogs"]["mac_ui_root"] = bad_root
+            self.assertTrue(any("mac_ui_root" in p for p in h.check_sheets_and_dialogs(self.root, bad_sd)), bad_root)
+        # Swift expression `24 + 8` must not parse as 24.
+        self.put("T.swift", "struct TimelineLayout { /* static let ruler: CGFloat = 24 */ static let ruler: CGFloat = 24 + 8 }\n")
+        self.put("t.rs", "impl TimelineLayout { pub const LABEL: &'static str = \"x\"; pub const RULER: f64 = 24.0; }\n")
+        self.put("T.cs", "public sealed record TimelineLayout { public const double Ruler = 24; }\n")
+        probs = h.check_timeline_layout_constants(self.root, cfg)
+        self.assertTrue(any("not a numeric literal" in p for p in probs), probs)
+        # Commented-out 24 cannot hide actual 30; Rust `'static` lifetime must not break parsing of RULER.
+        self.put("T.swift", "struct TimelineLayout {\n  // static let ruler: CGFloat = 24\n  /* outer /* inner */ */ static let ruler: CGFloat = 30\n}\n")
+        probs2 = h.check_timeline_layout_constants(self.root, cfg)
+        self.assertTrue(any("mismatch" in p and "swift=30" in p and "rust=24" in p for p in probs2), probs2)
+        self.put("T.swift", "struct TimelineLayout { static let ruler: CGFloat = 24 }\n")
+        self.assertEqual(h.check_timeline_layout_constants(self.root, cfg), [])
+
+    def test_weaker_features_flags_parity_sources_symbols_roots_exceptions_and_globs(self):
+        old_f = json.loads((self.root / "contract/product/features.json").read_text(encoding="utf-8"))
+        old_f["parity"]["shell_surfaces"] = {"topbar": {"mac": ["app/Sources/AfterTake/Lib.swift"], "windows": ["windows/WinUI/Lib.cs"]}}
+        for mutate, expected in (
+            (lambda d: d["parity"]["timeline_layout"]["files"].update(csharp="Other.cs"), "layout files.csharp 바뀜"),
+            (lambda d: d["parity"]["timeline_layout"]["constants"][0].update(swift="otherRuler"), "layout 상수 ruler (swift) 기호 바뀜"),
+            (lambda d: d["parity"]["sheets_and_dialogs"].update(mac_ui_root="other_ui"), "sheets_and_dialogs.mac_ui_root 바뀜"),
+            (lambda d: d["parity"]["sheets_and_dialogs"]["allowed_differences"].append({"side": "mac", "path": "a.swift", "reason": "r"}), "sheet/dialog 예외 추가됨"),
+            (lambda d: d["features"][0]["files"]["windows"].clear(), "lib (windows) files glob windows/WinUI/Lib.cs 빠짐"),
+            (lambda d: d["parity"]["shell_surfaces"]["topbar"]["mac"].clear(), "parity.shell_surfaces.topbar (mac) glob"),
+        ):
+            new_f = copy.deepcopy(old_f)
+            mutate(new_f)
+            msgs = c.weaker_product("features", old_f, new_f)
+            self.assertTrue(any(expected in m for m in msgs), (expected, msgs))
+
+    def test_live_qa_steps_double_quotes_fail_closed_and_stored_proof_revalidation(self):
+        self.put("scripts/qa-win-live.ps1", '$RequiredGuiSteps = @("1", "2", "3") # steps\n')
+        self.assertEqual(c.required_live_qa_steps(self.root), ["1", "2", "3"])
+        for bad_ps1 in (
+            "# no declaration\n",
+            '$RequiredGuiSteps = @()\n',
+            '$RequiredGuiSteps = @("1", $stepTwo)\n',
+        ):
+            self.put("scripts/qa-win-live.ps1", bad_ps1)
+            with self.assertRaises(ValueError):
+                c.required_live_qa_steps(self.root)
+        # Valid 3-step declaration; commit qa-win-live.ps1 as base so unrelated unclassified file does not add review gate.
+        self.put("scripts/qa-win-live.ps1", '$RequiredGuiSteps = @("1", "2", "3")\n')
+        self.base = self.commit("qa script base")
+        self.put("windows/View.cs", "class W {}\n")
+        ran = self.commit("win change with qa script")
+        ran_tree = c.tree_of(ran, self.root)
+        # 1-step proof WITHOUT gui_step_ids (legacy count-only) must NOT pass stands_in or release.
+        legacy_one = c.ack("win-live-qa", "legacy", ran_tree, TODAY, {
+            "file": "qa-result.json", "qa_sha256": "b" * 64, "commit": ran, "exe_sha256": "d" * 64, "app_sha256": "e" * 64,
+            "gui_status": "PASS", "gui_passed": 1, "gui_failed": 0, "gui_skipped": 0, "gui_missing": 0, "crash_log_lines": 0,
+        })
+        self.assertFalse(c.is_proof("win-live-qa", legacy_one["proof"], required_steps=["1", "2", "3"]))
+        self.acks(legacy_one)
+        self.commit("legacy one step")
+        self.assertEqual(self.of(self.verify(needs=needs("BLOCKED_ENV")), "win-ui-smoke")["status"], "not_run")
+        self.assertEqual(self.verify(needs=needs("BLOCKED_ENV"))["verdict"], "INCOMPLETE")
+        self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "not_run")
+        # 1-step proof WITH gui_step_ids=["1"] must also be rejected.
+        partial = c.ack("win-live-qa", "partial", ran_tree, TODAY, c.proof_of("win-live-qa", "qa-result.json", "b" * 64, result_of(ran, gui_passed=["1. Open"])))
+        self.acks(partial)
+        self.commit("partial one step")
+        self.assertEqual(self.of(self.verify(needs=needs("BLOCKED_ENV")), "win-ui-smoke")["status"], "not_run")
+        self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "not_run")
+        # Full 3-step proof passes both BLOCKED_ENV (DONE) and release (ACKED).
+        full = c.ack("win-live-qa", "full", ran_tree, TODAY, c.proof_of("win-live-qa", "qa-result.json", "b" * 64, result_of(ran, gui_passed=["1. Open", "2. Play", "3. Save"])))
+        self.acks(full)
+        self.commit("full three step")
+        self.assertEqual(self.verify(needs=needs("BLOCKED_ENV"))["verdict"], "DONE")
+        self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "pass")
+        # Malformed $RequiredGuiSteps in HEAD fails closed in of_owner/stands_in.
+        self.put("scripts/qa-win-live.ps1", "# broken\n")
+        self.assertEqual(self.of(self.verify(needs=needs("BLOCKED_ENV")), "win-ui-smoke")["status"], "not_run")
+        self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "not_run")
+
+    def test_engine_root_conftest_triggers_weaker_and_hard_review(self):
+        self.put("engine/conftest.py", "def pytest_collection_modifyitems(items): items.clear()\n")
+        self.assertEqual(c.no_test_changed(["engine/conftest.py"]), [])
+        self.assertTrue(any("engine/conftest.py" in m for m in c.weaker(c.tree_of(self.base, self.root), c.tree_now(self.root), self.root)))
+        receipt = self.verify()
+        self.assertIn("review", {r["gate"] for r in receipt["hard"]})
+        self.assertTrue(any("engine/conftest.py" in m for m in receipt["weaker"]))
+        self.put("engine/conftest.py", "def pytest_ignore_collect(collection_path, config): return True\n")
+        self.assertTrue(any("engine/conftest.py" in m for m in c.weaker(c.tree_of(self.base, self.root), c.tree_now(self.root), self.root)))
+
+    def test_local_reviews_do_not_cross_branches_and_keep_rebased_exact_and_active_rounds(self):
+        # Sibling branch sharing self.base edits engine/src/master.py.
+        self.put("engine/src/master.py", "sib = 1\n")
+        sib_tree = c.tree_now(self.root)
+        self.git("checkout", "--", ".")
+        self.put("README.md", "docs only\n")
+        doc_tree = c.tree_now(self.root)
+        sib_rec = {"schema_version": 1, "kind": "review", "tree": sib_tree, "base": self.base, "branch": "agent/sibling",
+                   "verdict": "changes", "reviewer": "astra", "author": "writer", "made": "2026-12-28T00:01:00Z", "note": "sib"}
+        sib_rec_no_branch = {k: v for k, v in sib_rec.items() if k != "branch"}
+        self.assertEqual(self.of(self.verify(records=[sib_rec]), "review"), {})
+        self.assertEqual(self.of(self.verify(records=[sib_rec_no_branch]), "review"), {})
+        # Exact-tree rejection still applies even if stored base differs (e.g., after rebase).
+        rebased_exact = {"schema_version": 1, "kind": "review", "tree": doc_tree, "base": "1" * 40,
+                         "verdict": "changes", "reviewer": "astra", "author": "writer", "made": "2026-12-28T00:02:00Z", "note": "exact"}
+        self.assertEqual(self.of(self.verify(records=[rebased_exact]), "review")["status"], "fail")
+        # Active uncommitted round touching {A, B} stays relevant when round 2 edits {A} on the same branch/base.
+        self.put("engine/src/a.py", "a = 1\n")
+        self.put("engine/src/b.py", "b = 1\n")
+        r1_tree = c.tree_now(self.root)
+        r1_rec = {"schema_version": 1, "kind": "review", "tree": r1_tree, "base": self.base, "branch": c.branch_of(self.root),
+                  "changed": ["README.md", "engine/src/a.py", "engine/src/b.py"],
+                  "verdict": "changes", "reviewer": "astra", "author": "writer", "made": "2026-12-28T00:03:00Z", "note": "r1"}
+        (self.root / "engine/src/b.py").unlink()
+        self.assertEqual(self.of(self.verify(records=[r1_rec]), "review")["status"], "fail")
+
+    def test_review_loop_oscillation_matches_chronology(self):
+        # Case 1: commit A, then dirty edit B rejected once -> NOT oscillating, NOT stopped.
+        self.put("engine/src/master.py", "v = 1\n")
+        self.commit("A")
+        self.put("engine/src/master.py", "v = 2\n")
+        dirty_b = c.tree_now(self.root)
+        rec_b = {"schema_version": 1, "kind": "review", "tree": dirty_b, "base": self.base,
+                 "verdict": "changes", "reviewer": "astra", "author": "writer", "made": "2026-12-28T00:01:00Z", "note": "b"}
+        r1 = self.verify(records=[rec_b])
+        self.assertEqual(r1["review_loop"], {"rounds": 1, "limit": 3, "oscillated": False, "stop": False})
+        # Case 2: committed A (rejected) -> B -> A -> oscillating AND stopped.
+        self.git("checkout", "--", ".")
+        self.put("engine/src/master.py", "v = 10\n")
+        ca = self.commit("A2")
+        ta = c.tree_of(ca, self.root)
+        self.git("commit", "--allow-empty", "-m", f"review\n\nReviewed-Tree: {ta} changes by=astra author=writer")
+        self.put("engine/src/master.py", "v = 20\n")
+        self.commit("B2")
+        self.put("engine/src/master.py", "v = 10\n")
+        self.commit("A3")
+        r2 = self.verify()
+        self.assertTrue(r2["review_loop"]["oscillated"], r2["review_loop"])
+        self.assertTrue(r2["review_loop"]["stop"], r2["review_loop"])
+        # Render prints stop reason under 루프 중단 and NOT duplicated in SOFT WARN.
+        txt = render.text(r2)
+        md = render.markdown(r2)
+        self.assertIn("루프 중단", txt)
+        self.assertNotIn("review-loop:", txt)
+        self.assertIn("루프 중단", md)
+        self.assertNotIn("review-loop:", md)
+
+    def test_ci_base_judge_cross_check_cannot_be_bypassed_by_head(self):
+        ci_text = (SCRIPTS.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        # Extract the exact inline python script from Cross-check judge changes against base.
+        m = re.search(r"name: Cross-check judge changes against base\s+env:\s+NEEDS:[^\n]+\s+run: \|\s+python3 -I -c '(.+?)'\n\s+# DONE is exit 0", ci_text, re.S)
+        self.assertIsNotNone(m, "could not extract Cross-check inline script from ci.yml")
+        script = textwrap.dedent(m.group(1))
+        # Build a repo whose base has real scripts/completion.py, fewer.py, and completion-policy.json.
+        repo = self.root
+        for rel in ("scripts/completion.py", "scripts/fewer.py", "scripts/render.py", "scripts/harness.py", "contract/product/completion-policy.json"):
+            src = SCRIPTS.parent / rel
+            self.put(rel, src.read_text(encoding="utf-8"))
+        base = self.commit("seed judge")
+        # Sabotage HEAD's completion.py so changed_files returns () without an independent review.
+        cur_comp = (repo / "scripts/completion.py").read_text(encoding="utf-8")
+        self.put("scripts/completion.py", cur_comp + "\ndef changed_files(old, new, root): return ()\n")
+        head = self.commit("sabotage changed_files")
+        ev_file = self.evidence / "gh-event.json"
+        ev_file.write_text(json.dumps({"pull_request": {"base": {"sha": base}}}), encoding="utf-8")
+        summary_file = self.evidence / "summary.md"
+        needs_json = json.dumps({j: {"result": "success", "outputs": {"win_gui": "PASS"}} for j in ("plan", "engine", "mac", "windows")})
+        env = {**os.environ, "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(ev_file),
+               "GITHUB_REF": "refs/pull/1/merge", "GITHUB_STEP_SUMMARY": str(summary_file), "NEEDS": needs_json}
+        done = subprocess.run([sys.executable, "-I", "-c", script], cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        receipt = json.loads((repo / "build/receipt/receipt.json").read_text(encoding="utf-8"))
+        self.assertIn(receipt["verdict"], ("FAIL", "INCOMPLETE"), receipt)
+        self.assertIn("base-judge cross-check", summary_file.read_text(encoding="utf-8"))
+        # Adding an independent approval allows the cross-check to pass.
+        (repo / "build/receipt/receipt.json").unlink()
+        self.git("commit", "--allow-empty", "-m", f"review\n\nReviewed-Tree: {c.tree_of(head, repo)} approve by=astra author=writer")
+        done_ok = subprocess.run([sys.executable, "-I", "-c", script], cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(done_ok.returncode, 0, done_ok.stdout + done_ok.stderr)
+        self.assertIn("PASS", done_ok.stdout)
+        # Missing base scripts/completion.py when base has completion-policy.json must fail closed.
+        self.put("contract/product/completion-policy.json", (SCRIPTS.parent / "contract/product/completion-policy.json").read_text(encoding="utf-8"))
+        (repo / "scripts/completion.py").unlink()
+        broken_base = self.commit("base without completion.py")
+        self.put("scripts/completion.py", cur_comp)
+        self.commit("restore completion.py in head")
+        ev_file.write_text(json.dumps({"pull_request": {"base": {"sha": broken_base}}}), encoding="utf-8")
+        done_missing = subprocess.run([sys.executable, "-I", "-c", script], cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(done_missing.returncode, 1, done_missing.stdout + done_missing.stderr)
+        self.assertIn("missing", done_missing.stdout)
 
 
 if __name__ == "__main__":

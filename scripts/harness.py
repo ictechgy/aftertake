@@ -507,8 +507,16 @@ def _extract_brace_block(text: str, pattern: str) -> str:
             i = n if nl < 0 else nl + 1
             continue
         if ch == "/" and nxt == "*":
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
+            depth_c, i = 1, i + 2
+            while i < n and depth_c > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth_c += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth_c -= 1
+                    i += 2
+                else:
+                    i += 1
             continue
         if ch == "@" and nxt == '"':
             i += 2
@@ -521,14 +529,17 @@ def _extract_brace_block(text: str, pattern: str) -> str:
                     break
                 i += 1
             continue
-        if ch in ('"', "'"):
-            quote = ch
+        if ch == "'":
+            char_match = re.match(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^'\\\n])'", text[i:])
+            i += char_match.end() if char_match is not None else 1
+            continue
+        if ch == '"':
             i += 1
             while i < n:
                 if text[i] == "\\" and i + 1 < n:
                     i += 2
                     continue
-                if text[i] == quote:
+                if text[i] == '"':
                     i += 1
                     break
                 i += 1
@@ -543,24 +554,163 @@ def _extract_brace_block(text: str, pattern: str) -> str:
     raise LookupError(f"unclosed brace block after: {pattern}")
 
 
-def _parse_swift_layout_consts(block: str) -> dict[str, float]:
-    return {name: float(raw.replace("_", "")) for name, raw in re.findall(r"\bstatic\s+let\s+(\w+)\s*(?::\s*CGFloat)?\s*=\s*(-?\d+(?:\.\d+)?)\b", block)}
+_NUMERIC_LITERAL = re.compile(r"^-?\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?$")
 
 
-def _parse_rust_layout_consts(block: str) -> dict[str, float]:
-    return {name: float(raw.replace("_", "")) for name, raw in re.findall(r"\bpub\s+const\s+(\w+)\s*:\s*f64\s*=\s*(-?\d+(?:\.\d+)?)\s*;", block)}
+def _mask_layout_code(block: str, lang: str) -> str:
+    """Replace comments and string literals with spaces while preserving newlines."""
+    out: list[str] = []
+    i, n = 0, len(block)
+
+    def blank(start: int, stop: int) -> None:
+        out.append("".join("\n" if c == "\n" else " " for c in block[start:stop]))
+
+    while i < n:
+        ch = block[i]
+        nxt = block[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            nl = block.find("\n", i + 2)
+            stop = n if nl < 0 else nl
+            blank(i, stop)
+            i = stop
+            continue
+        if ch == "/" and nxt == "*":
+            start = i
+            if lang == "swift":
+                depth_c, i = 1, i + 2
+                while i < n and depth_c > 0:
+                    if block.startswith("/*", i):
+                        depth_c += 1
+                        i += 2
+                    elif block.startswith("*/", i):
+                        depth_c -= 1
+                        i += 2
+                    else:
+                        i += 1
+            else:
+                end = block.find("*/", i + 2)
+                i = n if end < 0 else end + 2
+            blank(start, i)
+            continue
+        if lang == "swift" and ch == "#":
+            j = i
+            while j < n and block[j] == "#":
+                j += 1
+            if j < n and block[j] == '"':
+                start = i
+                hashes = j - i
+                is_multi = block.startswith('"""', j)
+                close = ('"""' if is_multi else '"') + ("#" * hashes)
+                i = j + (3 if is_multi else 1)
+                end = block.find(close, i)
+                i = n if end < 0 else end + len(close)
+                blank(start, i)
+                continue
+        if lang == "rust" and block[i:i + 1] in ("r", "b"):
+            k = i + (2 if block.startswith("br", i) else 1 if ch == "r" else 0)
+            if k > i:
+                j = k
+                while j < n and block[j] == "#":
+                    j += 1
+                if j < n and block[j] == '"':
+                    start = i
+                    close = '"' + ("#" * (j - k))
+                    end = block.find(close, j + 1)
+                    i = n if end < 0 else end + len(close)
+                    blank(start, i)
+                    continue
+        if lang in ("swift", "csharp") and block.startswith('"""', i):
+            start = i
+            j = i
+            while j < n and block[j] == '"':
+                j += 1
+            delim = block[i:j] if lang == "csharp" else '"""'
+            end = block.find(delim, j)
+            i = n if end < 0 else end + len(delim)
+            blank(start, i)
+            continue
+        if lang == "csharp" and ((ch == "@" and nxt == '"') or (ch == "$" and nxt == "@" and i + 2 < n and block[i + 2] == '"') or (ch == "@" and nxt == "$" and i + 2 < n and block[i + 2] == '"')):
+            start = i
+            i += 3 if block[i:i + 2] in ("$@", "@$") else 2
+            while i < n:
+                if block[i] == '"':
+                    if i + 1 < n and block[i + 1] == '"':
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            blank(start, i)
+            continue
+        if ch == "'" and lang in ("rust", "csharp"):
+            char_match = re.match(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^'\\\n])'", block[i:])
+            if char_match is not None:
+                blank(i, i + char_match.end())
+                i += char_match.end()
+                continue
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if block[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if block[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            blank(start, i)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
-def _parse_csharp_layout_consts(block: str) -> dict[str, float]:
+def _record_layout_const(name: str, rhs: str, values: dict[str, float], non_numeric: dict[str, str]) -> None:
+    cleaned = rhs.strip()
+    if _NUMERIC_LITERAL.fullmatch(cleaned):
+        values[name] = float(cleaned.replace("_", ""))
+        non_numeric.pop(name, None)
+    else:
+        non_numeric[name] = cleaned
+        values.pop(name, None)
+
+
+def _parse_swift_layout_consts(block: str) -> tuple[dict[str, float], dict[str, str]]:
     values: dict[str, float] = {}
-    for stmt in re.findall(r"\bpublic\s+const\s+double\s+([^;]+);", block):
+    non_numeric: dict[str, str] = {}
+    masked = _mask_layout_code(block, "swift")
+    for stmt in re.split(r"[\n;]+", masked):
+        m = re.fullmatch(r"\s*(?:(?:private|internal|public|fileprivate)\s+)?static\s+let\s+(\w+)\s*(?::\s*CGFloat)?\s*=\s*(.+?)\s*", stmt)
+        if m:
+            _record_layout_const(m.group(1), m.group(2), values, non_numeric)
+    return values, non_numeric
+
+
+def _parse_rust_layout_consts(block: str) -> tuple[dict[str, float], dict[str, str]]:
+    values: dict[str, float] = {}
+    non_numeric: dict[str, str] = {}
+    masked = _mask_layout_code(block, "rust")
+    for name, rhs in re.findall(r"\bpub\s+const\s+(\w+)\s*:\s*f64\s*=\s*([^;]+);", masked):
+        _record_layout_const(name, rhs, values, non_numeric)
+    return values, non_numeric
+
+
+def _parse_csharp_layout_consts(block: str) -> tuple[dict[str, float], dict[str, str]]:
+    values: dict[str, float] = {}
+    non_numeric: dict[str, str] = {}
+    masked = _mask_layout_code(block, "csharp")
+    for stmt in re.findall(r"\bpublic\s+const\s+double\s+([^;]+);", masked):
         for part in stmt.split(","):
-            m = re.fullmatch(r"\s*(\w+)\s*=\s*(-?\d+(?:\.\d+)?)\s*", part)
+            m = re.fullmatch(r"\s*(\w+)\s*=\s*(.+?)\s*", part)
             if m:
-                values[m.group(1)] = float(m.group(2).replace("_", ""))
-    for name, raw in re.findall(r"\bpublic\s+double\s+(\w+)\s*\{\s*get;\s*init;\s*\}\s*=\s*(-?\d+(?:\.\d+)?)\s*;", block):
-        values[name] = float(raw.replace("_", ""))
-    return values
+                _record_layout_const(m.group(1), m.group(2), values, non_numeric)
+    for name, rhs in re.findall(r"\bpublic\s+double\s+(\w+)\s*\{\s*get;\s*init;\s*\}\s*=\s*([^;]+);", masked):
+        _record_layout_const(name, rhs, values, non_numeric)
+    return values, non_numeric
 
 
 def check_feature_files(root: Path, spec: dict, tracked_files: list[str]) -> Problems:
@@ -590,14 +740,30 @@ def check_timeline_layout_constants(root: Path, parity_cfg: dict) -> Problems:
     cfg = parity_cfg.get("timeline_layout")
     if not isinstance(cfg, dict):
         return found
-    files = cfg["files"]
+    required_langs = ("swift", "rust", "csharp")
+    files = cfg.get("files")
+    if not isinstance(files, dict):
+        found.append("timeline-layout: files must be an object with swift, rust, and csharp paths")
+        return found
+    missing_langs = [lang for lang in required_langs if not isinstance(files.get(lang), str) or not files[lang].strip()]
+    for lang in missing_langs:
+        found.append(f"timeline-layout: missing files.{lang}")
+    for extra in sorted(set(files) - set(required_langs)):
+        found.append(f"timeline-layout: unexpected files.{extra}")
+    constants = cfg.get("constants")
+    if not isinstance(constants, list) or not constants:
+        found.append("timeline-layout: constants must be a non-empty list")
+        return found
+    if missing_langs:
+        return found
     patterns = {
         "swift": r"\bstruct\s+TimelineLayout\b",
         "rust": r"\bimpl\s+TimelineLayout\b",
         "csharp": r"\bpublic\s+sealed\s+record\s+TimelineLayout\b",
     }
     blocks: dict[str, str] = {}
-    for lang, rel in files.items():
+    for lang in required_langs:
+        rel = files[lang]
         if not found.need((root / rel).is_file(), f"timeline-layout: missing {rel}"):
             continue
         try:
@@ -606,22 +772,26 @@ def check_timeline_layout_constants(root: Path, parity_cfg: dict) -> Problems:
             found.append(f"timeline-layout: {rel}: {exc}")
     if len(blocks) != 3:
         return found
-    parsed = {
+    parsed_pairs = {
         "swift": _parse_swift_layout_consts(blocks["swift"]),
         "rust": _parse_rust_layout_consts(blocks["rust"]),
         "csharp": _parse_csharp_layout_consts(blocks["csharp"]),
     }
-    for entry in cfg.get("constants") or []:
+    parsed = {lang: vals for lang, (vals, _) in parsed_pairs.items()}
+    non_numeric = {lang: bad for lang, (_, bad) in parsed_pairs.items()}
+    for entry in constants:
         cname = entry["name"]
         got: dict[str, float] = {}
-        for lang in ("swift", "rust", "csharp"):
+        for lang in required_langs:
             sym = entry[lang]
-            if sym not in parsed[lang]:
+            if sym in non_numeric[lang]:
+                found.append(f"timeline-layout: {cname}: {lang} constant '{sym}' is not a numeric literal ({non_numeric[lang][sym]})")
+            elif sym not in parsed[lang]:
                 found.append(f"timeline-layout: {cname}: {lang} constant '{sym}' not found in {files[lang]}")
             else:
                 got[lang] = parsed[lang][sym]
         if len(got) == 3 and len(set(got.values())) != 1:
-            detail = ", ".join(f"{lang}={got[lang]:g}" for lang in ("swift", "rust", "csharp"))
+            detail = ", ".join(f"{lang}={got[lang]:g}" for lang in required_langs)
             found.append(f"timeline-layout: {cname}: mismatch ({detail})")
     return found
 
@@ -632,12 +802,22 @@ def check_sheets_and_dialogs(root: Path, parity_cfg: dict) -> Problems:
     cfg = parity_cfg.get("sheets_and_dialogs")
     if not isinstance(cfg, dict):
         return found
-    mac_sheets_dir = root / cfg["mac_sheets_dir"]
-    mac_ui_root = root / cfg["mac_ui_root"]
-    win_dialogs_dir = root / cfg["win_dialogs_dir"]
-    if not (found.need(mac_sheets_dir.is_dir(), f"sheets-dialogs: missing {cfg['mac_sheets_dir']}")
-            and found.need(win_dialogs_dir.is_dir(), f"sheets-dialogs: missing {cfg['win_dialogs_dir']}")):
+    roots: dict[str, Path] = {}
+    ok = True
+    for key in ("mac_sheets_dir", "mac_ui_root", "win_dialogs_dir"):
+        rel = cfg.get(key)
+        if not isinstance(rel, str) or not rel.strip() or rel.startswith("/") or ".." in Path(rel).parts:
+            found.append(f"sheets-dialogs: invalid {key}: {rel!r}")
+            ok = False
+            continue
+        target = root / rel
+        if not found.need(target.is_dir(), f"sheets-dialogs: missing {key} {rel}"):
+            ok = False
+            continue
+        roots[key] = target
+    if not ok:
         return found
+    mac_sheets_dir, mac_ui_root, win_dialogs_dir = roots["mac_sheets_dir"], roots["mac_ui_root"], roots["win_dialogs_dir"]
     discovered_mac = {p.relative_to(root).as_posix() for p in mac_sheets_dir.glob("*.swift")}
     discovered_mac |= {p.relative_to(root).as_posix() for p in mac_ui_root.rglob("*Sheet*.swift")}
     discovered_win = {p.relative_to(root).as_posix() for p in win_dialogs_dir.glob("*.cs")}
@@ -674,13 +854,9 @@ def check_sheets_and_dialogs(root: Path, parity_cfg: dict) -> Problems:
     return found
 
 
-def live_qa_required_steps(root: Path) -> list[str]:
-    """Read $RequiredGuiSteps from scripts/qa-win-live.ps1 (empty list when absent in synthetic test repos)."""
-    path = root / "scripts" / "qa-win-live.ps1"
-    if not path.is_file():
-        return []
-    match = re.search(r"(?m)^\$RequiredGuiSteps\s*=\s*@\(([^)]*)\)", path.read_text(encoding="utf-8-sig"))
-    return re.findall(r"'([^']+)'", match.group(1)) if match else []
+def live_qa_required_steps(root: Path) -> Optional[list[str]]:
+    """Read $RequiredGuiSteps from scripts/qa-win-live.ps1 (None only when absent in synthetic test repos)."""
+    return completion.required_live_qa_steps(root)
 
 
 def unreferenced_winui_core_methods(root: Path) -> list[str]:
@@ -948,6 +1124,7 @@ def completion_step(root: Path = ROOT) -> Outcome:
         tier2 = next((t["steps"] for t in gates["tiers"] if t["tier"] == 2), [])
         found += completion.check_policy(policy, files, {step: needs for step, (needs, _) in TIER1.items()}, tier2, jobs)
         found += completion.check_acks(acks["acks"], completion.Rules(policy), completion.today_utc())
+        completion.required_live_qa_steps(root)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         found.append(f"not in the expected shape ({type(e).__name__}: {e})")
         return found.outcome("")
@@ -1579,6 +1756,7 @@ def cmd_review(args: argparse.Namespace) -> int:
     made = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     ev_dir = evidence_dir_of(args)
     change = None
+    branch = completion.branch_of(ROOT)
     try:
         change = completion.Change(ROOT, completion.start_of(args.base or "origin/main", ROOT))
     except LookupError:
@@ -1587,6 +1765,8 @@ def cmd_review(args: argparse.Namespace) -> int:
         "schema_version": 1, "kind": "review", "tree": tree, "verdict": args.verdict,
         "reviewer": args.by, "author": args.author, "made": made, "note": without_home(args.note),
         **({"base": change.began} if change is not None else {}),
+        **({"branch": branch} if branch else {}),
+        **({"changed": list(change.changed)} if change is not None else {}),
         **({"counts": counts} if counts is not None else {}),
     }
     file = ev_dir / f"review-{tree[:12]}-{re.sub(r'[^0-9A-Za-z.-]', '_', args.by)}.json"
@@ -1620,9 +1800,9 @@ def cmd_loop_status(args: argparse.Namespace) -> int:
     return LOOP_STOP if loop["stop"] else OK
 
 
-def add_answer(change: completion.Change, record: dict) -> int:
+def add_answer(change: completion.Change, record: dict, required_steps: Optional[list[str]] = None) -> int:
     file = load(ROOT, "acks")
-    file["acks"] = completion.with_record(file["acks"], record, change.rules)
+    file["acks"] = completion.with_record(file["acks"], record, change.rules, required_steps=required_steps)
     write_json(ROOT / completion.ACKS, file)
     print(f"{completion.ACKS}: {json.dumps(record, ensure_ascii=False)}")
     print("This is the owner's word. Commit it as its own commit.")
@@ -1634,15 +1814,19 @@ def add_answer(change: completion.Change, record: dict) -> int:
 
 def cmd_ack(args: argparse.Namespace) -> int:
     change = completion.Change(ROOT, completion.start_of(args.base, ROOT))
-    tree, proof = completion.tree_of("HEAD", ROOT), None
+    tree, proof, req_steps = completion.tree_of("HEAD", ROOT), None, None
     loose = [f for f in completion.changed_files(tree, change.tree, ROOT) if f != completion.ACKS]
     if loose:
         raise SystemExit(f"commit first: {completion.some(loose)} is in no commit, and an ack is of one")
     if change.rules.said(args.gate, "record") == "qa-win-live":
         if not args.file:
             raise SystemExit(f"{args.gate} is answered with the qa-result.json of scripts/qa-win-live.ps1 (--file)")
+        try:
+            req_steps = live_qa_required_steps(ROOT)
+        except ValueError as e:
+            raise SystemExit(str(e))
         result = json.loads(args.file.read_text(encoding="utf-8-sig"))
-        problems = completion.live_qa_problems(args.gate, result, required_steps=live_qa_required_steps(ROOT))
+        problems = completion.live_qa_problems(args.gate, result, required_steps=req_steps or ())
         if not problems and not completion.is_commit(result["git_commit"], ROOT):
             problems = [f"it is of {result['git_commit'][:12]}, and that is no commit of this repository"]
         if not problems:
@@ -1652,7 +1836,7 @@ def cmd_ack(args: argparse.Namespace) -> int:
         if problems:
             raise SystemExit(f"{args.file.name} is no pass: " + "; ".join(problems))
         proof = completion.proof_of(args.gate, args.file.name, sha256(args.file), result)
-    return add_answer(change, completion.ack(args.gate, args.note, tree, completion.today_utc(), proof))
+    return add_answer(change, completion.ack(args.gate, args.note, tree, completion.today_utc(), proof), required_steps=req_steps)
 
 
 def cmd_waive(args: argparse.Namespace) -> int:
