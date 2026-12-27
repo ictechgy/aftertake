@@ -1468,12 +1468,22 @@ def test_render_expect_mark_rejects_missing_or_invalid_required_fields(project, 
         assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes, label
         assert [c["id"] for c in project.candidates] == ["cards-mb"], label
 
-    # CLI rejects invalid --expect-mark JSON contract directly (missing kind/amount/etc.).
+    # CLI rejects invalid --expect-mark JSON contract directly (missing kind/amount/etc. and out-of-range cents).
     for drop_key in ("kind", "amount", "keep", "created"):
         bad_exp = dict(base)
         bad_exp.pop(drop_key)
         assert cli.main(["render", str(project.root), "mb", "--expect-mark", json.dumps(bad_exp)]) == 1
         assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes
+    bad_cents = dict(base, chain=[{"kind": "pitch", "on": True, "amount": 0.5, "cents": 500.0, "shift_ms": 0.0}])
+    assert cli.main(["render", str(project.root), "mb", "--expect-mark", json.dumps(bad_cents)]) == 1
+    assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes
+
+    # marks.json with unsupported schema_version (2) or missing schema_version is refused without deleting WAV.
+    for bad_doc in ({"schema_version": 2, "marks": [all_off]}, {"marks": [all_off]}):
+        write_json(project.root / "marks.json", bad_doc)
+        assert cli.main(["render", str(project.root), "mb", "--expect-mark", json.dumps(all_off)]) == 1
+        assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes
+        assert [c["id"] for c in project.candidates] == ["cards-mb"]
 
 
 def test_empty_chain_matches_rust_all_off_semantics(project):

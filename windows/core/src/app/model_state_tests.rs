@@ -2141,6 +2141,42 @@ fn a_rendered_mark_that_no_longer_matches_is_stale_after_reopening() {
 }
 
 #[test]
+fn empty_chain_is_all_off_in_checklist_stale_check() {
+    let open = |d: &Project| {
+        let mut model = Model::new();
+        model.open(d);
+        model
+    };
+    let mark_with_chain = |chain_json: &str| {
+        format!(
+            r#"{{"id":"m1","start":0.1,"end":0.8,"kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"resolved","chosen_candidate_id":"cards-m1","chain":{chain_json},"created":"","updated":""}}"#
+        )
+    };
+    let empty_rm = r#","rendered_mark":{"start":0.1,"end":0.8,"chain":[]}"#;
+    let active_rm = r#","rendered_mark":{"start":0.1,"end":0.8,"chain":[{"kind":"denoise","on":true,"amount":0.3}]}"#;
+
+    // chain: [] matches rendered_mark.chain: [] (not stale).
+    let d1 = make_project("empty-chain-match");
+    write_rendered_card(&d1, &mark_with_chain("[]"), empty_rm, "[0.0,1.55]");
+    assert!(open(&d1).app.stale_chosen_marks().is_empty());
+
+    // chain: [] is stale against rendered_mark with active denoise.
+    let d2 = make_project("empty-chain-vs-active");
+    write_rendered_card(&d2, &mark_with_chain("[]"), active_rm, "[0.0,1.55]");
+    assert!(open(&d2).app.stale_chosen_marks().contains("m1"));
+
+    // chain: null (default denoise on for 0.7 s noise mark) is stale against rendered_mark.chain: [].
+    let d3 = make_project("null-chain-vs-empty");
+    write_rendered_card(&d3, &mark_with_chain("null"), empty_rm, "[0.0,1.55]");
+    assert!(open(&d3).app.stale_chosen_marks().contains("m1"));
+
+    // chain: null matches rendered_mark with default denoise on.
+    let d4 = make_project("null-chain-vs-active");
+    write_rendered_card(&d4, &mark_with_chain("null"), active_rm, "[0.0,1.55]");
+    assert!(open(&d4).app.stale_chosen_marks().is_empty());
+}
+
+#[test]
 fn an_older_card_fix_without_rendered_mark_is_stale_only_outside_its_region() {
     let mark = |start: f64, end: f64| {
         format!(r#"{{"id":"m1","start":{start},"end":{end},"kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"resolved","chosen_candidate_id":"cards-m1","created":"","updated":""}}"#)

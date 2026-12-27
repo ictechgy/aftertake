@@ -1285,6 +1285,10 @@ def validate_expected_mark_shape(obj: object, *, require_disk_fields: bool = Fal
             formant = card.get("formant")
             if formant is not None and not isinstance(formant, bool):
                 return False
+        try:
+            check_chain(chain)
+        except ProjectError:
+            return False
     return True
 
 
@@ -1340,7 +1344,7 @@ def _validate_expected_mark(project: Project, mark_id: str, expected_mark: dict)
         data = read_json(project.root / "marks.json", None)
     except (json.JSONDecodeError, OSError, ValueError) as exc:
         raise ProjectError(msg) from exc
-    if not isinstance(data, dict) or not isinstance(data.get("marks"), list):
+    if not isinstance(data, dict) or not _is_exact_int(data.get("schema_version")) or data["schema_version"] > 1 or not isinstance(data.get("marks"), list):
         raise ProjectError(msg)
     matches = [m for m in data["marks"] if isinstance(m, dict) and m.get("id") == mark_id]
     if len(matches) != 1 or not _mark_matches_expected(matches[0], expected_mark):

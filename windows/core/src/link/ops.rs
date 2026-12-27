@@ -243,12 +243,77 @@ fn persist_pending_journal(dir: &Path, pending: &PendingLinkCommit) -> Result<()
     crate::app::file_tx::write_raw_atomic(&dir.join(LINK_PENDING), text.as_bytes())
 }
 
+fn rollback_or_mark_pending_under_app_lock(
+    dir: &Path,
+    pending: &mut PendingLinkCommit,
+    marks_write: Option<&crate::app::file_tx::WriteBytes>,
+    app_write: Option<&crate::app::file_tx::WriteBytes>,
+) -> bool {
+    let still_matches = |file_name: &str, wb: Option<&crate::app::file_tx::WriteBytes>| -> bool {
+        let Some(wb) = wb else { return true };
+        matches!(
+            crate::app::file_tx::read_raw_optional(&dir.join(file_name)),
+            Ok(Some(cur)) if cur == wb.published
+        )
+    };
+    if !still_matches("marks.json", marks_write) || !still_matches("app.json", app_write) {
+        if pending.receipts.is_empty() {
+            remove_pending_journal(dir);
+        } else {
+            pending.mutations_landed = true;
+            let _ = persist_pending_journal(dir, pending);
+        }
+        return false;
+    }
+    if let Some(wb) = app_write {
+        let ok = crate::app::file_tx::restore_raw_if_unchanged(
+            &dir.join("app.json"),
+            &wb.published,
+            wb.before.as_deref(),
+        )
+        .unwrap_or(false);
+        if !ok {
+            if pending.receipts.is_empty() {
+                remove_pending_journal(dir);
+            } else {
+                pending.mutations_landed = true;
+                let _ = persist_pending_journal(dir, pending);
+            }
+            return false;
+        }
+    }
+    if let Some(wb) = marks_write {
+        let ok = crate::app::file_tx::restore_raw_if_unchanged(
+            &dir.join("marks.json"),
+            &wb.published,
+            wb.before.as_deref(),
+        )
+        .unwrap_or(false);
+        if !ok {
+            pending.receipts.retain(|r| r.op_type != LinkOpType::ArchiveCandidate);
+            pending.app_before = None;
+            pending.app_published = None;
+            pending.app_published_sha256 = None;
+            if pending.receipts.is_empty() {
+                remove_pending_journal(dir);
+            } else {
+                pending.mutations_landed = true;
+                let _ = persist_pending_journal(dir, pending);
+            }
+            return false;
+        }
+    }
+    remove_pending_journal(dir);
+    true
+}
+
 fn recover_pending_link_commit_under_app_lock(dir: &Path) -> Result<()> {
     let pending_path = dir.join(LINK_PENDING);
     let Some(bytes) = crate::app::file_tx::read_raw_optional(&pending_path)? else {
         return Ok(());
     };
-    let pending: PendingLinkCommit = serde_json::from_slice(&bytes).map_err(|e| CoreError::Decode {
+    crate::app::file_tx::check_schema_version_bytes(LINK_PENDING, &bytes)?;
+    let mut pending: PendingLinkCommit = serde_json::from_slice(&bytes).map_err(|e| CoreError::Decode {
         file: LINK_PENDING.to_string(),
         message: e.to_string(),
     })?;
@@ -288,30 +353,34 @@ fn recover_pending_link_commit_under_app_lock(dir: &Path) -> Result<()> {
             can_rollback = false;
         }
         if can_rollback {
-            let mut restored_all = true;
+            let mut app_ok = true;
             if let Some(pub_str) = pending.app_published.as_deref() {
                 let current = crate::app::file_tx::read_raw_optional(&dir.join("app.json"))?;
                 if current.as_deref() == Some(pub_str.as_bytes()) {
-                    restored_all &= crate::app::file_tx::restore_raw_if_unchanged(
+                    app_ok = crate::app::file_tx::restore_raw_if_unchanged(
                         &dir.join("app.json"),
                         pub_str.as_bytes(),
                         pending.app_before.as_deref().map(str::as_bytes),
                     )?;
                 }
             }
-            if let Some(pub_str) = pending.marks_published.as_deref() {
-                let current = crate::app::file_tx::read_raw_optional(&dir.join("marks.json"))?;
-                if current.as_deref() == Some(pub_str.as_bytes()) {
-                    restored_all &= crate::app::file_tx::restore_raw_if_unchanged(
-                        &dir.join("marks.json"),
-                        pub_str.as_bytes(),
-                        pending.marks_before.as_deref().map(str::as_bytes),
-                    )?;
+            if app_ok {
+                let mut marks_ok = true;
+                if let Some(pub_str) = pending.marks_published.as_deref() {
+                    let current = crate::app::file_tx::read_raw_optional(&dir.join("marks.json"))?;
+                    if current.as_deref() == Some(pub_str.as_bytes()) {
+                        marks_ok = crate::app::file_tx::restore_raw_if_unchanged(
+                            &dir.join("marks.json"),
+                            pub_str.as_bytes(),
+                            pending.marks_before.as_deref().map(str::as_bytes),
+                        )?;
+                    }
                 }
-            }
-            if restored_all {
-                remove_pending_journal(dir);
-                return Ok(());
+                if marks_ok {
+                    remove_pending_journal(dir);
+                    return Ok(());
+                }
+                pending.receipts.retain(|r| r.op_type != LinkOpType::ArchiveCandidate);
             }
         }
     }
@@ -807,23 +876,26 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
         return Ok(Some(refuse_all(request, "receipts_unreadable", revision())));
     };
     let Some(meta) = f.read::<ProjectMeta>("project.json") else { return Ok(None) };
-    let mut marks_file = if f.exists("marks.json") {
-        match f.read::<MarksFile>("marks.json") {
-            Some(m) => m,
+    let marks_before = crate::app::file_tx::read_raw_optional(&dir.join("marks.json"))?;
+    let mut marks_file = match marks_before.as_deref() {
+        Some(bytes) => match serde_json::from_slice::<MarksFile>(bytes) {
+            Ok(m) => m,
             // there and unreadable: refused, and the file stays as it is (never replaced by an empty list)
-            None => return Ok(Some(refuse_all(request, "marks_unreadable", revision()))),
-        }
-    } else {
-        MarksFile::new(Vec::new())
+            Err(_) => return Ok(Some(refuse_all(request, "marks_unreadable", revision()))),
+        },
+        None => MarksFile::new(Vec::new()),
     };
     let lyrics: Option<LyricsFile> = f.read("lyrics.json");
-    let mut settings: Option<AppSettingsFile> = f.read("app.json");
+    let app_before = crate::app::file_tx::read_raw_optional(&dir.join("app.json"))?;
+    let mut settings: Option<AppSettingsFile> = app_before
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<AppSettingsFile>(bytes).ok());
     let lyrics_offset = settings.as_ref().map_or(0.0, |s| s.lyrics_offset);
     let candidates: Vec<Candidate> = f.read::<CandidatesFile>("candidates.json").map(|c| c.candidates).unwrap_or_default().into_iter().filter(|c| f.path(&c.file).exists()).collect();
     let max_dur = if meta.duration > 0.0 { meta.duration } else { f64::MAX };
     let nyquist = meta.sample_rate as f64 / 2.0;
     // unreadable settings are never replaced by defaults: a batch that would rewrite them is refused
-    if settings.is_none() && f.exists("app.json") && request.ops.iter().any(|op| op.op_type == LinkOpType::ArchiveCandidate) {
+    if settings.is_none() && app_before.is_some() && request.ops.iter().any(|op| op.op_type == LinkOpType::ArchiveCandidate) {
         return Ok(Some(refuse_all(request, "settings_unreadable", revision())));
     }
 
@@ -978,14 +1050,12 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
             preflight_writable_schema(dir, "app.json")?;
         }
         let marks_write = if marks_changed {
-            let before = crate::app::file_tx::read_raw_optional(&dir.join("marks.json"))?;
             let published = crate::files::atomic::to_json_text("marks.json", &marks_file)?.into_bytes();
-            Some(crate::app::file_tx::WriteBytes { before, published })
+            Some(crate::app::file_tx::WriteBytes { before: marks_before, published })
         } else {
             None
         };
         let app_write = if settings_changed {
-            let before = crate::app::file_tx::read_raw_optional(&dir.join("app.json"))?;
             let s = settings.get_or_insert_with(AppSettingsFile::default);
             let mut to_token: Vec<String> = Vec::new();
             {
@@ -1004,7 +1074,7 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
                 crate::app::file_tx::set_archive_token(s, cid);
             }
             let published = crate::files::atomic::to_json_text("app.json", s)?.into_bytes();
-            Some(crate::app::file_tx::WriteBytes { before, published })
+            Some(crate::app::file_tx::WriteBytes { before: app_before, published })
         } else {
             None
         };
@@ -1020,12 +1090,22 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
         let mut app_published = false;
         let publish_res: Result<()> = (|| {
             if let Some(wb) = marks_write.as_ref() {
-                crate::app::file_tx::write_raw_atomic(&dir.join("marks.json"), &wb.published)?;
-                marks_published = true;
+                let path = dir.join("marks.json");
+                match crate::app::file_tx::publish_bytes_if_unchanged(&path, wb.before.as_deref(), &wb.published)? {
+                    crate::app::file_tx::PublishOutcome::Published => marks_published = true,
+                    crate::app::file_tx::PublishOutcome::Conflict => {
+                        return Err(CoreError::io(&path, std::io::Error::other("marks.json changed concurrently")));
+                    }
+                }
             }
             if let Some(wb) = app_write.as_ref() {
-                crate::app::file_tx::write_raw_atomic(&dir.join("app.json"), &wb.published)?;
-                app_published = true;
+                let path = dir.join("app.json");
+                match crate::app::file_tx::publish_bytes_if_unchanged(&path, wb.before.as_deref(), &wb.published)? {
+                    crate::app::file_tx::PublishOutcome::Published => app_published = true,
+                    crate::app::file_tx::PublishOutcome::Conflict => {
+                        return Err(CoreError::io(&path, std::io::Error::other("app.json changed concurrently")));
+                    }
+                }
             }
             maybe_run_after_marks_hook(dir);
             maybe_fail_before_receipts(dir)?;
@@ -1033,33 +1113,12 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
             Ok(())
         })();
         if let Err(e) = publish_res {
-            let mut restored_all = true;
-            if app_published {
-                if let Some(wb) = app_write.as_ref() {
-                    restored_all &= crate::app::file_tx::restore_raw_if_unchanged(
-                        &dir.join("app.json"),
-                        &wb.published,
-                        wb.before.as_deref(),
-                    )
-                    .unwrap_or(false);
-                }
-            }
-            if marks_published {
-                if let Some(wb) = marks_write.as_ref() {
-                    restored_all &= crate::app::file_tx::restore_raw_if_unchanged(
-                        &dir.join("marks.json"),
-                        &wb.published,
-                        wb.before.as_deref(),
-                    )
-                    .unwrap_or(false);
-                }
-            }
-            if restored_all {
-                remove_pending_journal(dir);
-            } else {
-                pending.mutations_landed = true;
-                let _ = persist_pending_journal(dir, &pending);
-            }
+            let _ = rollback_or_mark_pending_under_app_lock(
+                dir,
+                &mut pending,
+                marks_published.then_some(marks_write.as_ref()).flatten(),
+                app_published.then_some(app_write.as_ref()).flatten(),
+            );
             return Err(write_failed(&f, RECEIPTS, e));
         }
         remove_pending_journal(dir);
@@ -1747,11 +1806,16 @@ fn apply_open_inner(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request:
     }
     let applied_count = applied_entries.len();
     if applied_count > 0 {
+        let pending_receipts: Vec<AppliedReceipt> = applied_entries
+            .iter()
+            .filter(|e| !matches!(e.op_type, LinkOpType::TriggerRender | LinkOpType::TriggerMaster))
+            .cloned()
+            .collect();
         let mut pending = build_pending_commit(
             &request.client_id,
             marks_write.as_ref(),
             app_write.as_ref(),
-            applied_entries.clone(),
+            pending_receipts,
         );
         let commit_res: Result<()> = (|| {
             persist_pending_journal(dir, &pending)?;
@@ -1762,32 +1826,16 @@ fn apply_open_inner(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request:
         })();
         if let Err(e) = commit_res {
             let restored_all = crate::app::file_tx::with_project_write_lock(dir, || {
-                let mut ok = true;
-                if let Some(wb) = app_write.as_ref() {
-                    ok &= crate::app::file_tx::restore_raw_if_unchanged(
-                        &dir.join("app.json"),
-                        &wb.published,
-                        wb.before.as_deref(),
-                    )
-                    .unwrap_or(false);
-                }
-                if let Some(wb) = marks_write.as_ref() {
-                    ok &= crate::app::file_tx::restore_raw_if_unchanged(
-                        &dir.join("marks.json"),
-                        &wb.published,
-                        wb.before.as_deref(),
-                    )
-                    .unwrap_or(false);
-                }
-                Ok(ok)
+                Ok(rollback_or_mark_pending_under_app_lock(
+                    dir,
+                    &mut pending,
+                    marks_write.as_ref(),
+                    app_write.as_ref(),
+                ))
             })
             .unwrap_or(false);
             if restored_all {
-                remove_pending_journal(dir);
                 restore_rollback(app, rollback);
-            } else {
-                pending.mutations_landed = true;
-                let _ = persist_pending_journal(dir, &pending);
             }
             if app_write.is_some() {
                 app.reload("app.json", deck);
@@ -4093,5 +4141,114 @@ mod tests {
         let gens = reloaded.file.extra.get(MARK_GENS_KEY).and_then(Value::as_object).unwrap();
         assert_eq!(gens.len(), 1);
         assert_eq!(gens.get("m-keep").and_then(Value::as_u64), Some(3));
+    }
+
+    #[test]
+    fn r12_p1_2_mixed_rollback_and_undispatched_render_recovery() {
+        let temp = crate::files::atomic::testdir::TestDir::new("link-ops-r12-p1-2-mixed");
+        let mk_req = |ops: Vec<serde_json::Value>| -> LinkOpBatchRequest {
+            serde_json::from_value(serde_json::json!({"client_id": "phone", "ops": ops})).unwrap()
+        };
+
+        // 1. Open batch [update a, trigger_render(a)] with concurrent edit to C + receipt failure:
+        //    reopen recovers update a receipt, does NOT record trigger_render(a), so replay schedules render.
+        let root_r = temp.path().join("render-recovery");
+        let fr = write_link_project(
+            &root_r,
+            vec![make_link_test_mark("a", 0.1, 0.2, "old"), make_link_test_mark("c", 1.5, 1.6, "c-old")],
+        );
+        let mut app_r = SongApp::new();
+        let mut deck_r = crate::app::test_support::deck();
+        app_r.open(&root_r, &mut deck_r).unwrap();
+        let hook_r = root_r.join("marks.json");
+        set_after_marks_hook(&root_r, move |_| {
+            let mut disk: MarksFile = serde_json::from_slice(&std::fs::read(&hook_r).unwrap()).unwrap();
+            disk.marks.iter_mut().find(|m| m.id == "c").unwrap().note = "concurrent-c".into();
+            std::fs::write(&hook_r, serde_json::to_vec(&disk).unwrap()).unwrap();
+        });
+        set_fail_before_receipts(&root_r, true);
+        let batch_r = mk_req(vec![
+            serde_json::json!({"op_id":"u-a","type":"update_mark","mark_id":"a","note":"new-a"}),
+            serde_json::json!({"op_id":"tr-a","type":"trigger_render","mark_id":"a"}),
+        ]);
+        assert!(apply_open(&mut app_r, &mut deck_r, &root_r, &batch_r, false).is_err());
+        assert!(!app_r.has_pending_renders());
+        assert!(app_r.take_engine_requests().is_empty());
+
+        let mut app_r2 = SongApp::new();
+        let mut deck_r2 = crate::app::test_support::deck();
+        app_r2.open_with_force(&root_r, &mut deck_r2, true).unwrap();
+        assert!(!root_r.join(LINK_PENDING).exists());
+        let rc_r = read_receipts(&fr).unwrap();
+        assert_eq!(rc_r.applied_ops.get("phone:u-a").map(String::as_str), Some("a"));
+        assert!(!rc_r.applied_ops.contains_key("phone:tr-a"), "undispatched render must not be receipted on recovery");
+        let retry_r = apply_open(
+            &mut app_r2,
+            &mut deck_r2,
+            &root_r,
+            &mk_req(vec![serde_json::json!({"op_id":"tr-a","type":"trigger_render","mark_id":"a"})]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(retry_r.response.receipts[0].status, "applied");
+        assert_eq!(app_r2.take_engine_requests().len(), 1);
+        assert_eq!(fr.read::<MarksFile>("marks.json").unwrap().marks.iter().find(|m| m.id == "c").unwrap().note, "concurrent-c");
+
+        // 2. Open & closed batch [update a, archive_candidate(ca)] with concurrent edit to C + receipt failure:
+        //    app.json must NOT be rolled back when marks.json changed externally; reopen recovers both receipts.
+        for closed in [false, true] {
+            let root_m = temp.path().join(format!("mixed-arch-{closed}"));
+            let fm = write_link_project(
+                &root_m,
+                vec![make_link_test_mark("a", 0.1, 0.2, "old"), make_link_test_mark("c", 1.5, 1.6, "c-old")],
+            );
+            std::fs::create_dir_all(root_m.join("candidates")).unwrap();
+            std::fs::write(root_m.join("candidates/ca.wav"), b"wav").unwrap();
+            ProjectFiles::new(&root_m)
+                .write(
+                    "candidates.json",
+                    &serde_json::json!({"schema_version":1,"candidates":[{"id":"ca","mark_id":"a","file":"candidates/ca.wav","label":"Fix","created":iso::now()}]}),
+                )
+                .unwrap();
+            let mut app_m = SongApp::new();
+            let mut deck_m = crate::app::test_support::deck();
+            if !closed {
+                app_m.open(&root_m, &mut deck_m).unwrap();
+            }
+            let hook_m = root_m.join("marks.json");
+            set_after_marks_hook(&root_m, move |_| {
+                let mut disk: MarksFile = serde_json::from_slice(&std::fs::read(&hook_m).unwrap()).unwrap();
+                disk.marks.iter_mut().find(|m| m.id == "c").unwrap().note = "concurrent-c".into();
+                std::fs::write(&hook_m, serde_json::to_vec(&disk).unwrap()).unwrap();
+            });
+            set_fail_before_receipts(&root_m, true);
+            let batch_m = mk_req(vec![
+                serde_json::json!({"op_id":"mu-a","type":"update_mark","mark_id":"a","note":"new-a"}),
+                serde_json::json!({"op_id":"ma-ca","type":"archive_candidate","mark_id":"a","candidate_id":"ca"}),
+            ]);
+            let res_m = if closed {
+                apply_closed(&root_m, &batch_m).map(|_| ())
+            } else {
+                apply_open(&mut app_m, &mut deck_m, &root_m, &batch_m, false).map(|_| ())
+            };
+            assert!(res_m.is_err(), "mixed-{closed}");
+            assert!(root_m.join(LINK_PENDING).exists(), "mixed-{closed}");
+            assert!(archived_in(&root_m).contains("ca"), "mixed-{closed}: app.json must not roll back when marks.json diverged");
+            assert_eq!(fm.read::<MarksFile>("marks.json").unwrap().marks.iter().find(|m| m.id == "c").unwrap().note, "concurrent-c");
+
+            let mut app_m2 = SongApp::new();
+            let mut deck_m2 = crate::app::test_support::deck();
+            app_m2.open_with_force(&root_m, &mut deck_m2, true).unwrap();
+            assert!(!root_m.join(LINK_PENDING).exists(), "mixed-{closed}");
+            let replay = if closed {
+                apply_closed(&root_m, &batch_m).unwrap().unwrap()
+            } else {
+                apply_open(&mut app_m2, &mut deck_m2, &root_m, &batch_m, false).unwrap().response
+            };
+            assert_eq!(replay.receipts.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["duplicate", "duplicate"]);
+            assert!(archived_in(&root_m).contains("ca"));
+            assert_eq!(fm.read::<MarksFile>("marks.json").unwrap().marks.iter().find(|m| m.id == "a").unwrap().note, "new-a");
+            assert_eq!(fm.read::<MarksFile>("marks.json").unwrap().marks.iter().find(|m| m.id == "c").unwrap().note, "concurrent-c");
+        }
     }
 }

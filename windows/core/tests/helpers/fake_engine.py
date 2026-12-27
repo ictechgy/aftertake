@@ -167,7 +167,11 @@ def main(argv):
             except Exception as exc:
                 print(f"marks.json read failed: {exc}", file=sys.stderr, flush=True)
                 return 2
-            matches = [m for m in marks_doc.get("marks", []) if isinstance(m, dict) and m.get("id") == mark_id]
+            sv = marks_doc.get("schema_version") if isinstance(marks_doc, dict) else None
+            if not isinstance(sv, int) or isinstance(sv, bool) or sv > 1 or not isinstance(marks_doc.get("marks"), list):
+                print("marks.json invalid schema_version or marks", file=sys.stderr, flush=True)
+                return 2
+            matches = [m for m in marks_doc["marks"] if isinstance(m, dict) and m.get("id") == mark_id]
             if len(matches) != 1:
                 print(f"mark missing or duplicated: {mark_id}", file=sys.stderr, flush=True)
                 return 2
@@ -256,6 +260,12 @@ def main(argv):
                                 cv = card.get(ok)
                                 if cv is not None and not _is_fin(cv):
                                     return False
+                            if card.get("cents") is not None and abs(float(card["cents"])) > 200.0:
+                                return False
+                            if card.get("shift_ms") is not None and abs(float(card["shift_ms"])) > 120.0:
+                                return False
+                            if (ref or ("near" if ck == "attenuate" else None)) == "repeat" and card.get("offset") is not None and abs(float(card["offset"])) < 0.5:
+                                return False
                             fmt = card.get("formant")
                             if fmt is not None and not isinstance(fmt, bool):
                                 return False

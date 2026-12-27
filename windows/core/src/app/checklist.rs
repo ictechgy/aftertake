@@ -245,7 +245,7 @@ impl SongApp {
             return false;
         }
         let Some(c) = self.candidates.iter().find(|c| c.id == card) else { return false };
-        let chain = match m.chain.as_ref().filter(|c| !c.is_empty()) {
+        let chain = match m.chain.as_ref() {
             Some(own) => own.clone(),
             None => super::marks::default_chain(m),
         };
