@@ -314,10 +314,17 @@ internal sealed class StemsDialog
     private static string FormatSizeGb(int approxSizeMb) =>
         (approxSizeMb / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
 
-    private static string[] PresetArgsFor(ManagedStemRunnerStatus runner) =>
-        runner.KindIsDeFormer
-            ? ["run", "--manifest-path", @"C:\path\to\DeFormer\pixi.toml", "separate", "--ckpt", @"C:\path\to\deformer_m.pt", "{input}", "-o", "{output_dir}"]
-            : (runner.DefaultArgs.Count > 0 ? runner.DefaultArgs.ToArray() : ["--output_dir", "{output_dir}", "{input}"]);
+    private static string[] PresetArgsFor(ManagedStemRunnerStatus runner)
+    {
+        if (runner.KindIsDeFormer)
+        {
+            string ckpt = string.Equals(runner.Id, "deformer-s", StringComparison.OrdinalIgnoreCase)
+                ? @"C:\path\to\deformer_s.pt"
+                : @"C:\path\to\deformer_m.pt";
+            return ["--ckpt", ckpt, "--format", "wav", "{input}", "-o", "{output_dir}"];
+        }
+        return runner.DefaultArgs.Count > 0 ? runner.DefaultArgs.ToArray() : ["--output_dir", "{output_dir}", "{input}"];
+    }
 
     public async Task CustomRunnersAsync(Action<long?, StemEstimateTarget, string, IReadOnlyList<string>?>? onStarted = null)
     {
@@ -510,7 +517,7 @@ internal sealed class StemsDialog
 
         Action<int>? switchTab = null;
         Action<string, string, string[], string, string, string>? applyPresetFn = null;
-        Action<string?>? reloadFn = null;
+        Action<string?, bool>? reloadFn = null;
         var advancedView = Column(12);
 
         void SyncVisibility()
@@ -692,7 +699,7 @@ internal sealed class StemsDialog
                 _core.DeleteStemRunner(id);
                 statusText.Text = "";
                 statusText.Visibility = Visibility.Collapsed;
-                reloadFn?.Invoke(null);
+                reloadFn?.Invoke(null, false);
             }
             catch (Exception ex)
             {
@@ -908,8 +915,8 @@ internal sealed class StemsDialog
                                         EnterMode(RunnerDialogMode.ConfirmSystemRegister, capturedRunner);
                                         break;
                                     case SystemRunnerRoute.Register:
-                                        if (controller.RegisterDetectedSystemRunner(capturedRunner, runners, consented: false))
-                                            reloadFn?.Invoke(null);
+                                        if (controller.RegisterDetectedSystemRunner(capturedRunner, consented: false))
+                                            reloadFn?.Invoke(null, false);
                                         break;
                                 }
                             });
@@ -961,7 +968,7 @@ internal sealed class StemsDialog
             SyncEasyStatusBanner();
         }
 
-        void ReloadRunners(string? selectId = null)
+        void ReloadRunners(string? selectId = null, bool preserveForm = false)
         {
             updatingList = true;
             try
@@ -1001,7 +1008,13 @@ internal sealed class StemsDialog
                     if (found >= 0) idx = found + 1;
                 }
                 selector.SelectedIndex = idx;
-                if (idx > 0) LoadRunnerIntoFields(runners[idx - 1]);
+                if (preserveForm)
+                {
+                    if (idx == 0)
+                        currentId = null;
+                    deleteBtn.IsEnabled = !string.IsNullOrEmpty(currentId);
+                }
+                else if (idx > 0) LoadRunnerIntoFields(runners[idx - 1]);
                 else ClearFields();
             }
             catch (CoreException ex)
@@ -1272,7 +1285,7 @@ internal sealed class StemsDialog
             if (wasControllerBusy && !nowBusy)
             {
                 wasControllerBusy = false;
-                ReloadRunners(null);
+                ReloadRunners(currentId, preserveForm: activeTab == 1);
             }
             else
             {
@@ -1326,8 +1339,8 @@ internal sealed class StemsDialog
             {
                 args.Cancel = true;
                 EnterMode(RunnerDialogMode.Catalog, null);
-                if (controller.RegisterDetectedSystemRunner(toRegister, runners, consented: true))
-                    ReloadRunners(null);
+                if (controller.RegisterDetectedSystemRunner(toRegister, consented: true))
+                    ReloadRunners(null, preserveForm: activeTab == 1);
                 return;
             }
             if (registryBroken || activeTab != 1)

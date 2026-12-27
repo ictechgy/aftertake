@@ -337,10 +337,59 @@ internal static partial class Program
             Check(ManagedRunnerLogic.ManagedRegistration(deformerM, [editedEntry]) is null, "ManagedRegistration rejects entry repointed by user");
             Check(ManagedRunnerLogic.ManagedRegistration(audioSep, [matchEntry]) is null, "ManagedRegistration rejects uninstalled runner");
 
-            Check(ManagedRunnerLogic.PickSystemRunnerId("demucs-cli", []) == "demucs-cli", "PickSystemRunnerId keeps free ID");
-            Check(ManagedRunnerLogic.PickSystemRunnerId("demucs-cli", ["demucs-cli"]) == "system-demucs-cli", "PickSystemRunnerId avoids collision");
-            Check(ManagedRunnerLogic.PickSystemRunnerId("demucs-cli", ["demucs-cli", "system-demucs-cli", "system-demucs-cli-2"]) == "system-demucs-cli-3", "PickSystemRunnerId increments suffix");
+            var directPayload = ManagedRunnerLogic.BuildSystemRunnerPayload(audioSep, consented: false);
+            Check(!directPayload.ContainsKey("id") && directPayload["executable"]?.GetValue<string>() == audioSep.SystemExecutable, "BuildSystemRunnerPayload omits id for direct route");
+            bool consentBlocked = false;
+            try { ManagedRunnerLogic.BuildSystemRunnerPayload(demucsCli, consented: false); }
+            catch (InvalidOperationException) { consentBlocked = true; }
+            var consentPayload = ManagedRunnerLogic.BuildSystemRunnerPayload(demucsCli, consented: true);
+            Check(consentBlocked && !consentPayload.ContainsKey("id") && consentPayload["executable"]?.GetValue<string>() == demucsCli.SystemExecutable, "BuildSystemRunnerPayload gates consent and omits id");
+            bool deformerNoCkptBlocked = false;
+            try { ManagedRunnerLogic.BuildSystemRunnerPayload(deformerM with { CheckpointPath = null }, consented: true); }
+            catch (InvalidOperationException) { deformerNoCkptBlocked = true; }
+            Check(deformerNoCkptBlocked, "BuildSystemRunnerPayload requires checkpoint for DeFormer");
             Check(ManagedRunnerLogic.IsLibraryWarningLine("foo.py:1: UserWarning: noisy") && !ManagedRunnerLogic.IsLibraryWarningLine("패키지 내려받는 중…"), "IsLibraryWarningLine filters warnings only");
+
+            // Real C ABI stale-registration check: saving a detected runner with no explicit id
+            // preserves a concurrently saved manual runner on both direct and consent routes.
+            string staleRegistry = Path.Combine(root, "stale-runners", "stem_runners.json");
+            using (var coreA = new AfterTakeCoreClient(new { output = "headless", stem_runners_path = staleRegistry }))
+            using (var coreB = new AfterTakeCoreClient(new { output = "headless", stem_runners_path = staleRegistry }))
+            {
+                var manualSep = new JsonObject
+                {
+                    ["id"] = "audio-separator",
+                    ["name"] = audioSep.Name,
+                    ["executable"] = "C:\\manual\\my-sep.exe",
+                    ["args"] = new JsonArray("--output_dir", "{output_dir}", "{input}"),
+                    ["sample_locked"] = "auto",
+                    ["timeout_seconds"] = 900,
+                };
+                coreB.SaveStemRunner(manualSep);
+                coreA.SaveStemRunner(ManagedRunnerLogic.BuildSystemRunnerPayload(audioSep, consented: false));
+                var sepRows = (coreA.ListStemRunners()["runners"] as JsonArray)!;
+                Check(sepRows.Count == 2
+                    && sepRows.Any(n => n?["id"]?.GetValue<string>() == "audio-separator" && n?["executable"]?.GetValue<string>() == "C:\\manual\\my-sep.exe")
+                    && sepRows.Any(n => n?["id"]?.GetValue<string>() != "audio-separator" && n?["executable"]?.GetValue<string>() == audioSep.SystemExecutable),
+                    "Direct system registration preserves concurrent manual audio-separator");
+
+                var manualDemucs = new JsonObject
+                {
+                    ["id"] = "demucs-cli",
+                    ["name"] = demucsCli.Name,
+                    ["executable"] = "C:\\manual\\my-demucs.exe",
+                    ["args"] = new JsonArray("-n", "htdemucs_ft", "-o", "{output_dir}", "{input}"),
+                    ["sample_locked"] = "auto",
+                    ["timeout_seconds"] = 900,
+                };
+                coreB.SaveStemRunner(manualDemucs);
+                coreA.SaveStemRunner(ManagedRunnerLogic.BuildSystemRunnerPayload(demucsCli, consented: true));
+                var allRows = (coreA.ListStemRunners()["runners"] as JsonArray)!;
+                Check(allRows.Count == 4
+                    && allRows.Any(n => n?["id"]?.GetValue<string>() == "demucs-cli" && n?["executable"]?.GetValue<string>() == "C:\\manual\\my-demucs.exe")
+                    && allRows.Any(n => n?["id"]?.GetValue<string>() != "demucs-cli" && n?["executable"]?.GetValue<string>() == demucsCli.SystemExecutable),
+                    "Consented system registration preserves concurrent manual demucs-cli");
+            }
 
             string managedDeformerExe = Path.Combine(customRunnersRoot, "_venvs", "deformer", "Scripts", "deformer-separate.exe");
             string customDeformerExe = Path.Combine(root, "elsewhere", "deformer-separate.exe");

@@ -1160,7 +1160,7 @@ def _managed_uv_ok(local_tool: Path, *, expected_archive_sha256: str | None = No
         return False
     if not isinstance(meta, dict) or meta.get("version") != UV_VERSION or not os.access(local_tool, os.X_OK):
         return False
-    if expected_archive_sha256 is not None and meta.get("archive_sha256") and meta.get("archive_sha256") != expected_archive_sha256:
+    if expected_archive_sha256 is not None and meta.get("archive_sha256") != expected_archive_sha256:
         return False
     try:
         return _sha256_file(local_tool) == str(meta.get("sha256") or "")
@@ -1562,27 +1562,20 @@ def uninstall_managed_runner(runner_id: str, *, log: Callable[[str], None] = pri
         venv_group = spec["venv_group"]
         venv_dir = _venvs_dir() / venv_group
         _ensure_no_symlink(venv_dir)
-        own_exe = _venv_entrypoint(venv_dir, spec["entrypoint"])
 
-        # the registry first, while the receipt still says which entry is ours
-        registry = _registry_by_id()
+        # the registry first, re-checking exact ID and executable inside the registry lock;
+        # without a readable receipt, only leftover files are cleaned (never a manual registration)
         removed_registration = False
         kept_registration: str | None = None
         if receipt is not None:
-            reg_id = str(receipt.get("registered_id") or rid)
-            entry = registry.get(reg_id)
-            if entry is not None:
-                if _is_managed_entry(entry, receipt):
-                    removed_registration = stems_custom.remove_runner(reg_id)
-                else:
+            reg_id = str(receipt.get("registered_id") or rid).strip().lower()
+            rec_exe = str(receipt.get("executable") or "").strip()
+            if reg_id and rec_exe:
+                removed_registration, kept_different = stems_custom.remove_runner_if_matches(
+                    reg_id, expected_executable=rec_exe
+                )
+                if kept_different:
                     kept_registration = reg_id
-        else:
-            # no readable receipt (a stopped install): only an entry matching this runner's exact own executable
-            for reg_id, entry in registry.items():
-                if reg_id == rid or reg_id.startswith(f"managed-{rid}"):
-                    exe = str(entry.get("executable") or "").strip()
-                    if exe and exe == str(own_exe):
-                        removed_registration = stems_custom.remove_runner(reg_id) or removed_registration
         if kept_registration:
             log(tr("직접 고친 러너 ‘{id}’ 등록은 그대로 남겨요.", id=kept_registration))
 

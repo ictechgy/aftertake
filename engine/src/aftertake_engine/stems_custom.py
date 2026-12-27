@@ -703,6 +703,34 @@ def remove_runner(runner_id: str) -> bool:
     return True
 
 
+def remove_runner_if_matches(runner_id: str, *, expected_executable: str) -> tuple[bool, bool]:
+    """Atomically remove `runner_id` under the registry lock only if its executable still matches.
+
+    Returns `(removed, kept_different)`.
+    """
+    rid = (runner_id or "").strip().lower()
+    want_exe = (expected_executable or "").strip()
+    if not rid or not want_exe:
+        return False, False
+    path = runners_path()
+    _ensure_no_symlink(path)
+    if not path.exists():
+        return False, False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.parent / ".stem_runners.lock"
+    _ensure_no_symlink(lock_path)
+    with file_lock(lock_path):
+        current = load_runners()
+        match = next((r for r in current if r["id"] == rid), None)
+        if match is None:
+            return False, False
+        if str(match.get("executable") or "").strip() != want_exe:
+            return False, True
+        remaining = [r for r in current if r["id"] != rid]
+        write_json(path, {"schema_version": SCHEMA_VERSION, "runners": remaining})
+    return True, False
+
+
 def get_runner(runner_id: str) -> dict:
     rid = (runner_id or "").strip().lower()
     if not rid:

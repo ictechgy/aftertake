@@ -202,12 +202,14 @@ internal sealed class ManagedRunnerController
     public void CancelInstall()
     {
         if (_installJobId is not long jobId || InstallingRunnerId is null) return;
-        _installCancelled = true;
-        InstallDetail = T("취소하는 중…");
-        Changed?.Invoke(true);
         try
         {
-            _getJobs().CancelJob(jobId);
+            if (_getJobs().CancelJob(jobId))
+            {
+                _installCancelled = true;
+                InstallDetail = T("취소하는 중…");
+                Changed?.Invoke(true);
+            }
         }
         catch (Exception ex)
         {
@@ -269,44 +271,20 @@ internal sealed class ManagedRunnerController
         }
     }
 
-    public bool RegisterDetectedSystemRunner(
-        ManagedStemRunnerStatus runner,
-        IReadOnlyList<JsonObject> existingRunners,
-        bool consented)
+    public bool RegisterDetectedSystemRunner(ManagedStemRunnerStatus runner, bool consented)
     {
-        if (string.IsNullOrWhiteSpace(runner.SystemExecutable)) return false;
-        if (runner.IsRestricted && !consented)
+        JsonObject payload;
+        try
         {
-            ErrorMessage = T("연구·비상업 전용 가중치를 쓰는 러너예요. 안내에 동의한 뒤 등록할 수 있어요.");
+            payload = ManagedRunnerLogic.BuildSystemRunnerPayload(runner, consented);
+        }
+        catch (InvalidOperationException ex)
+        {
+            ErrorMessage = ex.Message;
             StatusNotice = null;
             Changed?.Invoke(false);
             return false;
         }
-        if (runner.KindIsDeFormer && string.IsNullOrWhiteSpace(runner.CheckpointPath))
-        {
-            ErrorMessage = T("체크포인트 파일 경로를 ‘고급 · 직접 설정’ 탭에서 지정해 주세요.");
-            StatusNotice = null;
-            Changed?.Invoke(false);
-            return false;
-        }
-
-        string newId = ManagedRunnerLogic.PickSystemRunnerId(
-            runner.Id,
-            existingRunners.Select(r => r["id"]?.GetValue<string>() ?? "").Where(s => s.Length > 0));
-        var args = new JsonArray();
-        foreach (string arg in runner.DefaultArgs)
-            args.Add(arg);
-        var payload = new JsonObject
-        {
-            ["id"] = newId,
-            ["name"] = runner.Name,
-            ["executable"] = runner.SystemExecutable,
-            ["args"] = args,
-            ["sample_locked"] = runner.SampleLocked,
-            ["terms_url"] = runner.TermsUrl,
-            ["commercial_cleared"] = false,
-            ["timeout_seconds"] = runner.KindIsDeFormer ? 7200 : 1800,
-        };
         try
         {
             _getCore().SaveStemRunner(payload);

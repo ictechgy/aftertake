@@ -1378,6 +1378,17 @@ def test_ensure_uv_windows_x64_downloads_verifies_and_reuses_zip(
     monkeypatch.setattr(installer, "_download_verified", lambda *a, **k: pytest.fail("downloaded again"))
     assert installer.ensure_uv(log=lambda _: None) == got
 
+    # Missing or empty archive_sha256 in uv.json forces verified re-download.
+    for bad_meta in (
+        {"version": installer.UV_VERSION, "sha256": meta["sha256"]},
+        {"version": installer.UV_VERSION, "archive_sha256": "", "sha256": meta["sha256"]},
+    ):
+        (tools / "uv.json").write_text(json.dumps(bad_meta), encoding="utf-8")
+        assert installer._managed_uv_ok(got, expected_archive_sha256=installer.UV_WIN_X64_SHA256) is False
+        monkeypatch.setattr(installer, "_download_verified", _fake_download)
+        assert installer.ensure_uv(log=lambda _: None) == got
+        monkeypatch.setattr(installer, "_download_verified", lambda *a, **k: pytest.fail("downloaded again"))
+
     # Tampered binary triggers verified re-download.
     got.write_bytes(b"tampered")
     monkeypatch.setattr(installer, "_download_verified", _fake_download)
@@ -1387,6 +1398,84 @@ def test_ensure_uv_windows_x64_downloads_verifies_and_reuses_zip(
     # Explicit AFTERTAKE_UV still wins.
     monkeypatch.setenv("AFTERTAKE_UV", str(ambient))
     assert installer.ensure_uv(log=lambda _: None) == ambient
+
+
+def test_partial_cleanup_without_receipt_preserves_manual_deformer_m_sharing_s_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+
+    def _fake_download(url: str, dest: Path, **kw) -> Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.name.endswith(".tar.gz"):
+            _make_tar(dest, [("DeFormer-x/pyproject.toml", "[project]\nname='deformer'\n", "file")])
+        else:
+            dest.write_bytes(b"w")
+        return dest
+
+    monkeypatch.setattr(installer, "_download_verified", _fake_download)
+    monkeypatch.setattr(
+        installer,
+        "_sha256_file",
+        lambda path, cancel_check=None: installer._RUNNERS_BY_ID[
+            "deformer-m" if path.name == "deformer_m.pt" else "deformer-s"
+        ]["checkpoint"][1],
+    )
+    res_s = installer.install_managed_runner("deformer-s", accept_terms=True, accept_noncommercial=True)
+    shared_exe = res_s["receipt"]["executable"]
+    manual_m = stems_custom.upsert_runner({
+        "id": "deformer-m",
+        "name": "DeFormer M",
+        "executable": shared_exe,
+        "args": ["--ckpt", str(tmp_path / "custom-m.pt"), "{input}", "-o", "{output_dir}"],
+        "sample_locked": "off",
+    })
+    stale = runner_root / "checkpoints" / ".deformer_m.pt.999999.tmp"
+    stale.write_bytes(b"half")
+
+    listed = {r["id"]: r for r in installer.list_managed_runners()}
+    assert listed["deformer-m"]["partial"] is True
+    assert listed["deformer-m"]["registered"] is False
+
+    out = installer.uninstall_managed_runner("deformer-m")
+    assert out["removed_registration"] is False
+    assert out["removed_venv"] is False
+    assert out["removed_tmp"] == 1
+    assert not stale.exists()
+    assert stems_custom.get_runner("deformer-m") == manual_m
+    assert stems_custom.get_runner("deformer-s")["executable"] == shared_exe
+
+
+def test_uninstall_rechecks_executable_under_registry_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+    installer.install_managed_runner("audio-separator", accept_terms=True)
+    repointed = dict(stems_custom.get_runner("audio-separator"))
+    repointed["executable"] = str(tmp_path / "other" / "audio-separator")
+
+    real_load = stems_custom.load_runners
+    fired = {"done": False}
+
+    def _repoint_once():
+        if not fired["done"]:
+            fired["done"] = True
+            # Write directly under the already-held lock to simulate a concurrent edit
+            # landing between receipt inspection and lock acquisition.
+            path = stems_custom.runners_path()
+            data = {"schema_version": stems_custom.SCHEMA_VERSION, "runners": [repointed]}
+            path.write_text(json.dumps(data), encoding="utf-8")
+        return real_load()
+
+    monkeypatch.setattr(stems_custom, "load_runners", _repoint_once)
+    out = installer.uninstall_managed_runner("audio-separator")
+    monkeypatch.setattr(stems_custom, "load_runners", real_load)
+    assert fired["done"] is True
+    assert out["removed_registration"] is False
+    assert out["kept_registration"] == "audio-separator"
+    assert stems_custom.get_runner("audio-separator")["executable"] == repointed["executable"]
 
 
 def test_disk_full_recognizes_windows_winerror_and_isolated_uv_cache(

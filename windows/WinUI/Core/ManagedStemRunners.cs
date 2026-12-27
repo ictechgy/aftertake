@@ -190,18 +190,29 @@ public static class ManagedRunnerLogic
         return entry;
     }
 
-    public static string PickSystemRunnerId(string baseId, IEnumerable<string> existingIds)
+    /// <summary>Builds a SaveStemRunner payload without <c>id</c> so the core allocates a unique ID under lock.</summary>
+    public static JsonObject BuildSystemRunnerPayload(ManagedStemRunnerStatus runner, bool consented)
     {
-        var taken = new HashSet<string>(existingIds, StringComparer.Ordinal);
-        if (!taken.Contains(baseId))
-            return baseId;
-        string candidate = $"system-{baseId}";
-        if (!taken.Contains(candidate))
-            return candidate;
-        int n = 2;
-        while (taken.Contains($"system-{baseId}-{n}"))
-            n++;
-        return $"system-{baseId}-{n}";
+        if (string.IsNullOrWhiteSpace(runner.SystemExecutable))
+            throw new InvalidOperationException(Strings.T("실행 파일 경로 또는 명령을 입력해 주세요."));
+        if (runner.IsRestricted && !consented)
+            throw new InvalidOperationException(Strings.T("연구·비상업 전용 가중치를 쓰는 러너예요. 안내에 동의한 뒤 등록할 수 있어요."));
+        if (runner.KindIsDeFormer && string.IsNullOrWhiteSpace(runner.CheckpointPath))
+            throw new InvalidOperationException(Strings.T("체크포인트 파일 경로를 ‘고급 · 직접 설정’ 탭에서 지정해 주세요."));
+
+        var args = new JsonArray();
+        foreach (string arg in runner.DefaultArgs)
+            args.Add(arg);
+        return new JsonObject
+        {
+            ["name"] = runner.Name,
+            ["executable"] = runner.SystemExecutable,
+            ["args"] = args,
+            ["sample_locked"] = runner.SampleLocked,
+            ["terms_url"] = runner.TermsUrl,
+            ["commercial_cleared"] = false,
+            ["timeout_seconds"] = runner.KindIsDeFormer ? 7200 : 1800,
+        };
     }
 
     public static bool IsLibraryWarningLine(string line)
