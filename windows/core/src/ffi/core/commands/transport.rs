@@ -118,7 +118,12 @@ impl Core {
             if let Some(bad) = solo.iter().chain(&mute).find(|i| **i >= STEM_COUNT) {
                 return Err(invalid(format!("stem {bad} (there are {STEM_COUNT})")));
             }
+            let shaped = !solo.is_empty() || !mute.is_empty();
+            if shaped && s.app.active_slot() != 0 {
+                s.app.set_active(0, &mut s.transport);
+            }
             s.transport.set_stems(&solo, &mute);
+            s.app.write_session_if_needed(&s.transport);
             Ok(json!({"active_slot": s.transport.active_slot()}))
         })
     }

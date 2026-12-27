@@ -141,9 +141,24 @@ internal static partial class Program
             foreach (AiTool tool in Enum.GetValues<AiTool>())
             {
                 string cmd = SetupGuideLogic.RegisterCommand(tool, SetupGuideLogic.BundledLauncher(appRoot), root);
-                Check(cmd.Contains("aftertake ") && cmd.Contains("O''Brien Audio") && cmd.EndsWith("aftertake-mcp.cmd'"), tool + " quoted launcher");
+                Check(cmd.Contains("aftertake ") && cmd.Contains("\"") && cmd.Contains("O'Brien Audio") && cmd.EndsWith("aftertake-mcp.cmd\""), tool + " double-quoted launcher");
             }
-            Check(SetupGuideLogic.RegisterCommand(AiTool.Codex, null, root).Contains("uv run --project '"), "Development MCP command");
+            string dollarRoot = Path.Combine(root, "O'Brien $Test");
+            Directory.CreateDirectory(dollarRoot);
+            string dollarLauncher = Path.Combine(dollarRoot, "aftertake-mcp.cmd");
+            File.WriteAllText(dollarLauncher, "");
+            string dollarCmd = SetupGuideLogic.RegisterCommand(AiTool.Codex, dollarLauncher, root);
+            Check(dollarCmd.Contains("'O''Brien $Test") && dollarCmd.EndsWith("aftertake-mcp.cmd'"), "Dollar path uses PowerShell single quotes");
+            Check(SetupGuideLogic.RegisterCommand(AiTool.Codex, null, root).Contains("uv run --project \""), "Development MCP command");
+            string statusDir = Directory.CreateDirectory(Path.Combine(root, "mcp-state")).FullName;
+            string seenPath = Path.Combine(statusDir, "mcp_seen.json");
+            string legacyPath = Path.Combine(statusDir, "mcp-status.json");
+            Check(SetupGuideLogic.ResolveStatusPath(statusDir, null) == seenPath, "Defaults to mcp_seen.json");
+            File.WriteAllText(legacyPath, "{}");
+            Check(SetupGuideLogic.ResolveStatusPath(statusDir, null) == legacyPath, "Falls back to legacy mcp-status.json when mcp_seen.json is absent");
+            File.WriteAllText(seenPath, "{}");
+            Check(SetupGuideLogic.ResolveStatusPath(statusDir, null) == seenPath, "Prefers mcp_seen.json over stale mcp-status.json");
+            Check(SetupGuideLogic.ResolveStatusPath(statusDir, "custom.json") == "custom.json", "Env override wins");
             var now = DateTimeOffset.UtcNow;
             Check(SetupGuideLogic.Status(file, now) == Connection.NotConnected, "Invalid receipt");
             File.WriteAllText(file, "{\"last_seen\":\"" + now.ToString("O") + "\"}");

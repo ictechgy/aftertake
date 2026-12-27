@@ -361,7 +361,7 @@ public sealed partial class MainWindow
 
     private async Task ShowSetupAsync()
     {
-        await SetupGuideDialog.ShowAsync(this);
+        await SetupGuideDialog.ShowAsync(this, UpdateAiStatus);
         UpdateAiStatus();
     }
 

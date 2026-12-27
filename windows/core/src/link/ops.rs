@@ -5522,12 +5522,15 @@ mod tests {
         let mut app = SongApp::new();
         let mut deck = crate::app::test_support::deck();
         app.open(&dirty_root, &mut deck).unwrap();
-        app.update_mark("b", |m| m.note = "local-dirty".into());
-        app.marks_dirty = true;
-        assert!(app.marks_dirty);
         let lock_path = dirty_root.join(".app-write.lock");
         let _ = std::fs::remove_file(&lock_path);
         std::fs::create_dir(&lock_path).unwrap();
+        app.update_mark("b", |m| m.note = "local-dirty".into());
+        assert!(app.marks_dirty);
+        assert_eq!(
+            fd.read::<MarksFile>("marks.json").unwrap().marks.iter().find(|m| m.id == "b").unwrap().note,
+            "orig-b"
+        );
         let req_del: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
             "client_id": "phone",
             "ops": [{"op_id": "del-a", "type": "delete_mark", "mark_id": "a"}]
@@ -5540,12 +5543,15 @@ mod tests {
         assert!(!dirty_root.join(RECEIPTS).exists());
         assert!(!dirty_root.join(LINK_PENDING).exists());
         assert!(!app.can_undo());
+        assert_eq!(
+            fd.read::<MarksFile>("marks.json").unwrap().marks.iter().find(|m| m.id == "b").unwrap().note,
+            "orig-b"
+        );
         std::fs::remove_dir(&lock_path).unwrap();
-        app.update_mark("b", |m| m.note = "saved-b".into());
-        app.save_marks();
+        assert!(app.flush(&deck));
         let disk_dirty = fd.read::<MarksFile>("marks.json").unwrap();
         assert_eq!(disk_dirty.marks.iter().find(|m| m.id == "a").unwrap().note, "orig-a");
-        assert_eq!(disk_dirty.marks.iter().find(|m| m.id == "b").unwrap().note, "saved-b");
+        assert_eq!(disk_dirty.marks.iter().find(|m| m.id == "b").unwrap().note, "local-dirty");
 
         // Case 2: clean project stays clean after failed delete and clean close preserves A on disk.
         let clean_root = temp.path().join("clean");

@@ -320,12 +320,70 @@ public sealed partial class MainWindow
         }
 
         bool hasStems = _state?["stems"]?["has_stems"]?.GetValue<bool>() == true;
-        int stemCount = _state?["stems"]?["part_count"]?.GetValue<int>() ?? 0;
+        JsonObject[] stemParts = (_state?["stems"]?["parts"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
+        var soloSet = (_state?["stems"]?["solo"] as JsonArray)?.Select(n => n?.GetValue<int>() ?? -1).Where(i => i >= 0).ToHashSet() ?? [];
+        var muteSet = (_state?["stems"]?["mute"] as JsonArray)?.Select(n => n?.GetValue<int>() ?? -1).Where(i => i >= 0).ToHashSet() ?? [];
+        var loadedSet = (_state?["stems"]?["loaded"] as JsonArray)?.Select(n => n?.GetValue<int>() ?? -1).Where(i => i >= 0).ToHashSet() ?? [];
+        int stemCount = stemParts.Length > 0 ? stemParts.Length : _state?["stems"]?["part_count"]?.GetValue<int>() ?? 0;
         if (hasStems && stemCount > 0)
         {
-            body.Children.Add(Across(8,
+            var header = Across(8,
                 (Label(T("스템 %lld개", stemCount), 14, true), -1),
-                (PillBadge(StemProvenance(_state!["stems"]!)), 0)));
+                (PillBadge(StemProvenance(_state!["stems"]!)), 0));
+            if (soloSet.Count > 0 || muteSet.Count > 0)
+            {
+                var hearAll = QuietButton(T("모든 스템 듣기"), () =>
+                {
+                    flyout.Hide();
+                    ((IWorkbench)this).HearAllStems();
+                });
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                Grid.SetColumn(hearAll, header.ColumnDefinitions.Count - 1);
+                header.Children.Add(hearAll);
+            }
+            body.Children.Add(header);
+
+            if (stemParts.Length > 0)
+            {
+                int cols = stemParts.Length >= 9 ? 3 : 2;
+                var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6 };
+                for (int c = 0; c < cols; c++)
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                for (int i = 0; i < stemParts.Length; i++)
+                {
+                    int rowIdx = i / cols;
+                    if (rowIdx >= grid.RowDefinitions.Count)
+                        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    JsonObject sp = stemParts[i];
+                    int partIndex = sp["index"]?.GetValue<int>() ?? i;
+                    bool soloed = soloSet.Contains(partIndex);
+                    bool loaded = loadedSet.Contains(partIndex);
+                    bool fix = sp["fix"]?.GetValue<bool>() == true;
+                    string label = Render(sp["label"]) ?? sp["name"]?.GetValue<string>() ?? sp["part"]?.GetValue<string>() ?? "";
+                    var content = soloed
+                        ? Row(4, new FontIcon { Glyph = "\uE7F6", FontSize = 11, Foreground = Ui.Brush("AfterTakeWaveNowBrush") },
+                            Label(label, 12, true, "AfterTakeWaveNowBrush"))
+                        : (UIElement)Label(label, 12, false, fix ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
+                    var pill = QuietButton("", () =>
+                    {
+                        flyout.Hide();
+                        ((IWorkbench)this).ToggleStemSolo(partIndex, false);
+                    });
+                    pill.Content = content;
+                    pill.IsEnabled = loaded;
+                    pill.HorizontalAlignment = HorizontalAlignment.Stretch;
+                    pill.Height = 30;
+                    pill.Padding = new Thickness(6, 0, 6, 0);
+                    pill.CornerRadius = new CornerRadius(7);
+                    pill.BorderThickness = new Thickness(1);
+                    pill.Background = Ui.Brush(soloed ? "AfterTakeSelectedBrush" : "AfterTakeWellBrush");
+                    pill.BorderBrush = Ui.Brush(soloed ? "AfterTakeWaveNowBrush" : "AfterTakeHairlineBrush");
+                    Grid.SetRow(pill, rowIdx);
+                    Grid.SetColumn(pill, i % cols);
+                    grid.Children.Add(pill);
+                }
+                body.Children.Add(grid);
+            }
         }
         else
         {
@@ -339,7 +397,6 @@ public sealed partial class MainWindow
         string fourEta = StemTimeEstimator.Estimate(StemEstimateTarget.LocalFour("subroformer"), duration, "fast").CompactBadgeText;
         localCard.Children.Add(ActionRow("\uE720", T("보컬 · 반주 분리"), T("목소리와 반주 2개로 빠르게 나눠요"), voxEta, () => SeparateStemsAsync("vocals")));
         localCard.Children.Add(ActionRow("\uE81E", T("4스템 분리"), T("보컬 · 드럼 · 베이스 · 그 밖"), fourEta, () => SeparateStemsAsync("4stems")));
-        localCard.Children.Add(ActionRow("\uE81E", T("6스템 분리"), T("Apple Silicon Mac에서만 나눌 수 있어요"), T("연구용"), () => Task.CompletedTask, enabled: false));
         body.Children.Add(Label(T(hasStems && stemCount > 0 ? "다시 나누기" : "이 PC에서 나누기"), 12, true, "AfterTakeSubBrush"));
         body.Children.Add(StudioCard(localCard, 6));
 
@@ -385,7 +442,24 @@ public sealed partial class MainWindow
         if (_state?["stems"]?["can_restore_backup"]?.GetValue<bool>() == true)
             body.Children.Add(ActionRow("\uE7A7", T("이전 스템 되돌리기 (%@)", BackupLabel(_state["stems"]!["backup"])), null, null, RestoreStemsAsync));
 
-        body.Children.Add(Caption(T("무료 · 실행 전 데이터셋 안내")));
+        if (hasStems && stemCount > 0)
+        {
+            var viewStems = QuietButton(T("스템 줄 보기"), () =>
+            {
+                flyout.Hide();
+                _ = Safe(async () =>
+                {
+                    if (!_detailStage) await ToggleDetailStageAsync();
+                    await ChangeSong(() => _core.SetShowStems(true));
+                    _timeline.ScrollToStems();
+                });
+            });
+            body.Children.Add(Across(8, (viewStems, 0), (Caption(T("무료 · 실행 전 데이터셋 안내")), -1)));
+        }
+        else
+        {
+            body.Children.Add(Caption(T("무료 · 실행 전 데이터셋 안내")));
+        }
         return body;
     }
 

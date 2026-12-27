@@ -48,6 +48,10 @@ internal interface IWorkbench
     /// <summary>Steps playback speed by <paramref name="delta"/> presets (0.25x, 0.5x, 0.75x, 1x).</summary>
     void StepSpeed(int delta);
 
+    void ToggleStemSolo(int index, bool exclusive);
+    void ToggleStemMute(int index);
+    void HearAllStems();
+
     /// <summary>The window was closed: nothing is shown or asked of the core any more.</summary>
     bool IsClosed { get; }
     bool OverlayOpen { get; }

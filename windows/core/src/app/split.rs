@@ -5,8 +5,9 @@
 
 use serde_json::{json, Value};
 
+use super::state::text_json;
 use super::{Deck, EngineRequest, SongApp};
-use crate::model::text::{Arg, Text};
+use crate::model::text::{self, Arg, Text};
 
 /// The engine's local split modes (`stems_local.MODES`).
 pub const STEM_MODES: [&str; 3] = ["vocals", "4stems", "6stems"];
@@ -304,10 +305,33 @@ impl SongApp {
         let source = self.stems.as_ref().and_then(|s| s.source.as_ref());
         let backup = self.stems.as_ref().and_then(|s| s.backup.as_ref());
         let retake_split = self.retake_split();
+        let parts: Vec<Value> = self
+            .stems
+            .as_ref()
+            .map(|s| {
+                s.present()
+                    .into_iter()
+                    .take(crate::audio::STEM_COUNT)
+                    .enumerate()
+                    .map(|(index, p)| {
+                        json!({
+                            "index": index,
+                            "part": p.part,
+                            "name": p.name,
+                            "label": text_json(&text::part_name(&p.part, &p.name)),
+                            "file": p.file,
+                            "fix": p.fix == Some(true),
+                            "pitch_ok": p.pitch_ok == Some(true),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         json!({
             "has_stems": self.stems.is_some(),
             "generation": self.stems.as_ref().and_then(|s| s.generation.clone()),
             "part_count": self.stems.as_ref().map(|s| s.present().len()),
+            "parts": parts,
             "at": self.stems.as_ref().and_then(|s| s.at.clone()),
             "running": self.stem_job.map(StemJob::raw),
             "provider": source.and_then(|s| s.provider.clone()),

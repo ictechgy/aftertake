@@ -423,6 +423,18 @@ impl Transport {
         }
     }
 
+    pub fn soloed_indices(&self) -> Vec<usize> {
+        (0..STEM_COUNT).filter(|&i| self.soloed[i]).collect()
+    }
+
+    pub fn muted_indices(&self) -> Vec<usize> {
+        (0..STEM_COUNT).filter(|&i| self.muted[i]).collect()
+    }
+
+    pub fn loaded_stem_indices(&self) -> Vec<usize> {
+        (0..STEM_COUNT).filter(|&i| self.present[i]).collect()
+    }
+
     fn apply_stem_mix(&mut self) {
         let mut coefs = [0.0f32; STEM_COUNT];
         let mut base = 1.0;

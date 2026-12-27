@@ -1,6 +1,6 @@
 // TimelineLayout.cs: where the song timeline's lanes are. The Mac app's TimelineLayout (TimelineView.swift) and the
 // core's (windows/core/src/layout.rs), number for number, so a marker's lanes stand at the same heights in every one
-// of them. The instruments' rows and the paired spectrogram are left out: this timeline does not draw them.
+// of them. The paired spectrogram is left out: this timeline does not draw it.
 //
 // No WinUI type is used here, so Core.Tests runs all of it.
 
@@ -36,11 +36,12 @@ public sealed record TimelineLayout(double Width, double Height)
     public const double Ruler = 24, Markers = 28, Sections = 24, Lyrics = 38;
     public const double WaveMax = 260, WaveWithSpectrum = 136, WaveMin = 96;
     public const double SpectroMin = 140;
-    /// <summary>A group's header row: a folded spectrogram, or folded notes.</summary>
+    /// <summary>A group's header row: a folded spectrogram, folded notes, or stems.</summary>
     public const double GroupHeader = 28;
     public const double SpectroFold = GroupHeader;
+    public const double StemHeader = GroupHeader;
     public const double TakeHeader = 36, TakeRow = 40, DiffRow = 48;
-    /// <summary>What an open marker's spectrogram leaves of the notes under it, so they are seen to be there.</summary>
+    /// <summary>What an open marker's spectrogram leaves of the notes or stems under it, so they are seen to be there.</summary>
     public const double Peek = 34;
 
     public bool DetailOpen { get; init; } = true;
@@ -53,6 +54,10 @@ public sealed record TimelineLayout(double Width, double Height)
     public int NoteRows { get; init; }
     /// <summary>The song has notes and shows no part of them: their header row alone.</summary>
     public bool NotesFolded { get; init; }
+    /// <summary>The instruments' rows (0: none, or folded: see <see cref="StemsFolded"/>).</summary>
+    public int StemCount { get; init; }
+    /// <summary>The instruments are folded to their header row.</summary>
+    public bool StemsFolded { get; init; }
     /// <summary>The header column, left of the time area.</summary>
     public double Gutter { get; init; } = 196;
     /// <summary>How far down the lanes under <see cref="PinnedHeight"/> are asked to be scrolled.</summary>
@@ -74,6 +79,10 @@ public sealed record TimelineLayout(double Width, double Height)
     private double SectionsHeight => HasSections ? Sections : 0;
     private double LyricsHeight => HasLyrics ? Lyrics : 0;
     private double Rest => Math.Max(60, Height - PinnedHeight);
+
+    public double StemRow => StemCount <= 2 ? 48 : StemCount <= 4 ? 36 : 26;
+    private bool HasStemsBlock => DetailOpen && (StemCount > 0 || StemsFolded);
+    private double StemsHeight => StemCount > 0 ? StemCount * StemRow + StemHeader : StemsFolded ? GroupHeader : 0;
 
     /// <summary>Whether a part's notes are open as a piano roll.</summary>
     public bool ShowNotes => DetailOpen && NoteRows > 0;
@@ -98,21 +107,23 @@ public sealed record TimelineLayout(double Width, double Height)
         get
         {
             double ideal = ShowSpectrum ? WaveWithSpectrum : WaveMax;
-            double below = HasTakes ? 0 : NotesSpace; // at an open marker they follow the spectrogram
+            double below = HasTakes ? 0 : StemsHeight + NotesSpace; // at an open marker they follow the spectrogram
             double height = Rest - SectionsHeight - LyricsHeight - below - TakesHeight - SpectroNeed;
             return Row(LyricsBase.Bottom, Math.Max(WaveMin, Math.Min(ideal, height)));
         }
     }
 
     private LaneRect TakesBase => HasTakes ? Row(WaveBase.Bottom, TakesHeight) : LaneRect.None;
-    private double SpectroTop => SpectroFirst ? TakesBase.Bottom : HasNotesBlock ? NotesBase.Bottom : WaveBase.Bottom;
+    private double SpectroTop => SpectroFirst ? TakesBase.Bottom : HasStemsBlock ? StemsBlock.Bottom : HasNotesBlock ? NotesBase.Bottom : WaveBase.Bottom;
 
     private LaneRect SpectroBase
     {
         get
         {
             if (!DetailOpen || !ShowSpectrum) return LaneRect.None;
-            double below = SpectroFirst && HasNotesBlock ? ShowNotes ? Peek : NotesSpace : 0;
+            double below = SpectroFirst && (HasNotesBlock || HasStemsBlock)
+                ? (ShowNotes || StemCount > 0 ? Peek : NotesSpace + StemsHeight)
+                : 0;
             return Row(SpectroTop, Math.Max(SpectroMin, Height - SpectroTop - below));
         }
     }
@@ -121,12 +132,24 @@ public sealed record TimelineLayout(double Width, double Height)
     private double AfterSpectro => ShowSpectrum ? SpectroBase.Bottom : FoldBase.Bottom;
     /// <summary>The notes, open or folded.</summary>
     private LaneRect NotesBase => HasNotesBlock ? Row(SpectroFirst ? AfterSpectro : WaveBase.Bottom, NotesSpace) : LaneRect.None;
+    /// <summary>The instruments with their header strip, or their folded row.</summary>
+    private LaneRect StemsBlock => HasStemsBlock
+        ? Row(HasNotesBlock ? NotesBase.Bottom : SpectroFirst ? AfterSpectro : WaveBase.Bottom, StemsHeight)
+        : LaneRect.None;
+    private LaneRect StemsBase => DetailOpen && StemCount > 0
+        ? new LaneRect(0, StemsBlock.Y + StemHeader, Width, StemsBlock.Height - StemHeader)
+        : LaneRect.None;
 
     // MARK: scrolling
 
-    public double ContentBottom => !DetailOpen ? 0 : SpectroFirst && HasNotesBlock ? NotesBase.Bottom : AfterSpectro;
+    public double ContentBottom => !DetailOpen ? 0
+        : SpectroFirst && (HasNotesBlock || HasStemsBlock) ? (HasStemsBlock ? StemsBlock.Bottom : NotesBase.Bottom)
+        : AfterSpectro;
     public double MaxScrollY => DetailOpen ? Math.Max(0, ContentBottom - Height) : 0;
     public double ClampedScrollY => double.IsFinite(ScrollY) ? Math.Min(Math.Max(ScrollY, 0), MaxScrollY) : 0;
+
+    /// <summary>The scroll that brings the instruments into view.</summary>
+    public double ScrollToStems => !HasStemsBlock || MaxScrollY <= 0 ? ClampedScrollY : Math.Clamp(StemsBlock.Y - PinnedHeight, 0, MaxScrollY);
 
     /// <summary>The scroll that shows the open spectrogram, with the difference over it where both fit under the fixes'
     /// header; the scroll as it is when they are in view already.</summary>
@@ -175,6 +198,10 @@ public sealed record TimelineLayout(double Width, double Height)
     public LaneRect NotesLane => ShowNotes ? Scrolled(NotesBase) : LaneRect.None;
     /// <summary>The folded notes' row (none while a part is shown, or the song has no notes).</summary>
     public LaneRect NotesFoldLane => ShowNotes || !NotesFolded ? LaneRect.None : Scrolled(NotesBase);
+    public LaneRect StemsLane => Scrolled(StemsBase);
+    public LaneRect StemsHeaderRect => DetailOpen && StemCount > 0 ? Row(StemsLane.Y - StemHeader, StemHeader) : LaneRect.None;
+    public LaneRect StemsFoldLane => !DetailOpen || StemCount > 0 || !StemsFolded ? LaneRect.None : Scrolled(StemsBlock);
+    public LaneRect StemRect(int index) => DetailOpen && index >= 0 && index < StemCount ? Row(StemsLane.Y + index * StemRow, StemRow) : LaneRect.None;
 
     /// <summary>The fixes' header: it stays right under the pinned lanes while the fixes, the difference or the
     /// spectrogram scroll by, and leaves with the last of them.</summary>
@@ -194,6 +221,8 @@ public sealed record TimelineLayout(double Width, double Height)
     public LaneRect SpectroHeader => Header(ShowSpectrum ? Spectro : SpectroFoldLane);
     /// <summary>The notes' header, the same way.</summary>
     public LaneRect NotesHeader => Header(ShowNotes ? NotesLane : NotesFoldLane);
+    /// <summary>The stems' header strip (or folded row) in the header column.</summary>
+    public LaneRect StemsHeader => Header(StemCount > 0 ? StemsHeaderRect : StemsFoldLane);
 
     private LaneRect Header(LaneRect lane) => lane.Shown ? new LaneRect(0, lane.Y, Gutter, GroupHeader) : LaneRect.None;
 }

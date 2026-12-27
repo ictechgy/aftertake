@@ -432,6 +432,8 @@ impl SongApp {
             "easy_sounds": easy_sounds,
             "note_keys": note_keys(),
         });
+        state["marks_write_failed"] = json!(self.marks_write_failed);
+        state["marks_conflict_unsaved"] = json!(self.marks_conflict_draft.is_some());
         state["master_settings"] = json!(self.master_settings());
         state["missing_chosen_marks"] = json!(missing);
         state["stale_chosen_marks"] = json!(stale);

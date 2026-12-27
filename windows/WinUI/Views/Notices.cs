@@ -105,12 +105,19 @@ public sealed partial class MainWindow
 
     // MARK: marks that cannot be saved
 
-    /// <summary>Under the transport bar for as long as marks.json does not read, whatever tab is open.</summary>
+    /// <summary>Under the transport bar whenever marks.json cannot be read, failed to write, or hit a conflict leaving an unsaved draft.</summary>
     private FrameworkElement? SavingStoppedBar()
     {
-        if (_state?["marks_unreadable"]?.GetValue<bool>() != true) return null;
-        var texts = Column(1, Label(T("marks.json을 읽지 못해 저장을 멈췄어요"), 13, true, "AfterTakeCautionBrush"),
-            Label(T("파일을 고치거나 다른 곳으로 옮기면 다시 저장해요"), 12, color: "AfterTakeSubBrush"));
+        bool unreadable = _state?["marks_unreadable"]?.GetValue<bool>() == true;
+        bool writeFailed = _state?["marks_write_failed"]?.GetValue<bool>() == true;
+        bool conflictUnsaved = _state?["marks_conflict_unsaved"]?.GetValue<bool>() == true;
+        if (!unreadable && !writeFailed && !conflictUnsaved) return null;
+        string heading = unreadable ? "marks.json을 읽지 못해 저장을 멈췄어요" : "편집 내용을 저장하지 못했어요";
+        string detail = unreadable
+            ? "파일을 고치거나 다른 곳으로 옮기면 다시 저장해요"
+            : "변경 사항이 아직 저장되지 않아 화면을 닫지 않았어요. 저장 권한을 확인한 뒤 다시 시도하거나 복구 사본을 저장하세요.";
+        var texts = Column(1, Label(T(heading), 13, true, "AfterTakeCautionBrush"),
+            Label(T(detail), 12, color: "AfterTakeSubBrush"));
         var copy = OutlineButton(T("복구 사본 저장…"), () => _ = Safe(async () =>
         {
             if (await SaveRecoveryCopyAsync() is bool saved)

@@ -458,7 +458,7 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             app.request_copied();
             json!({})
         }
-        C::MarksRecovery => json!({"file": app.marks_file()}),
+        C::MarksRecovery => json!({"file": app.recovery_marks_file()}),
         C::RemoveAiMarks { ids } => {
             let ids: BTreeSet<String> = ids.into_iter().collect();
             app.remove_ai_marks(&ids, deck);

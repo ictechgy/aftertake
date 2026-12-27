@@ -118,6 +118,17 @@ internal static partial class Program
         var past = new TimelineLayout(1200, 300) { TakeCount = 1, NoteRows = 40, ScrollY = 1e9 };
         Check(past.IsTakeHeaderStuck && past.TakeHeaderRect.Y < past.PinnedHeight && Near(past.TakeHeaderRect.Bottom, past.DiffRect.Bottom), "until the last of its lanes is gone, which it leaves with");
         Check(new TimelineLayout(1200, 540) { ScrollY = 1e9 }.TakeHeaderRect == LaneRect.None && !new TimelineLayout(1200, 540).IsTakeHeaderStuck, "with no fixes there is none");
+
+        var stems2 = new TimelineLayout(1200, 850) { ShowSpectrum = true, StemCount = 2 };
+        Check(stems2.StemRow == 48 && stems2.StemsHeaderRect.Height == 28 && stems2.StemsLane.Height == 96, "two stems use 48pt rows");
+        var stems4 = new TimelineLayout(1200, 850) { ShowSpectrum = true, StemCount = 4 };
+        Check(stems4.StemRow == 36 && stems4.StemsLane.Height == 144 && stems4.StemRect(3).Bottom == stems4.StemsLane.Bottom, "four stems use 36pt rows");
+        var stems6 = new TimelineLayout(1200, 850) { ShowSpectrum = true, StemCount = 6 };
+        Check(stems6.StemRow == 26 && stems6.StemsLane.Height == 156, "six+ stems use 26pt rows");
+        var folded = new TimelineLayout(1200, 850) { ShowSpectrum = true, StemsFolded = true };
+        Check(!folded.StemsLane.Shown && folded.StemsFoldLane.Height == 28 && folded.StemsHeader == folded.StemsHeader with { Width = folded.Gutter, Height = 28 }, "folded stems collapse to 28pt header");
+        var withTakes = new TimelineLayout(1200, 620) { ShowSpectrum = true, TakeCount = 2, NoteRows = 12, StemCount = 4 };
+        Check(withTakes.SpectroFirst && withTakes.StemsLane.Y > withTakes.NotesLane.Bottom && withTakes.ContentBottom == withTakes.StemsLane.Bottom && withTakes.ScrollToStems > 0, "at an open marker stems follow spectrogram and notes");
     }
 
     private const string Lyrics = """

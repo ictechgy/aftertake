@@ -91,9 +91,9 @@
     {
       "id": "stems",
       "title": "Stems: split on this computer or import, play and mute one part",
-      "claims": ["mac.lane.stems", "mac.pane.stems", "mac.guide.stems", "mac.guide.stemsDownload", "win.guide.Stems", "win.guide.StemsDownload"],
+      "claims": ["mac.lane.stems", "mac.pane.stems", "mac.guide.stems", "mac.guide.stemsDownload", "win.lane.Stems", "win.guide.Stems", "win.guide.StemsDownload"],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Stems/StemsSection.swift#StemsSection", "app/Sources/AfterTake/UI/TimelineView.swift#drawStems"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/StemsDialog.cs#StemsDialog"], "note": "In the top bar and a dialog: no stem lanes on the timeline, and no MLX-only splits."}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/StemsDialog.cs#StemsDialog", "windows/WinUI/Views/TimelineCanvas.cs#DrawStems"], "note": "In the top bar, timeline stem lanes, and a dialog; no MLX-only splits."}
     },
     {
       "id": "stems.runners",

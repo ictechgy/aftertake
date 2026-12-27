@@ -338,7 +338,17 @@ impl Core {
             let generation = inner.session_gen;
             let s = inner.session.as_mut().ok_or(crate::error::CoreError::NoProject)?;
             let pre_reserved = Self::reserve_engine_requests(s, || self.next_job());
-            let run_result = song::run(&mut s.app, &mut s.transport, command);
+            let is_state = matches!(command, SongCommand::GetAppState);
+            let mut run_result = song::run(&mut s.app, &mut s.transport, command);
+            if is_state {
+                if let Ok(ref mut value) = run_result {
+                    if let Some(stems) = value.get_mut("stems").and_then(Value::as_object_mut) {
+                        stems.insert("solo".into(), json!(s.transport.soloed_indices()));
+                        stems.insert("mute".into(), json!(s.transport.muted_indices()));
+                        stems.insert("loaded".into(), json!(s.transport.loaded_stem_indices()));
+                    }
+                }
+            }
             s.app.sync_deck_if_needed(&mut s.transport);
             s.app.write_session_if_needed(&s.transport);
             let own_reserved = Self::reserve_engine_requests(s, || self.next_job());

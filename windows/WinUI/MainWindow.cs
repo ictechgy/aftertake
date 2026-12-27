@@ -240,6 +240,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _viewKind = WorkbenchView.None;
         _timeline.Detach();
         _timeline.ClearSpectrum();
+        _stemsSignature = null;
     }
 
     private void ResetSongShell(bool preserveJobs = false)
@@ -264,6 +265,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _stemsPercent = null;
             _stemsTracker.Reset(DateTimeOffset.UtcNow);
             _stemsEstimateHint = null;
+            _stemsSignature = null;
         }
         _stemsHudTitle = _stemsHudPct = _stemsHudDetail = _stemsHudEta = null;
         _stemsHudBar = null;
@@ -514,6 +516,33 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _ = RefreshStateAsync();
     }
 
+    void IWorkbench.ToggleStemSolo(int index, bool exclusive)
+    {
+        if (_state?["stems"] is not JsonObject stems) return;
+        var solo = (stems["solo"] as JsonArray)?.Select(n => n?.GetValue<int>() ?? -1).Where(i => i >= 0).ToHashSet() ?? [];
+        var mute = (stems["mute"] as JsonArray)?.Select(n => n?.GetValue<int>() ?? -1).Where(i => i >= 0).ToHashSet() ?? [];
+        if (exclusive)
+        {
+            if (solo.Count == 1 && solo.Contains(index)) solo.Clear();
+            else { solo.Clear(); solo.Add(index); mute.Remove(index); }
+        }
+        else if (!solo.Add(index)) solo.Remove(index);
+        else mute.Remove(index);
+        _ = Safe(() => ChangeSong(() => _core.SetStemMix(solo, mute)));
+    }
+
+    void IWorkbench.ToggleStemMute(int index)
+    {
+        if (_state?["stems"] is not JsonObject stems) return;
+        var solo = (stems["solo"] as JsonArray)?.Select(n => n?.GetValue<int>() ?? -1).Where(i => i >= 0).ToHashSet() ?? [];
+        var mute = (stems["mute"] as JsonArray)?.Select(n => n?.GetValue<int>() ?? -1).Where(i => i >= 0).ToHashSet() ?? [];
+        if (!mute.Add(index)) mute.Remove(index);
+        else solo.Remove(index);
+        _ = Safe(() => ChangeSong(() => _core.SetStemMix(solo, mute)));
+    }
+
+    void IWorkbench.HearAllStems() => _ = Safe(() => ChangeSong(() => _core.SetStemMix([], [])));
+
     private async Task ToggleDetailStageAsync()
     {
         _detailStage = !_detailStage;
@@ -744,6 +773,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _footerPanel = null; _statusLabel = null; _progressLabel = null; _progressBar = null; _cancelButton = null;
         _timeline.Detach();
         _timeline.ClearSpectrum();
+        _stemsSignature = null;
         _contentHost.Children.Clear();
         RenewIdleSession();
         BuildLibrary();
@@ -938,7 +968,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 }
                 catch (CoreException) { break; } // nothing is open there any more
             }
-            _projectDir = null; _state = null; _speedIndex = 3; _soundPickerMarkId = null; _showManualTools = false; _previewMasterJob = null; _timeline.ClearSong();
+            _projectDir = null; _state = null; _speedIndex = 3; _soundPickerMarkId = null; _showManualTools = false; _previewMasterJob = null; _stemsSignature = null; _timeline.ClearSong();
             _projectVersion++;
             ShowLibrary();
         });
@@ -950,6 +980,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     /// <summary>The ones that changed since they were read: a click never reads them again.</summary>
     private readonly HashSet<string> _songFilesDue = [];
     private bool _readingTakes;
+    private string? _stemsSignature;
+    private bool _loadingStems;
 
     private void FilesChanged(string[] files)
     {
@@ -996,6 +1028,84 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
         catch (InvalidOperationException) { }    // the core was closed with the window
         finally { _readingTakes = false; }
+    }
+
+    private static string? StemsSignature(JsonObject? state)
+    {
+        if (state?["stems"] is not JsonObject stems || stems["has_stems"]?.GetValue<bool>() != true) return null;
+        string gen = stems["generation"]?.GetValue<string>() ?? stems["at"]?.GetValue<string>() ?? "";
+        var parts = (stems["parts"] as JsonArray)?.OfType<JsonObject>()
+            .Select(p => $"{p["index"]?.GetValue<int>()}:{p["part"]?.GetValue<string>()}:{p["file"]?.GetValue<string>()}") ?? [];
+        return gen + "|" + string.Join(",", parts);
+    }
+
+    private async Task SyncStemsAsync(int version)
+    {
+        if (_loadingStems || _disposed || version != _projectVersion || _projectDir is null) return;
+        string? sig = StemsSignature(_state);
+        if (sig == _stemsSignature) return;
+        _stemsSignature = sig;
+        _loadingStems = true;
+        try
+        {
+            var prevLoaded = (_state?["stems"]?["loaded"] as JsonArray)?.Select(n => n?.GetValue<int>() ?? -1).Where(i => i >= 0).ToArray() ?? [];
+            if (sig is null)
+            {
+                await Task.Run(() =>
+                {
+                    try { _core.SetStemMix([], []); } catch (CoreException) { }
+                    foreach (int idx in prevLoaded)
+                    {
+                        try { _core.LoadStem(idx, null); } catch (CoreException) { }
+                    }
+                });
+                if (!_disposed && version == _projectVersion)
+                {
+                    _timeline.ClearStems();
+                    await RefreshStateAsync();
+                }
+                return;
+            }
+            var toLoad = (_state?["stems"]?["parts"] as JsonArray)?.OfType<JsonObject>()
+                .Select(p => (Index: p["index"]?.GetValue<int>() ?? -1, Part: p["part"]?.GetValue<string>() ?? "", File: p["file"]?.GetValue<string>()))
+                .Where(p => p.Index >= 0 && p.Part.Length > 0 && !string.IsNullOrEmpty(p.File))
+                .ToArray() ?? [];
+            var keepIndices = toLoad.Select(p => p.Index).ToHashSet();
+            var loaded = await Task.Run(() =>
+            {
+                try { _core.SetStemMix([], []); } catch (CoreException) { }
+                foreach (int idx in prevLoaded)
+                {
+                    if (keepIndices.Contains(idx)) continue;
+                    try { _core.LoadStem(idx, null); } catch (CoreException) { }
+                }
+                var results = new List<(string Part, Waveform Wave)>(toLoad.Length);
+                foreach (var (idx, part, file) in toLoad)
+                {
+                    if (System.Threading.Volatile.Read(ref _projectVersion) != version) break;
+                    try { results.Add((part, _core.LoadStem(idx, file))); }
+                    catch (CoreException)
+                    {
+                        try { _core.LoadStem(idx, null); } catch (CoreException) { }
+                        results.Add((part, Waveform.None));
+                    }
+                }
+                return results;
+            });
+            if (!_disposed && version == _projectVersion && _stemsSignature == sig)
+            {
+                _timeline.ClearStems();
+                foreach (var (part, wave) in loaded) _timeline.SetStem(part, wave);
+                await RefreshStateAsync();
+            }
+        }
+        catch (InvalidOperationException) { }
+        finally
+        {
+            _loadingStems = false;
+            if (!_disposed && _projectDir is not null && StemsSignature(_state) != _stemsSignature)
+                _ = SyncStemsAsync(_projectVersion);
+        }
     }
 
     // MARK: the song workbench
@@ -1093,6 +1203,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         UpdateStemsHud(rebuild: _stemsHudTitle is null);
         UpdateBandBar();
         ObserveGuides();
+        if (StemsSignature(_state) != _stemsSignature && !_loadingStems) _ = SyncStemsAsync(_projectVersion);
     }
 
     private void ScheduleCheckupDismiss(int seconds, int runSerial)
@@ -1342,12 +1453,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private void UpdateFooter()
     {
         JsonNode? said = _state?["status"];
-        if (said is JsonObject && said["key"]?.GetValue<string>() == "스템 %lld개가 왼쪽 줄에 생겼어요")
-        {
-            // Said of the Mac's stem lanes, which this window does not draw yet.
-            said = said.DeepClone();
-            said["key"] = "로컬 분리 %lld개";
-        }
         if (_statusLabel is not null) _statusLabel.Text = _waitingForSetup ? Strings.T("설치 승인을 기다리는 중…") : Strings.Render(said) ?? _status;
         if (_progressLabel is not null) _progressLabel.Text = _waitingForSetup ? "" : _jobs.Progress;
         if (_progressBar is not null)

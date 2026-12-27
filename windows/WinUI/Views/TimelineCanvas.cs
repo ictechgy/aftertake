@@ -78,7 +78,7 @@ internal sealed class TimelineCanvas
             TrimmingSign = cut ? CanvasTrimmingSign.Ellipsis : CanvasTrimmingSign.None,
         };
 
-    private enum DragZone { None, Overview, Ruler, Detail }
+    private enum DragZone { None, Overview, OverviewPan, Ruler, Detail }
 
     private sealed class Palette
     {
@@ -104,6 +104,9 @@ internal sealed class TimelineCanvas
     /// <summary>A part that has notes, with the piano-roll rows it takes.</summary>
     private sealed record Part(string Id, string Name, int Rows);
 
+    /// <summary>One separated instrument stem lane.</summary>
+    private sealed record StemTrack(int Index, string Part, string Name, string? File, bool Fix, bool Loaded, bool Solo, bool Mute, bool HasNotes);
+
     /// <summary>What the lanes need of the state, read once for each state.</summary>
     private sealed class Scene
     {
@@ -114,7 +117,8 @@ internal sealed class TimelineCanvas
         public readonly Take[] Takes = [];
         public readonly string TakesTitle = "";
         public readonly Part[] Parts;
-        public readonly bool CanFoldTakes, TakesFolded, ShowSpectrum, HasNotes, HasSections, HasLyrics, HearingRemoved;
+        public readonly StemTrack[] Stems;
+        public readonly bool CanFoldTakes, TakesFolded, ShowSpectrum, ShowStems, HasNotes, HasSections, HasLyrics, HearingRemoved;
         public readonly int ActiveSlot, ToChoose;
         public readonly double Bpm, LyricsOffset;
         public readonly (string Part, int Pitch, double Start, double End)? Picked;
@@ -136,6 +140,7 @@ internal sealed class TimelineCanvas
             CanFoldTakes = folds.At("can_fold_takes").Yes();
             TakesFolded = folds.At("takes_folded").Yes();
             ShowSpectrum = folds.At("show_spectrum").Yes();
+            ShowStems = folds.At("show_stems").Yes();
             HasNotes = folds.At("has_notes").Yes();
             HasSections = folds.At("has_sections").Yes();
             HasLyrics = folds.At("has_lyrics").Yes();
@@ -150,6 +155,18 @@ internal sealed class TimelineCanvas
             LyricsOffset = state.At("lyrics_offset").Number() ?? 0;
             Parts = state.At("melody").At("tracks").Items().Where(t => t.At("part").Word() is not null).Select(t => new Part(t.At("part").Word()!,
                 Strings.Render(t.At("label")) ?? t.At("name").Word() ?? "", t.At("range").Span() is { } range ? (int)(range.End - range.Start) + 1 : 0)).ToArray();
+            var soloSet = state.At("stems").At("solo").Items().Select(n => (int?)n.Number()).Where(n => n is >= 0).Select(n => n!.Value).ToHashSet();
+            var muteSet = state.At("stems").At("mute").Items().Select(n => (int?)n.Number()).Where(n => n is >= 0).Select(n => n!.Value).ToHashSet();
+            var loadedSet = state.At("stems").At("loaded").Items().Select(n => (int?)n.Number()).Where(n => n is >= 0).Select(n => n!.Value).ToHashSet();
+            var notePartIds = Parts.Select(pt => pt.Id).ToHashSet(StringComparer.Ordinal);
+            Stems = state.At("stems").At("parts").Items().OfType<JsonObject>().Select((s, i) =>
+            {
+                int idx = (int)(s["index"].Number() ?? i);
+                string partId = s["part"].Word() ?? "";
+                string label = Strings.Render(s["label"]) ?? s["name"].Word() ?? partId;
+                return new StemTrack(idx, partId, label, s["file"].Word(), s["fix"].Yes(), loadedSet.Contains(idx),
+                    soloSet.Contains(idx), muteSet.Contains(idx), notePartIds.Contains(partId));
+            }).Where(s => s.Part.Length > 0).ToArray();
 
             if (state.At("open_mark") is not JsonObject open) return;
             CompareFix = open["compare_fix"].Word();
@@ -173,10 +190,11 @@ internal sealed class TimelineCanvas
         public Marker? MarkOn(MelodyNote note) => Marks.Where(m => m.Part == NotePart && m.Part is not null && m.Pitch == note.Pitch && m.Start <= note.S + 0.02 && note.E <= m.End + 0.02)
             .Select(m => (Marker?)m).FirstOrDefault();
         public bool IsPicked(MelodyNote note) => Picked is { } p && p.Part == NotePart && p.Pitch == note.Pitch && p.Start <= note.S + 0.02 && note.E <= p.End + 0.02;
+        public bool StemHeard(StemTrack stem) => !stem.Mute && (!Stems.Any(t => t.Solo) || stem.Solo);
     }
 
     /// <summary>Where every lane is on the canvas (DIP), scrolled as it is now. One that is not there has no height.</summary>
-    private readonly record struct Lanes(LaneRect Ruler, LaneRect Markers, LaneRect Sections, LaneRect Lyrics, LaneRect Wave, LaneRect Takes, LaneRect Diff, LaneRect Spectrum, LaneRect Notes, double Bottom)
+    private readonly record struct Lanes(LaneRect Ruler, LaneRect Markers, LaneRect Sections, LaneRect Lyrics, LaneRect Wave, LaneRect Takes, LaneRect Diff, LaneRect Spectrum, LaneRect Notes, LaneRect Stems, double Bottom)
     {
         public required TimelineLayout Layout { get; init; }
         /// <summary>Where the pinned lanes end and the scrolled ones are cut off.</summary>
@@ -194,6 +212,7 @@ internal sealed class TimelineCanvas
     private double _pressedX, _releasedX;
     private double _dragStart;
     private double _dragEnd;
+    private double _overviewPanGrab;
     private float _dragY, _dragEndY;
     private double _minHz, _maxHz;
     private bool _spectrumDrag;
@@ -206,6 +225,7 @@ internal sealed class TimelineCanvas
     private string? _scrolledAt;
     private bool _revealSpectrum;
     private Waveform _song = Waveform.None;
+    private readonly Dictionary<string, Waveform> _stems = new(StringComparer.Ordinal);
     private readonly TakeWaveforms _takes = new();
     private (Waveform Song, Waveform Fix, double Start, double End, float Top) _apart = (Waveform.None, Waveform.None, 0, 0, 0);
     private TimelineLyrics _lyrics = TimelineLyrics.None;
@@ -276,6 +296,26 @@ internal sealed class TimelineCanvas
     /// <summary>The song's waveform (slot 0).</summary>
     public void SetPeaks(Waveform song) => _song = song;
 
+    public void SetStem(string part, Waveform wave)
+    {
+        _stems[part] = wave;
+        _canvas?.Invalidate();
+    }
+
+    public void ClearStems()
+    {
+        _stems.Clear();
+        _canvas?.Invalidate();
+    }
+
+    public void ScrollToStems()
+    {
+        if (_canvas is null) return;
+        Lanes lanes = LanesNow();
+        _scrollY = lanes.Layout.ScrollToStems;
+        _canvas.Invalidate();
+    }
+
     /// <summary>What the song's files say, for the lanes that show it; null leaves what is there.</summary>
     public void SetSongData(TimelineLyrics? lyrics = null, TimelineTempo? tempo = null, TimelineMelody? melody = null)
     {
@@ -302,6 +342,7 @@ internal sealed class TimelineCanvas
     public void ClearSong()
     {
         _song = Waveform.None;
+        _stems.Clear();
         _takes.Clear();
         _apart = (Waveform.None, Waveform.None, 0, 0, 0);
         _lyrics = TimelineLyrics.None;
@@ -485,7 +526,9 @@ internal sealed class TimelineCanvas
         return new TimelineLayout(width, height)
         {
             DetailOpen = _host.IsDetailStage, ShowSpectrum = scene.ShowSpectrum, HasSections = scene.HasSections, HasLyrics = scene.HasLyrics,
-            TakeCount = scene.Takes.Length, NoteRows = scene.NotesShown?.Rows ?? 0, NotesFolded = scene.HasNotes, Gutter = Gutter((float)width), ScrollY = _scrollY,
+            TakeCount = scene.Takes.Length, NoteRows = scene.NotesShown?.Rows ?? 0, NotesFolded = scene.HasNotes,
+            StemCount = scene.ShowStems ? scene.Stems.Length : 0, StemsFolded = !scene.ShowStems && scene.Stems.Length > 0,
+            Gutter = Gutter((float)width), ScrollY = _scrollY,
         };
     }
 
@@ -498,7 +541,7 @@ internal sealed class TimelineCanvas
             at = at with { ScrollY = _scrollY = at.ScrollToSpectrum };
         }
         LaneRect takes = at.TakesLane.Shown ? at.TakesLane with { Height = at.TakesLane.Height - TimelineLayout.DiffRow } : LaneRect.None;
-        return new Lanes(at.RulerLane, at.MarkersLane, at.SectionsLane, at.LyricsLane, at.Wave, takes, at.DiffRect, at.Spectro, at.NotesLane, height) { Layout = at };
+        return new Lanes(at.RulerLane, at.MarkersLane, at.SectionsLane, at.LyricsLane, at.Wave, takes, at.DiffRect, at.Spectro, at.NotesLane, at.StemsLane, height) { Layout = at };
     }
 
     private Lanes LanesNow() => LanesOf(_canvas!.ActualWidth, _canvas.ActualHeight);
@@ -670,8 +713,9 @@ internal sealed class TimelineCanvas
         {
             float x1 = OverviewX(_duration * _view.Pan, w);
             float wide = Math.Max(4, OverviewX(_duration * _view.End, w) - x1);
-            ds.FillRectangle(x1, 2, wide, Math.Max(1, height - 4), Faded(p.WaveNow, 22));
-            ds.DrawRectangle(x1, 2, wide, Math.Max(1, height - 4), Faded(p.WaveNow, 140), 1.2f);
+            bool activePan = _dragging && _dragZone == DragZone.OverviewPan;
+            ds.FillRectangle(x1, 2, wide, Math.Max(1, height - 4), Faded(p.WaveNow, activePan ? (byte)36 : (byte)22));
+            ds.DrawRectangle(x1, 2, wide, Math.Max(1, height - 4), Faded(p.WaveNow, activePan ? (byte)215 : (byte)140), activePan ? 1.8f : 1.2f);
         }
         if (_dragging && _dragZone == DragZone.Overview && Moved)
         {
@@ -701,6 +745,10 @@ internal sealed class TimelineCanvas
             Frame(ds, p, w, layout.SpectroFoldLane, p.Surface, true);
             Frame(ds, p, w, lanes.Notes, p.Lane, true);
             Frame(ds, p, w, layout.NotesFoldLane, p.Surface, true);
+            Frame(ds, p, w, layout.StemsHeaderRect, p.Surface);
+            if (scene.ShowStems)
+                for (int i = 0; i < scene.Stems.Length; i++) Frame(ds, p, w, layout.StemRect(i), p.Lane, i == scene.Stems.Length - 1);
+            Frame(ds, p, w, layout.StemsFoldLane, p.Surface, true);
             using (ds.CreateLayer(1, new Rect(gutter, pinned, span, h - pinned)))
             {
                 // the ruler's seconds go on through the lanes of a song whose bars are not known
@@ -718,6 +766,7 @@ internal sealed class TimelineCanvas
                 DrawDiff(ds, p, w, lanes, scene);
                 DrawSpectrum(ds, p, w, lanes);
                 DrawNotes(ds, p, w, lanes, scene);
+                DrawStems(ds, p, w, lanes, scene);
                 DrawSpans(ds, p, w, lanes, scene, pinned, pinned, h, false);
             }
             DrawHeaders(ds, p, w, lanes, scene);
@@ -1186,6 +1235,112 @@ internal sealed class TimelineCanvas
         string? part = scene.NotesShown?.Name;
         _partX = part is null || scene.Parts.Length < 2 ? double.MaxValue : NameX + WidthOf(ds, notes, 12.5f, SemiBold) + 3;
         GroupHeader(ds, p, layout.NotesHeader, notes, part is null ? null : scene.Parts.Length > 1 ? part + " ▾" : part, part is not null, below: part is null ? 1 : 0);
+
+        if (scene.Stems.Length == 0) return;
+        bool showNotesCol = scene.Stems.Any(t => t.HasNotes);
+        if (scene.ShowStems)
+        {
+            LaneRect strip = layout.StemsHeader;
+            GroupHeader(ds, p, strip, Strings.T("스템"), scene.Stems.Length.ToString(), open: true, below: 0);
+            if (lanes.InView(strip))
+            {
+                var cols = StemColumns(strip, gutter, showNotesCol);
+                foreach (var (kind, bx, bw) in cols)
+                {
+                    var cell = new Rect(bx, strip.Y, bw, strip.Height);
+                    if (kind == StemButton.Notes) ds.DrawText("\uE8D6", cell, p.Sub, Symbols);
+                    else ds.DrawText(kind == StemButton.Solo ? "S" : "M", cell, p.Sub, Digits);
+                }
+            }
+            for (int i = 0; i < scene.Stems.Length; i++)
+            {
+                StemTrack stem = scene.Stems[i];
+                LaneRect row = layout.StemRect(i);
+                if (!lanes.InView(row)) continue;
+                var buttons = StemButtons(row, stem, gutter, showNotesCol);
+                double room = buttons.Length > 0 ? buttons.Min(b => b.Rect.X) - 6 : gutter - 10;
+                Name(ds, p, row, stem.Name, left: NameX + 6, right: room, ink: scene.StemHeard(stem) ? p.Ink : p.Sub);
+                foreach (var (kind, rect) in buttons)
+                {
+                    bool ready = kind == StemButton.Notes || stem.Loaded;
+                    bool on = kind switch
+                    {
+                        StemButton.Solo => stem.Solo,
+                        StemButton.Mute => stem.Mute,
+                        _ => scene.NotePart == stem.Part && scene.NotesShown is not null,
+                    };
+                    D2DColor fill = !on ? Faded(p.Well, ready ? (byte)255 : (byte)130)
+                        : kind == StemButton.Solo ? p.Cycle
+                        : kind == StemButton.Mute ? p.Caution
+                        : p.Ink;
+                    D2DColor ink = !on ? Faded(p.Sub, ready ? (byte)255 : (byte)110)
+                        : kind == StemButton.Solo ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
+                        : kind == StemButton.Mute ? Windows.UI.Color.FromArgb(255, 28, 23, 13)
+                        : p.Canvas;
+                    ds.FillRoundedRectangle(rect, 4.5f, 4.5f, fill);
+                    if (kind == StemButton.Notes) ds.DrawText("\uE8D6", rect, ink, Symbols);
+                    else ds.DrawText(kind == StemButton.Solo ? "S" : "M", rect, ink, Digits);
+                }
+            }
+        }
+        else if (layout.StemsFoldLane.Shown)
+        {
+            int soloCount = scene.Stems.Count(s => s.Solo);
+            int muteCount = scene.Stems.Count(s => s.Mute);
+            double tagRight = gutter - 10;
+            double minTagLeft = NameX + WidthOf(ds, Strings.T("스템"), 12.5f, SemiBold) + 28;
+            GroupHeader(ds, p, layout.StemsHeader, Strings.T("스템"), scene.Stems.Length.ToString(), open: false, below: 1);
+            if (muteCount > 0)
+            {
+                string muteText = Strings.T("뮤트 %lld", muteCount);
+                if (tagRight - WidthOf(ds, muteText, 11.5f, Bold) >= minTagLeft)
+                    tagRight = Tag(ds, muteText, (float)(tagRight + 10), layout.StemsFoldLane.Middle, p.Caution, Bold);
+            }
+            if (soloCount > 0)
+            {
+                string soloText = Strings.T("솔로 %lld", soloCount);
+                if (tagRight - WidthOf(ds, soloText, 11.5f, Bold) >= minTagLeft)
+                    _ = Tag(ds, soloText, (float)(tagRight + 10), layout.StemsFoldLane.Middle, p.Cycle, Bold);
+            }
+        }
+    }
+
+    private enum StemButton { Notes, Solo, Mute }
+
+    private static (StemButton Kind, double X, double Width)[] StemColumns(LaneRect row, float gutter, bool showNotesCol)
+    {
+        const double w = 20, gap = 4, pad = 8;
+        double mx = gutter - pad - w;
+        double sx = mx - gap - w;
+        if (!showNotesCol) return [(StemButton.Solo, sx, w), (StemButton.Mute, mx, w)];
+        double nx = sx - gap - w;
+        return [(StemButton.Notes, nx, w), (StemButton.Solo, sx, w), (StemButton.Mute, mx, w)];
+    }
+
+    private static (StemButton Kind, Rect Rect)[] StemButtons(LaneRect row, StemTrack stem, float gutter, bool showNotesCol)
+    {
+        double h = Math.Clamp(row.Height - 8, 16, 20);
+        double y = row.Middle - h / 2;
+        return StemColumns(row, gutter, showNotesCol)
+            .Where(c => c.Kind != StemButton.Notes || stem.HasNotes)
+            .Select(c => (c.Kind, new Rect(c.X, y, c.Width, h)))
+            .ToArray();
+    }
+
+    private void DrawStems(CanvasDrawingSession ds, Palette p, float w, Lanes lanes, Scene scene)
+    {
+        if (!scene.ShowStems || _duration <= 0) return;
+        for (int i = 0; i < scene.Stems.Length; i++)
+        {
+            StemTrack stem = scene.Stems[i];
+            LaneRect row = lanes.Layout.StemRect(i);
+            if (!lanes.InView(row)) continue;
+            if (!_stems.TryGetValue(stem.Part, out Waveform? wave) || wave.IsEmpty) continue;
+            bool heard = scene.StemHeard(stem);
+            DrawWave(ds, w, 0, Math.Min(_duration, wave.Seconds), row.Middle, Math.Max(6, row.Height * 0.40),
+                heard ? p.Wave : Faded(p.Dim, 110), wave.Between);
+            _drawn.Add(nameof(Lanes.Stems));
+        }
     }
 
     /// <summary>The fixes' header, over the lanes that scroll under it.</summary>
@@ -1266,6 +1421,34 @@ internal sealed class TimelineCanvas
             Act(() => _core.SetShowSpectrum(!scene.ShowSpectrum));
             return true;
         }
+        if (layout.StemsHeaderRect.Contains(at.X, at.Y) || layout.StemsFoldLane.Contains(at.X, at.Y))
+        {
+            if (header || layout.StemsFoldLane.Contains(at.X, at.Y)) Act(() => _core.SetShowStems(!scene.ShowStems));
+            return true;
+        }
+        if (header && scene.ShowStems && scene.Stems.Length > 0)
+        {
+            bool showNotesCol = scene.Stems.Any(t => t.HasNotes);
+            for (int i = 0; i < scene.Stems.Length; i++)
+            {
+                StemTrack stem = scene.Stems[i];
+                LaneRect row = layout.StemRect(i);
+                if (!row.Contains(at.X, at.Y)) continue;
+                foreach (var (kind, rect) in StemButtons(row, stem, Gutter(w), showNotesCol))
+                {
+                    if (!rect.Contains(at)) continue;
+                    if (kind == StemButton.Solo && stem.Loaded) _host.ToggleStemSolo(stem.Index, Down(VirtualKey.Menu));
+                    else if (kind == StemButton.Mute && stem.Loaded) _host.ToggleStemMute(stem.Index);
+                    else if (kind == StemButton.Notes && stem.HasNotes)
+                    {
+                        if (scene.NotePart == stem.Part && scene.NotesShown is not null) Act(() => _core.SetNotesShown(false));
+                        else Act(() => { _core.SetNotePart(stem.Part); _core.SetNotesShown(true); });
+                    }
+                    return true;
+                }
+                return true;
+            }
+        }
         for (int i = 0; i < scene.Takes.Length; i++)
             if (layout.TakeRect(i).Contains(at.X, at.Y))
             {
@@ -1329,9 +1512,24 @@ internal sealed class TimelineCanvas
     {
         float w = (float)_canvas!.ActualWidth;
         Lanes lanes = LanesNow();
+        _pressedX = _releasedX = at.X;
+        if (_host.IsDetailStage && _view.Zoom > 1.001 && at.Y < lanes.Layout.OverviewHeight && _duration > 0)
+        {
+            float vx1 = OverviewX(_duration * _view.Pan, w);
+            float vx2 = vx1 + Math.Max(4, OverviewX(_duration * _view.End, w) - vx1);
+            if (at.X >= vx1 - 4 && at.X <= vx2 + 4)
+            {
+                _spectrumDrag = false;
+                _dragZone = DragZone.OverviewPan;
+                _dragStart = _dragEnd = OverviewTimeAt(at.X, w);
+                _overviewPanGrab = _dragStart / _duration - _view.Pan;
+                _dragging = true;
+                _canvas.Invalidate();
+                return;
+            }
+        }
         _spectrumDrag = _spectrum is not null && at.Y >= lanes.Pinned && lanes.Spectrum.Contains(at.X, at.Y);
         _dragY = _dragEndY = (float)at.Y;
-        _pressedX = _releasedX = at.X;
         _dragZone = at.Y < lanes.Layout.OverviewHeight ? DragZone.Overview : at.Y < lanes.Markers.Y ? DragZone.Ruler : DragZone.Detail;
         _dragStart = _dragEnd = _dragZone == DragZone.Overview ? OverviewTimeAt(at.X, w) : TimeAt(at.X, w);
         _dragging = true;
@@ -1342,6 +1540,13 @@ internal sealed class TimelineCanvas
     {
         float w = (float)_canvas!.ActualWidth;
         Lanes lanes = LanesNow();
+        if (_dragZone == DragZone.OverviewPan)
+        {
+            _releasedX = position.X;
+            _dragEnd = OverviewTimeAt(position.X, w);
+            Show(_view.Panned(_dragEnd / Math.Max(0.01, _duration) - _overviewPanGrab));
+            return;
+        }
         if (_spectrumDrag && lanes.Spectrum.Shown)
         {
             double top = Math.Max(lanes.Spectrum.Y, lanes.Pinned);
@@ -1392,7 +1597,9 @@ internal sealed class TimelineCanvas
         Lanes lanes = LanesNow();
         DragZone zone = _dragZone;
         bool box = HasBox && _spectrum is not null;
+        bool panned = zone == DragZone.OverviewPan && Moved;
         CancelDrag();
+        if (panned) return;
         await _host.Safe(async () =>
         {
             double lo = Math.Min(_dragStart, _dragEnd), hi = Math.Max(_dragStart, _dragEnd);

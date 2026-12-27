@@ -73,10 +73,21 @@ impl Core {
             Some(name) => Some(self.read_audio(generation, name, None, None)?),
             None => None,
         };
-        let frames = pcm.as_ref().map(|p| p.frames());
+        let (frames, peaks_reply) = match pcm.as_ref() {
+            Some(p) => {
+                let block_size = (p.frames() / 1600).max(crate::analysis::Peaks::BLOCK_SIZE);
+                let peaks = crate::analysis::Peaks::compute(p.samples(), p.channels(), block_size)?;
+                let seconds = p.frames() as f64 / p.sample_rate();
+                (Some(p.frames()), Some((seconds, peaks.mins, peaks.maxs)))
+            }
+            None => (None, None),
+        };
         self.with_current(generation, |s| {
             s.transport.set_stem(index, pcm);
-            Ok(json!({"index": index, "frames": frames}))
+            Ok(match peaks_reply {
+                Some((seconds, min, max)) => json!({"index": index, "frames": frames, "seconds": seconds, "min": min, "max": max}),
+                None => json!({"index": index, "frames": null}),
+            })
         })
     }
 }

@@ -176,6 +176,26 @@ public sealed partial class AfterTakeCoreClient
 
     public void SetShowStems(bool on) => Command(new { type = "SetShowStems", on });
 
+    public void SetStemMix(IEnumerable<int> solo, IEnumerable<int> mute) =>
+        Command(new { type = "SetStemMix", solo = solo.ToArray(), mute = mute.ToArray() });
+
+    public Waveform LoadStem(int index, string? path)
+    {
+        JsonObject reply = Command(new { type = "LoadStem", index, path });
+        if (path is null || reply["min"] is not JsonArray minArr || reply["max"] is not JsonArray maxArr)
+            return Waveform.None;
+        int count = Math.Min(minArr.Count, maxArr.Count);
+        if (count == 0) return Waveform.None;
+        var min = new float[count];
+        var max = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            min[i] = (float)(minArr[i]?.GetValue<double>() ?? 0);
+            max[i] = (float)(maxArr[i]?.GetValue<double>() ?? 0);
+        }
+        return new Waveform(min, max, reply["seconds"]?.GetValue<double>() ?? 0);
+    }
+
     public void SetNotesShown(bool shown) => Command(new { type = "SetNotesShown", shown });
 
     public void SetNotePart(string? part) => Command(new { type = "SetNotePart", part });

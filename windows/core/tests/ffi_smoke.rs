@@ -3828,3 +3828,236 @@ fn runner_schema_whole_number_forms_match_contract() {
     }
     unsafe { aftertake_core_destroy(h) };
 }
+
+#[test]
+fn r15_idle_edit_write_error_and_conflict_recovery() {
+    let make_handle = || {
+        let config = CString::new(json!({"output":"headless","poll_ms":0}).to_string()).unwrap();
+        // SAFETY: valid config string destroyed before the test exits.
+        unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) }
+    };
+    let make_polling_handle = || {
+        let config = CString::new(json!({"output":"headless","poll_ms":10}).to_string()).unwrap();
+        // SAFETY: valid config string destroyed before the test exits.
+        unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) }
+    };
+    let wait_marks_changed = |h: *mut AfterTakeCoreHandle| {
+        let mut saw_marks = false;
+        for _ in 0..17 {
+            if events(h).iter().any(|e| {
+                e["type"] == "files_changed"
+                    && e["files"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "marks.json"))
+            }) {
+                saw_marks = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(saw_marks, "expected files_changed event containing marks.json");
+    };
+    let read_marks = |root: &Path| -> Value {
+        serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap()
+    };
+
+    // Case 1: Single-writer blocked write sets marks_write_failed, refuses close, and saves after repair.
+    let d1 = TempDir::new("r15-single-write-err");
+    let r1 = d1.0.join("song");
+    make_project(&r1);
+    let h1 = make_handle();
+    ok(h1, json!({"type":"OpenProject","dir":r1}));
+    let a1 = ok(h1, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let lock1 = r1.join(".app-write.lock");
+    let _ = std::fs::remove_file(&lock1);
+    std::fs::create_dir(&lock1).unwrap();
+    ok(h1, json!({"type":"SetNote","id":a1,"note":"important memo"}));
+    let st1 = ok(h1, json!({"type":"GetAppState"}));
+    assert_eq!(st1["marks_write_failed"], true);
+    assert_eq!(st1["marks_unreadable"], false);
+    assert_eq!(st1["marks_conflict_unsaved"], false);
+    refused(h1, json!({"type":"CloseProject"}), "io");
+    std::fs::remove_dir(&lock1).unwrap();
+    ok(h1, json!({"type":"CloseProject"}));
+    assert_eq!(read_marks(&r1)["marks"][0]["note"], "important memo");
+    unsafe { aftertake_core_destroy(h1) };
+
+    // Case 2: Two-handle conflict + immediate close preserves disk timing, refuses silent close, and keeps memo in MarksRecovery.
+    let d2 = TempDir::new("r15-conflict-close");
+    let r2 = d2.0.join("song");
+    make_project(&r2);
+    let ha = make_handle();
+    ok(ha, json!({"type":"OpenProject","dir":r2}));
+    let a2 = ok(ha, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let hb = make_handle();
+    ok(hb, json!({"type":"OpenProject","dir":r2}));
+    let lock2 = r2.join(".app-write.lock");
+    let _ = std::fs::remove_file(&lock2);
+    std::fs::create_dir(&lock2).unwrap();
+    ok(ha, json!({"type":"SetNote","id":a2,"note":"important memo"}));
+    std::fs::remove_dir(&lock2).unwrap();
+    ok(hb, json!({"type":"SetMarkTiming","id":a2,"start":0.2,"end":0.3}));
+    refused(ha, json!({"type":"CloseProject"}), "io");
+    let sta = ok(ha, json!({"type":"GetAppState"}));
+    assert_eq!(sta["marks_conflict_unsaved"], true);
+    let rec = ok(ha, json!({"type":"MarksRecovery"}));
+    assert_eq!(rec["file"]["marks"][0]["note"], "important memo");
+    assert_eq!(read_marks(&r2)["marks"][0]["start"], 0.2);
+    ok(ha, json!({"type":"CloseProject","force":true}));
+    assert_eq!(read_marks(&r2)["marks"][0]["start"], 0.2);
+    unsafe { aftertake_core_destroy(ha); aftertake_core_destroy(hb) };
+
+    // Case 3: Two-handle conflict + poll before close keeps marks_conflict_unsaved and recoverable draft across unrelated status changes.
+    let d3 = TempDir::new("r15-conflict-poll");
+    let r3 = d3.0.join("song");
+    make_project(&r3);
+    let ha3 = make_polling_handle();
+    ok(ha3, json!({"type":"OpenProject","dir":r3}));
+    let a3 = ok(ha3, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let hb3 = make_handle();
+    ok(hb3, json!({"type":"OpenProject","dir":r3}));
+    let lock3 = r3.join(".app-write.lock");
+    let _ = std::fs::remove_file(&lock3);
+    std::fs::create_dir(&lock3).unwrap();
+    ok(ha3, json!({"type":"SetNote","id":a3,"note":"important memo"}));
+    std::fs::remove_dir(&lock3).unwrap();
+    ok(hb3, json!({"type":"SetMarkTiming","id":a3,"start":0.2,"end":0.3}));
+    wait_marks_changed(ha3);
+    ok(ha3, json!({"type":"RequestCopied"}));
+    let sta3 = ok(ha3, json!({"type":"GetAppState"}));
+    assert_eq!(sta3["marks_conflict_unsaved"], true);
+    let rec3 = ok(ha3, json!({"type":"MarksRecovery"}));
+    assert_eq!(rec3["file"]["marks"][0]["note"], "important memo");
+    refused(ha3, json!({"type":"CloseProject"}), "io");
+    ok(ha3, json!({"type":"CloseProject","force":true}));
+    assert_eq!(read_marks(&r3)["marks"][0]["start"], 0.2);
+    unsafe { aftertake_core_destroy(ha3); aftertake_core_destroy(hb3) };
+
+    // Case 4: Non-conflicting external edit merges cleanly and clears failure flags.
+    let d4 = TempDir::new("r15-non-conflict");
+    let r4 = d4.0.join("song");
+    make_project(&r4);
+    let ha4 = make_polling_handle();
+    ok(ha4, json!({"type":"OpenProject","dir":r4}));
+    let a4 = ok(ha4, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b4 = ok(ha4, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let hb4 = make_handle();
+    ok(hb4, json!({"type":"OpenProject","dir":r4}));
+    let lock4 = r4.join(".app-write.lock");
+    let _ = std::fs::remove_file(&lock4);
+    std::fs::create_dir(&lock4).unwrap();
+    ok(ha4, json!({"type":"SetNote","id":a4,"note":"memo-a"}));
+    std::fs::remove_dir(&lock4).unwrap();
+    ok(hb4, json!({"type":"SetNote","id":b4,"note":"memo-b"}));
+    wait_marks_changed(ha4);
+    let sta4 = ok(ha4, json!({"type":"GetAppState"}));
+    assert_eq!(sta4["marks_write_failed"], false);
+    assert_eq!(sta4["marks_conflict_unsaved"], false);
+    ok(ha4, json!({"type":"CloseProject"}));
+    let final_marks = read_marks(&r4);
+    assert_eq!(final_marks["marks"][0]["note"], "memo-a");
+    assert_eq!(final_marks["marks"][1]["note"], "memo-b");
+    unsafe { aftertake_core_destroy(ha4); aftertake_core_destroy(hb4) };
+
+    // Case 5: DeleteMarks on an untouched mark preserves the pre-merge conflict draft for another mark.
+    let d5 = TempDir::new("r15-delete-conflict");
+    let r5 = d5.0.join("song");
+    make_project(&r5);
+    let ha5 = make_handle();
+    ok(ha5, json!({"type":"OpenProject","dir":r5}));
+    let a5 = ok(ha5, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b5 = ok(ha5, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let st5_init = ok(ha5, json!({"type":"GetAppState"}));
+    let rev_b5 = st5_init["marks"].as_array().unwrap()
+        .iter().find(|m| m["id"] == b5).unwrap()["revision"].as_str().unwrap().to_string();
+    let hb5 = make_handle();
+    ok(hb5, json!({"type":"OpenProject","dir":r5}));
+    let lock5 = r5.join(".app-write.lock");
+    let _ = std::fs::remove_file(&lock5);
+    std::fs::create_dir(&lock5).unwrap();
+    ok(ha5, json!({"type":"SetNote","id":a5,"note":"important memo"}));
+    std::fs::remove_dir(&lock5).unwrap();
+    ok(hb5, json!({"type":"SetMarkTiming","id":a5,"start":0.2,"end":0.3}));
+    ok(ha5, json!({"type":"DeleteMarks","ids":[b5],"expected_revisions":{b5.clone():rev_b5}}));
+    let sta5 = ok(ha5, json!({"type":"GetAppState"}));
+    assert_eq!(sta5["marks_conflict_unsaved"], true);
+    let rec5 = ok(ha5, json!({"type":"MarksRecovery"}));
+    assert_eq!(rec5["file"]["marks"].as_array().unwrap().iter().find(|m| m["id"] == a5).unwrap()["note"], "important memo");
+    refused(ha5, json!({"type":"CloseProject"}), "io");
+    ok(ha5, json!({"type":"CloseProject","force":true}));
+    let final5 = read_marks(&r5);
+    assert_eq!(final5["marks"].as_array().unwrap().len(), 1);
+    assert_eq!(final5["marks"][0]["id"], a5);
+    assert_eq!(final5["marks"][0]["start"], 0.2);
+    unsafe { aftertake_core_destroy(ha5); aftertake_core_destroy(hb5) };
+}
+
+#[test]
+fn stem_load_peaks_and_mix_state() {
+    let dir = TempDir::new("stem-mix-peaks");
+    let root = dir.0.join("song");
+    make_project(&root);
+    let stems_dir = root.join("stems");
+    std::fs::create_dir_all(&stems_dir).unwrap();
+    let tone: Vec<f32> = (0..48000).flat_map(|i| [0.4 * (i as f32 * 2.0 * std::f32::consts::PI * 220.0 / 48000.0).sin(); 2]).collect();
+    wav::write_i16(&stems_dir.join("vocals.wav"), 2, 48000, &tone).unwrap();
+    wav::write_i16(&stems_dir.join("other.wav"), 2, 48000, &tone.iter().map(|v| v * 0.25).collect::<Vec<_>>()).unwrap();
+    std::fs::write(
+        root.join("stems.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "generation": "gen-1",
+            "source": {"provider": "local-onnx", "mode": "vocals"},
+            "parts": [
+                {"part": "vocals", "name": "Vocals", "file": "stems/vocals.wav", "fix": true, "pitch_ok": true},
+                {"part": "other", "name": "Other", "file": "stems/other.wav", "fix": false, "pitch_ok": false}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("marks.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "marks": [{"id":"m1","start":0.2,"end":0.8,"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"","updated":""}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("candidates.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "candidates": [{"id":"c1","label":"Fix 1","file":"candidates/c1.wav","mark_id":"m1","region":[0.0,1.0]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let config = CString::new(json!({"output":"headless","poll_ms":0}).to_string()).unwrap();
+    // SAFETY: valid config string destroyed before the test exits.
+    let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(handle, json!({"type":"OpenProject","dir":root}));
+    let loaded = ok(handle, json!({"type":"LoadStem","index":0,"path":"stems/vocals.wav"}));
+    assert!(loaded["seconds"].as_f64().unwrap() > 0.9);
+    assert!(!loaded["min"].as_array().unwrap().is_empty());
+    assert_eq!(loaded["min"].as_array().unwrap().len(), loaded["max"].as_array().unwrap().len());
+    ok(handle, json!({"type":"LoadStem","index":1,"path":"stems/other.wav"}));
+    ok(handle, json!({"type":"SetStemMix","solo":[0],"mute":[1]}));
+    let st = ok(handle, json!({"type":"GetAppState"}));
+    assert_eq!(st["stems"]["parts"].as_array().unwrap().len(), 2);
+    assert_eq!(st["stems"]["parts"][0]["part"], "vocals");
+    assert_eq!(st["stems"]["parts"][0]["fix"], true);
+    assert_eq!(st["stems"]["loaded"], json!([0, 1]));
+    assert_eq!(st["stems"]["solo"], json!([0]));
+    assert_eq!(st["stems"]["mute"], json!([1]));
+    ok(handle, json!({"type":"SelectMark","id":"m1"}));
+    ok(handle, json!({"type":"ListenTo","candidate":"c1","mark":"m1","removed":false}));
+    let st_fix = ok(handle, json!({"type":"GetAppState"}));
+    assert_ne!(st_fix["audio"]["active_slot"], 0);
+    assert_eq!(st_fix["stems"]["solo"], json!([]));
+    assert_eq!(st_fix["stems"]["mute"], json!([]));
+    ok(handle, json!({"type":"SetStemMix","solo":[0],"mute":[]}));
+    let st_solo = ok(handle, json!({"type":"GetAppState"}));
+    assert_eq!(st_solo["audio"]["active_slot"], 0);
+    assert_eq!(st_solo["stems"]["solo"], json!([0]));
+    unsafe { aftertake_core_destroy(handle) };
+}

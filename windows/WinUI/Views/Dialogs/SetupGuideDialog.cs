@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using AfterTake.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -26,13 +27,32 @@ internal static class SetupGuideDialog
     internal static Connection Status()
     {
         string folder = Path.Combine(UserFolders.Local, "AfterTake");
-        string path = Path.Combine(folder, "mcp-status.json");
-        if (!File.Exists(path)) path = Path.Combine(folder, "mcp_seen.json");
-        if (Environment.GetEnvironmentVariable("AFTERTAKE_MCP_STATE") is { Length: > 0 } custom) path = custom;
+        string path = SetupGuideLogic.ResolveStatusPath(folder, Environment.GetEnvironmentVariable("AFTERTAKE_MCP_STATE"));
         return SetupGuideLogic.Status(path, DateTimeOffset.UtcNow);
     }
 
-    internal static async Task ShowAsync(IWorkbench host)
+    private static bool TryCopyText(string text)
+    {
+        Exception? last = null;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                var data = new DataPackage();
+                data.SetText(text);
+                Clipboard.SetContent(data);
+                return true;
+            }
+            catch (Exception e) when (e is COMException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                last = e;
+            }
+        }
+        if (last is not null) App.LogCrash("SetupGuideDialog.TryCopyText", last, last.Message);
+        return false;
+    }
+
+    internal static async Task ShowAsync(IWorkbench host, Action? onRefresh = null)
     {
         var tools = new ComboBox { ItemsSource = new[] { "Claude Code", "Codex", "Antigravity", "Grok", "OpenCode" }, SelectedIndex = 0 };
         var command = Label("");
@@ -42,16 +62,18 @@ internal static class SetupGuideDialog
         var engine = Label("", 13, true);
         var engineNote = Label(T("앱 안에 들어 있어 uv나 다른 설치 없이 바로 써요."), 12, color: "AfterTakeSubBrush");
         var local = Label("");
-        var copy = OutlineButton(T("명령 복사"), () =>
+        var copy = OutlineButton(T("명령 복사"));
+        copy.Click += (_, _) =>
         {
-            var data = new DataPackage();
-            data.SetText(command.Text);
-            Clipboard.SetContent(data);
-            Clipboard.Flush();
-        });
-        copy.Click += (_, _) => copy.Content = T("명령을 복사했어요");
+            if (TryCopyText(command.Text)) copy.Content = T("명령을 복사했어요");
+        };
         void Refresh()
         {
+            if (host.HasProject && !host.IsBeatProject)
+            {
+                try { host.Core.RefreshMcp(); }
+                catch (Exception e) when (e is CoreException or InvalidOperationException) { }
+            }
             string? launcher = SetupGuideLogic.BundledLauncher(AppContext.BaseDirectory);
             bool bundled = launcher != null;
             string? dev = bundled ? null : DevEngine();
@@ -68,8 +90,10 @@ internal static class SetupGuideDialog
             status.Text = Status() switch { Connection.Connected => T("AI 연결됨"), Connection.SeenBefore => T("이전 연결 기록"), _ => T("아직 연결 안 됨") };
             copy.Content = T("명령 복사");
             copy.IsEnabled = ready;
-            command.Text = ready ? SetupGuideLogic.RegisterCommand((AiTool)tools.SelectedIndex, launcher, dev ?? Bundle)
+            int idx = Math.Clamp(tools.SelectedIndex, 0, Enum.GetValues<AiTool>().Length - 1);
+            command.Text = ready ? SetupGuideLogic.RegisterCommand((AiTool)idx, launcher, dev ?? Bundle)
                 : T("엔진 설정 필요");
+            onRefresh?.Invoke();
         }
         tools.SelectionChanged += (_, _) => Refresh();
         Refresh();

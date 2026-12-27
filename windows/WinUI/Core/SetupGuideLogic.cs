@@ -17,8 +17,23 @@ public static class SetupGuideLogic
         return File.Exists(cmd) && File.Exists(python) ? cmd : null;
     }
 
-    // PowerShell single quotes also protect $, &, parentheses and spaces in user paths.
-    private static string Quote(string path) => "'" + Path.GetFullPath(path).Replace("'", "''") + "'";
+    // Double quotes work in both PowerShell and cmd.exe; fall back to PowerShell single quotes only when
+    // characters like $, backtick, or double quote could expand or break quoting.
+    private static string Quote(string path)
+    {
+        string full = Path.GetFullPath(path);
+        return full.Contains('$') || full.Contains('`') || full.Contains('"')
+            ? "'" + full.Replace("'", "''") + "'"
+            : "\"" + full + "\"";
+    }
+
+    public static string ResolveStatusPath(string folder, string? envOverride)
+    {
+        if (!string.IsNullOrWhiteSpace(envOverride)) return envOverride;
+        string seen = Path.Combine(folder, "mcp_seen.json");
+        string legacy = Path.Combine(folder, "mcp-status.json");
+        return File.Exists(seen) || !File.Exists(legacy) ? seen : legacy;
+    }
 
     public static string RegisterCommand(AiTool tool, string? bundledMcp, string enginePath)
     {
