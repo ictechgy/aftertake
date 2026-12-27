@@ -65,6 +65,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private TextBlock? _timeLabel;
     private TextBlock? _slotLabel;
     private bool _shownPlaying;
+    private StackPanel? _footerPanel;
     private TextBlock? _statusLabel;
     private TextBlock? _progressLabel;
     private ProgressBar? _progressBar;
@@ -266,6 +267,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
         _stemsHudTitle = _stemsHudPct = _stemsHudDetail = _stemsHudEta = null;
         _stemsHudBar = null;
+        _footerPanel = null;
         _songLayout = null;
         _songTransportHost = null;
         _songBannerHost = null;
@@ -525,7 +527,10 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     void IWorkbench.Report(string status) => _status = status;
     void IWorkbench.ShowStatus(string status)
     {
-        if (_statusLabel is not null) _statusLabel.Text = _status = status;
+        _status = status;
+        if (_statusLabel is not null) _statusLabel.Text = status;
+        if (_viewKind == WorkbenchView.Song && !string.IsNullOrWhiteSpace(status))
+            Notify(status, severity: InfoBarSeverity.Warning);
     }
     Task<JsonObject> IWorkbench.BlockingCommandAsync(Func<JsonObject> command) => BlockingCommandAsync(command);
     Task IWorkbench.Safe(Func<Task> action) => Safe(action);
@@ -736,7 +741,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         ResetBeatShell();
         _viewKind = WorkbenchView.Library;
         _playButton = null; _timeLabel = null; _slotLabel = null; _meterL = null; _meterR = null;
-        _statusLabel = null; _progressLabel = null; _progressBar = null; _cancelButton = null;
+        _footerPanel = null; _statusLabel = null; _progressLabel = null; _progressBar = null; _cancelButton = null;
         _timeline.Detach();
         _timeline.ClearSpectrum();
         _contentHost.Children.Clear();
@@ -1315,6 +1320,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private void PopulateFooter(Grid layout, int footerRow = 2)
     {
         var panel = new StackPanel { Spacing = 4, Padding = new Thickness(16, 6, 16, 6), Background = Ui.Brush("AfterTakeSurfaceBrush") };
+        _footerPanel = panel;
         Grid.SetRow(panel, footerRow);
         layout.Children.Add(panel);
         _statusLabel = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
@@ -1352,6 +1358,10 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
         if (_cancelButton is not null)
             _cancelButton.Visibility = _jobs.Busy && _jobs.Job is not null ? Visibility.Visible : Visibility.Collapsed;
+        bool showFooter = _waitingForSetup || _jobs.Busy || _importJob != null
+            || (_viewKind == WorkbenchView.Library && !string.IsNullOrEmpty(_status) && _status != "AfterTake");
+        if (_footerPanel is not null)
+            _footerPanel.Visibility = showFooter ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private Task OpenOutputFolderAsync()

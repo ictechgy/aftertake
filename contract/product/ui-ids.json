@@ -21,7 +21,9 @@
       "Notices": "terms and licences",
       "ReleaseNotes": "release notes dialog",
       "AiSetup": "connect an AI tool",
-      "Settings": "open app settings"
+      "Settings": "open app settings",
+      "SpectrumToggle": "show or hide the spectrogram",
+      "ReplaySong": "show the song tour again"
     },
     "windows/WinUI/Views/SongTopBar.cs": {
       "BackToLibrary": "leave the song",
@@ -29,14 +31,10 @@
       "AbSwitch": "original or fix",
       "Save": "save the fixed song",
       "DetailToggle": "toggle detail stage",
-      "StemsButton": "open stems quick popover",
-      "FoldTakes": "show every fix of the open marker on the timeline, or only the one being compared",
-      "Notes": "show the notes on the timeline",
-      "NotePart": "choose whose notes are shown"
+      "StemsButton": "open stems quick popover"
     },
     "windows/WinUI/Views/SidePanel.cs": {
       "Pane.": ["Marks", "Checkup", "Master"],
-      "ReplaySong": "show the song tour again",
       "StaleBanner": "a chosen fix was made for an older place",
       "UndoDelete": "bring a deleted marker back",
       "CheckupEmpty": "the checkup found nothing",

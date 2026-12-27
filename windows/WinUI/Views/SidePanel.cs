@@ -133,13 +133,10 @@ public sealed partial class MainWindow
             tab.Foreground = Ui.Brush(_pane == pane ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
             return tab;
         }
-        var help = SymbolButton("\uE897", T("사용법"), () => StartTour(false, true));
-        help.Foreground = Ui.Brush("AfterTakeSubBrush");
-        help.Height = 36;
-        help.Width = 34;
-        AutomationProperties.SetAutomationId(help, "ReplaySong");
-        _sideTabs.Child = Across(0, (Tab(Pane.Marks, T("마커 %lld", marks.Length)), -1),
-            (Tab(Pane.Checkup, T("곡 점검")), -1), (Tab(Pane.Master, T("완성본")), -1), (help, 34));
+        _sideTabs.Child = Across(0,
+            (Tab(Pane.Marks, T("마커 %lld", marks.Length)), -1),
+            (Tab(Pane.Checkup, T("곡 점검")), -1),
+            (Tab(Pane.Master, T("완성본")), -1));
 
         _sideFirst = null;
         if (_pane == Pane.Marks && open is null)

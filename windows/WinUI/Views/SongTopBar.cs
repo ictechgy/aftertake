@@ -244,60 +244,27 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(detail, "DetailToggle");
         ToolTipService.SetToolTip(detail, "Ctrl+0");
 
+        bool hasStems = _state?["stems"]?["has_stems"]?.GetValue<bool>() == true;
+        int stemCount = _state?["stems"]?["part_count"]?.GetValue<int>() ?? 0;
+        string stemsLabel = hasStems && stemCount > 0 ? T("스템 %lld", stemCount) : T("스템 분리");
+
         var flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
         flyout.Opening += (_, _) => flyout.Content = BuildStemsQuickContent(flyout);
-        _stemsButton = MenuButton(T("스템 분리"), flyout);
+        _stemsButton = MenuButton(stemsLabel, flyout);
+        if (hasStems && stemCount > 0)
+        {
+            _stemsButton.Background = Ui.Brush("AfterTakeSelectedBrush");
+            _stemsButton.BorderBrush = Ui.Brush("AfterTakeInkBrush");
+            _stemsButton.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        }
         AutomationProperties.SetAutomationId(_stemsButton, "StemsButton");
         var leftRow = Row(6, detail, _stemsButton);
-        if (_state?["stems"]?["has_stems"]?.GetValue<bool>() == true) leftRow.Children.Add(PillBadge(StemProvenance(_state["stems"]!)));
         if (!_detailStage) return StudioBar(Horizontal(leftRow), 46);
 
-        var rightRow = Row(6);
-        // A switch for each group of lanes that folds. The Mac's stem lanes are not drawn here, so they have none.
-        Button Lane(string label, string key, bool on, Action change)
-        {
-            var lane = QuietButton(T(label), () => _ = Safe(() => ChangeSong(change)));
-            if (on) lane.Background = Ui.Brush("AfterTakeSelectedBrush");
-            ToolTipService.SetToolTip(lane, key);
-            rightRow.Children.Add(lane);
-            return lane;
-        }
-        JsonNode? folds = _state?["folds"];
-        bool Folds(string key) => folds?[key]?.GetValue<bool>() == true;
-        if (Folds("can_fold_takes"))
-            AutomationProperties.SetAutomationId(Lane(Folds("takes_folded") ? "수정본 펼치기" : "수정본 접기", "Ctrl+1", false, _core.ToggleTakesFold), "FoldTakes");
-        bool spectrum = Folds("show_spectrum"), notes = Folds("notes_shown");
-        Lane("스펙트로그램", "Ctrl+2", spectrum, () => _core.SetShowSpectrum(!spectrum));
-        if (Folds("has_notes"))
-        {
-            AutomationProperties.SetAutomationId(Lane("음표", "Ctrl+3", notes, () => _core.SetNotesShown(!notes)), "Notes");
-            if (notes && NoteParts() is { } parts) rightRow.Children.Add(parts);
-        }
-        rightRow.Children.Add(_timeline.BuildScroll());
+        var rightRow = Row(6, _timeline.BuildScroll());
         var rightScroller = Horizontal(rightRow);
         rightScroller.HorizontalAlignment = HorizontalAlignment.Right;
         return StudioBar(Across(8, (leftRow, 0), (rightScroller, -1)), 46);
-    }
-
-    /// <summary>Whose notes are shown, and the others that have some; null with one part only.</summary>
-    private Button? NoteParts()
-    {
-        if (_state?["melody"]?["tracks"] is not JsonArray { Count: > 1 } tracks) return null;
-        string? shown = _state["folds"]?["note_part"]?.GetValue<string>();
-        string name = "";
-        var menu = new MenuFlyout();
-        foreach (JsonNode? track in tracks)
-        {
-            string? part = track?["part"]?.GetValue<string>();
-            var item = new ToggleMenuFlyoutItem { Text = Render(track?["label"]) ?? part ?? "", IsChecked = part == shown };
-            if (part == shown) name = item.Text;
-            item.Click += (_, _) => _ = Safe(() => ChangeSong(() => _core.SetNotePart(part)));
-            menu.Items.Add(item);
-        }
-        var button = MenuButton(name, menu, true);
-        AutomationProperties.SetName(button, $"{T("음표")}: {name}");
-        AutomationProperties.SetAutomationId(button, "NotePart");
-        return button;
     }
 
     private Button? _stemsButton;
@@ -352,9 +319,20 @@ public sealed partial class MainWindow
             return btn;
         }
 
-        body.Children.Add(Column(2,
-            Label(T("스템 분리"), 14, true),
-            Caption(T("보컬·악기를 따로 듣고 한 파트만 다듬어요"))));
+        bool hasStems = _state?["stems"]?["has_stems"]?.GetValue<bool>() == true;
+        int stemCount = _state?["stems"]?["part_count"]?.GetValue<int>() ?? 0;
+        if (hasStems && stemCount > 0)
+        {
+            body.Children.Add(Across(8,
+                (Label(T("스템 %lld개", stemCount), 14, true), -1),
+                (PillBadge(StemProvenance(_state!["stems"]!)), 0)));
+        }
+        else
+        {
+            body.Children.Add(Column(2,
+                Label(T("스템 분리"), 14, true),
+                Caption(T("보컬·악기를 따로 듣고 한 파트만 다듬어요"))));
+        }
 
         var localCard = Column(2);
         string voxEta = StemTimeEstimator.Estimate(StemEstimateTarget.LocalVocals, duration, "fast").CompactBadgeText;
@@ -362,7 +340,7 @@ public sealed partial class MainWindow
         localCard.Children.Add(ActionRow("\uE720", T("보컬 · 반주 분리"), T("목소리와 반주 2개로 빠르게 나눠요"), voxEta, () => SeparateStemsAsync("vocals")));
         localCard.Children.Add(ActionRow("\uE81E", T("4스템 분리"), T("보컬 · 드럼 · 베이스 · 그 밖"), fourEta, () => SeparateStemsAsync("4stems")));
         localCard.Children.Add(ActionRow("\uE81E", T("6스템 분리"), T("Apple Silicon Mac에서만 나눌 수 있어요"), T("연구용"), () => Task.CompletedTask, enabled: false));
-        body.Children.Add(Label(T("이 PC에서 나누기"), 12, true, "AfterTakeSubBrush"));
+        body.Children.Add(Label(T(hasStems && stemCount > 0 ? "다시 나누기" : "이 PC에서 나누기"), 12, true, "AfterTakeSubBrush"));
         body.Children.Add(StudioCard(localCard, 6));
 
         var toolsCard = Column(2);

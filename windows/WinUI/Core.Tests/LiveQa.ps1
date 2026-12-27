@@ -346,12 +346,6 @@ foreach ($labels in @($ko, $en)) {
     $script:visible = $labels[$keys[$S_EXPORT_SONG]]
     Require-Button 1 $ExportNames -TimeoutMs 500 | Out-Null
 
-    $script:visible = $labels[$keys[$S_DETAIL]]
-    $script:expanded = $labels[$keys[$S_SPECTRUM]]
-    Require-SpectrumButton 1 | Out-Null
-    Require-SpectrumButton 1 | Out-Null
-    if ($script:visible -ne $script:expanded) { throw 'Spectrum stayed hidden' }
-
     $manual = $labels[$keys[$S_MANUAL]]
     $script:visible = "$([char]9656) $manual"
     $script:expanded = "$([char]9662) $manual"
@@ -368,34 +362,137 @@ foreach ($labels in @($ko, $en)) {
 }
 Write-Host 'Live QA matchers passed with Korean and English WinUI resources.'
 
-# Delayed combined tree: Detail and Spectrogram appear together after 1.6s; Require-SpectrumButton must not click Detail.
-$script:delayedPolls = 0
-$script:clickedDetail = $false
+# Song stage helper verifies both DetailToggle and StemsButton.
+$script:stageIds = @('DetailToggle', 'StemsButton')
 function Find-ElementsByType($ProcessId, $ControlType) {
-    $script:delayedPolls++
-    if ($script:delayedPolls -le 14) { return @() }
-    return @(
-        [pscustomobject]@{ Current = [pscustomobject]@{ Name = $S_DETAIL; AutomationId = 'DetailToggle' } },
-        [pscustomobject]@{ Current = [pscustomobject]@{ Name = $S_SPECTRUM; AutomationId = 'SpectrumToggle' } }
-    )
+    $out = @()
+    foreach ($id in $script:stageIds) {
+        $out += [pscustomobject]@{ Current = [pscustomobject]@{ Name = $id; AutomationId = $id } }
+    }
+    return ,$out
 }
-function Invoke-Button($btn) {
-    if ($btn.Current.Name -eq $S_DETAIL) { $script:clickedDetail = $true; throw 'Clicked Detail while Spectrogram was present' }
-}
-$foundSpec = Require-SpectrumButton 1
-Assert (($null -ne $foundSpec) -and ($foundSpec.Current.Name -eq $S_SPECTRUM) -and (-not $script:clickedDetail)) 'delayed combined tree picks Spectrogram without folding Detail'
-Write-Host 'Live QA delayed Spectrogram routing passed.'
+$stageBtn = Require-SongStage 1
+Assert ($null -ne $stageBtn -and $stageBtn.Current.AutomationId -eq 'StemsButton') 'Require-SongStage returns StemsButton'
+$script:stageIds = @('DetailToggle')
+Assert-Throws { Require-SongStage 1 | Out-Null } 'Require-SongStage rejects missing StemsButton'
 
-# Detail-only appearing after the 5s window must be invoked, never returned as Spectrogram; throw if Spectrogram never appears.
-$script:lateDetailWatch = [System.Diagnostics.Stopwatch]::StartNew()
-$script:lateDetailInvoked = $false
+# Helper factory for synthetic UIA toggle controls (works in PS 5.1 and PS 7).
+function New-FakeToggle([string]$Id, [System.Windows.Automation.ToggleState]$InitialState, [bool]$SupportsToggle = $true) {
+    $obj = [pscustomobject]@{
+        Current = [pscustomobject]@{ Name = $Id; AutomationId = $Id }
+        State = $InitialState
+        ToggleCalls = 0
+        SupportsToggle = $SupportsToggle
+    }
+    $pat = [pscustomobject]@{
+        Owner = $obj
+        Current = [pscustomobject]@{ ToggleState = $InitialState }
+    }
+    Add-Member -InputObject $pat -MemberType ScriptMethod -Name Toggle -Value {
+        $this.Owner.ToggleCalls = $this.Owner.ToggleCalls + 1
+        if ($this.Owner.State -eq [System.Windows.Automation.ToggleState]::On) {
+            $this.Owner.State = [System.Windows.Automation.ToggleState]::Off
+        }
+        else {
+            $this.Owner.State = [System.Windows.Automation.ToggleState]::On
+        }
+        $this.Current.ToggleState = $this.Owner.State
+    }
+    Add-Member -InputObject $obj -MemberType NoteProperty -Name PatternObj -Value $pat
+    Add-Member -InputObject $obj -MemberType ScriptMethod -Name TryGetCurrentPattern -Value {
+        param($Pattern, [ref]$OutPattern)
+        if ($this.SupportsToggle -and $Pattern -eq [System.Windows.Automation.TogglePattern]::Pattern) {
+            $OutPattern.Value = $this.PatternObj
+            return $true
+        }
+        $OutPattern.Value = $null
+        return $false
+    }
+    return $obj
+}
+
+$script:settingsOpened = $false
+$script:settingsClosed = $false
+$script:closeResult = $true
+$script:invokeFallbackCount = 0
+$script:specControl = $null
+$script:specControlType = [System.Windows.Automation.ControlType]::Button
 function Find-ElementsByType($ProcessId, $ControlType) {
-    if ($script:lateDetailWatch.ElapsedMilliseconds -lt 5100) { return @() }
-    return @([pscustomobject]@{ Current = [pscustomobject]@{ Name = $S_DETAIL; AutomationId = 'DetailToggle' } })
+    if ($ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+        $items = @(
+            [pscustomobject]@{ Current = [pscustomobject]@{ Name = 'Detail'; AutomationId = 'DetailToggle' } },
+            [pscustomobject]@{ Current = [pscustomobject]@{ Name = 'Stems'; AutomationId = 'StemsButton' } },
+            [pscustomobject]@{ Current = [pscustomobject]@{ Name = 'Settings'; AutomationId = 'Settings' } }
+        )
+        if ($script:settingsOpened -and $null -ne $script:specControl -and $script:specControlType -eq [System.Windows.Automation.ControlType]::Button) {
+            $items += $script:specControl
+        }
+        return ,$items
+    }
+    if ($ControlType -eq [System.Windows.Automation.ControlType]::CheckBox) {
+        if ($script:settingsOpened -and $null -ne $script:specControl -and $script:specControlType -eq [System.Windows.Automation.ControlType]::CheckBox) {
+            return ,@($script:specControl)
+        }
+        return ,@()
+    }
+    return ,@()
 }
-function Invoke-Button($btn) {
-    if ($btn.Current.Name -eq $S_DETAIL) { $script:lateDetailInvoked = $true }
+function Invoke-Button($btn, [int]$WaitAfterMs = 180) {
+    if ($btn.Current.AutomationId -eq 'Settings') {
+        $script:settingsOpened = $true
+        return
+    }
+    if ($btn.Current.AutomationId -eq 'SpectrumToggle') {
+        $script:invokeFallbackCount = $script:invokeFallbackCount + 1
+        $btn.State = [System.Windows.Automation.ToggleState]::On
+    }
 }
-Assert-Throws { Require-SpectrumButton 1 | Out-Null } 'late Detail-only tree never returns Detail as Spectrogram'
-Assert $script:lateDetailInvoked 'late Detail-only tree invokes Detail before requiring Spectrogram'
-Write-Host 'Live QA late Detail-only rejection passed.'
+function Close-DialogIfPresent([int]$ProcessId) {
+    $script:settingsOpened = $false
+    $script:settingsClosed = $true
+    return $script:closeResult
+}
+
+# Off -> On via TogglePattern
+$script:settingsOpened = $false
+$script:settingsClosed = $false
+$script:closeResult = $true
+$script:specControlType = [System.Windows.Automation.ControlType]::Button
+$script:specControl = New-FakeToggle 'SpectrumToggle' ([System.Windows.Automation.ToggleState]::Off)
+Enable-SongSpectrogram 1
+Assert ($script:specControl.ToggleCalls -eq 1 -and $script:specControl.State -eq [System.Windows.Automation.ToggleState]::On) 'Off SpectrumToggle toggles On once'
+Assert $script:settingsClosed 'Settings dialog closes after enabling spectrogram'
+
+# Already On stays On without toggling off
+$script:settingsOpened = $false
+$script:settingsClosed = $false
+$script:specControl = New-FakeToggle 'SpectrumToggle' ([System.Windows.Automation.ToggleState]::On)
+Enable-SongSpectrogram 1
+Assert ($script:specControl.ToggleCalls -eq 0 -and $script:specControl.State -eq [System.Windows.Automation.ToggleState]::On) 'already-On SpectrumToggle is not toggled off'
+Assert $script:settingsClosed 'Settings dialog closes when spectrogram was already On'
+
+# CheckBox control type fallback and InvokePattern fallback
+$script:settingsOpened = $false
+$script:settingsClosed = $false
+$script:invokeFallbackCount = 0
+$script:specControlType = [System.Windows.Automation.ControlType]::CheckBox
+$script:specControl = New-FakeToggle 'SpectrumToggle' ([System.Windows.Automation.ToggleState]::Off) $false
+Enable-SongSpectrogram 1
+Assert ($script:invokeFallbackCount -eq 1 -and $script:specControl.State -eq [System.Windows.Automation.ToggleState]::On) 'CheckBox SpectrumToggle falls back to InvokePattern'
+Assert $script:settingsClosed 'Settings dialog closes after CheckBox fallback'
+
+# Missing SpectrumToggle throws and closes dialog
+$script:settingsOpened = $false
+$script:settingsClosed = $false
+$script:specControl = $null
+Assert-Throws { Enable-SongSpectrogram 1 } 'missing SpectrumToggle throws'
+Assert $script:settingsClosed 'Settings dialog is closed even when SpectrumToggle is missing'
+
+# Failed dialog close throws
+$script:settingsOpened = $false
+$script:settingsClosed = $false
+$script:closeResult = $false
+$script:specControlType = [System.Windows.Automation.ControlType]::Button
+$script:specControl = New-FakeToggle 'SpectrumToggle' ([System.Windows.Automation.ToggleState]::Off)
+Assert-Throws { Enable-SongSpectrogram 1 } 'failed Settings close throws'
+Write-Host 'Live QA Require-SongStage and Enable-SongSpectrogram passed.'

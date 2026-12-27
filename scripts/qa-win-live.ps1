@@ -226,7 +226,6 @@ $S_ROTATE_PIN  = [QaUtil]::U(@(80,73,78,32,48320,44221))
 $S_STOP_LINK   = [QaUtil]::U(@(50672,44208,32,51473,51648))
 $S_BACK_LIST   = [QaUtil]::U(@(8249,32,44257,32,47785,47197))
 $S_SONGS       = [QaUtil]::U(@(44257,32,47785,47197))
-$S_SPECTRUM    = [QaUtil]::U(@(49828,54169,53944,47196,44536,47016))
 $S_CHECKLIST   = [QaUtil]::U(@(48156,47588,32,51204,32,51216,44160,54364))
 $S_MASTER_BTN  = [QaUtil]::U(@(50756,49457,48376,32,47564,46308,44592))
 $S_MASTER_GO   = [QaUtil]::U(@(47564,46308,44592))
@@ -761,39 +760,51 @@ function Require-Button([int]$ProcessId, [string[]]$ExactNames, [string[]]$Conta
     return $b
 }
 
-# Detail toggle keeps its label when open, so poll Spectrogram and Detail together and always prefer Spectrogram.
-function Require-SpectrumButton([int]$ProcessId) {
-    $spectrum = @($S_SPECTRUM, 'Spectrogram')
-    $detail = @($S_DETAIL, 'Detail')
-    $timer = [System.Diagnostics.Stopwatch]::StartNew()
-    $detailSeen = $null
-    while ($timer.ElapsedMilliseconds -lt 5000) {
-        $specFound = Find-Button -ProcessId $ProcessId -ExactNames $spectrum
-        if ($null -ne $specFound) { return $specFound }
-        $detailSeen = Find-Button -ProcessId $ProcessId -ExactNames $detail
-        if ($null -ne $detailSeen -and $timer.ElapsedMilliseconds -ge 1500) {
-            # Re-check Spectrogram immediately before toggling Detail so a late-arriving button is not folded shut.
-            $specLate = Find-Button -ProcessId $ProcessId -ExactNames $spectrum
-            if ($null -ne $specLate) { return $specLate }
-            Invoke-Button $detailSeen
-            return Require-Button -ProcessId $ProcessId -ExactNames $spectrum -TimeoutMs 5000
+function Require-SongStage([int]$ProcessId) {
+    Require-ShellControl $ProcessId 'DetailToggle' | Out-Null
+    return Require-ShellControl $ProcessId 'StemsButton'
+}
+
+function Invoke-ToggleControl($el, [int]$WaitAfterMs = 180) {
+    $togglePat = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$togglePat) -and $null -ne $togglePat) {
+        if ($togglePat.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+            $togglePat.Toggle()
         }
+    }
+    else {
+        Invoke-Button $el 0
+    }
+    if ($WaitAfterMs -gt 0) { Start-Sleep -Milliseconds $WaitAfterMs }
+}
+
+function Enable-SongSpectrogram([int]$ProcessId) {
+    Require-SongStage $ProcessId | Out-Null
+    Invoke-Button (Require-ShellControl $ProcessId 'Settings') 250
+    $target = $null
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($timer.ElapsedMilliseconds -lt 5000) {
+        foreach ($controlType in @([System.Windows.Automation.ControlType]::Button, [System.Windows.Automation.ControlType]::CheckBox)) {
+            foreach ($item in (Find-ElementsByType $ProcessId $controlType)) {
+                if ((Get-SafeAutomationId $item) -eq 'SpectrumToggle') {
+                    $target = $item
+                    break
+                }
+            }
+            if ($null -ne $target) { break }
+        }
+        if ($null -ne $target) { break }
         Start-Sleep -Milliseconds 100
     }
-    if ($null -ne $detailSeen) {
-        $specLate = Find-Button -ProcessId $ProcessId -ExactNames $spectrum
-        if ($null -ne $specLate) { return $specLate }
-        Invoke-Button $detailSeen
-        return Require-Button -ProcessId $ProcessId -ExactNames $spectrum -TimeoutMs 5000
+    if ($null -eq $target) {
+        Close-DialogIfPresent $ProcessId | Out-Null
+        throw 'Missing SpectrumToggle in Settings dialog'
     }
-    $detailLate = Wait-Button -ProcessId $ProcessId -ExactNames $detail -TimeoutMs 500
-    if ($null -ne $detailLate) {
-        $specLate = Find-Button -ProcessId $ProcessId -ExactNames $spectrum
-        if ($null -ne $specLate) { return $specLate }
-        Invoke-Button $detailLate
-        return Require-Button -ProcessId $ProcessId -ExactNames $spectrum -TimeoutMs 5000
+    Invoke-ToggleControl $target 180
+    if (-not (Close-DialogIfPresent $ProcessId)) {
+        throw 'Failed to close Settings dialog after enabling spectrogram'
     }
-    return Require-Button -ProcessId $ProcessId -ExactNames $spectrum -TimeoutMs 1000
+    Start-Sleep -Milliseconds 900
 }
 
 function Expand-ManualTools([int]$ProcessId) {
@@ -986,8 +997,7 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
             Assert-ProcessAlive $proc 'Step 4'
             $songBtn = Require-Button -ProcessId $proc.Id -ExactNames @($songLabel) -TimeoutMs 6000
             Invoke-Button $songBtn 600
-            $specBtn = Require-SpectrumButton $proc.Id
-            Invoke-Button $specBtn 900
+            Enable-SongSpectrogram $proc.Id
             $playBtn = Require-Button -ProcessId $proc.Id -ExactNames $PlayNames -TimeoutMs 5000
             $timeBefore = Read-PlaybackSeconds $proc.Id
 
@@ -1200,7 +1210,7 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
             $exportBtn = Require-Button -ProcessId $proc.Id -ExactNames $ExportNames -TimeoutMs 4000
             Invoke-Button $exportBtn 500
             $exportedBack = Require-Button -ProcessId $proc.Id -ExactNames $BackNames -TimeoutMs 25000
-            $exportedSpec = Require-SpectrumButton $proc.Id
+            $exportedStage = Require-SongStage $proc.Id
             $stemsDirs = @(Get-ChildItem -LiteralPath $ProjectsRoot -Directory | Where-Object {
                 ($_.Name -ne 'synthetic-qa-song') -and ($_.Name -ne 'retake-qa-song') -and (Test-Path -LiteralPath (Join-Path $_.FullName 'stems.json'))
             })
@@ -1222,7 +1232,7 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
                 }
                 $stemsOk = ($partCount -gt 0) -and ($goodParts -eq $partCount)
             }
-            $beatOk = ($null -ne $exportedBack) -and ($null -ne $exportedSpec) -and $stemsOk -and $beatPlayed
+            $beatOk = ($null -ne $exportedBack) -and ($null -ne $exportedStage) -and $stemsOk -and $beatPlayed
             Record-Result '8. Beat Workbench Play/Edit & Export to Song (P0-3)' $beatOk ("beatTime='{0}'->'{1}' edited='{2}' pause={3} pauseAfterEdit={4} exportedParts={5} stemsSchemaOk={6}" -f $beatBefore, $beatTime, $beatEdited, ($null -ne $beatPause), ($null -ne $beatStillPlays), $partCount, $stemsOk)
         }
         catch {

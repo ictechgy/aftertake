@@ -160,7 +160,7 @@ public sealed partial class MainWindow
         ResetSongShell();
         _timeline.Detach();
         _contentHost.Children.Clear();
-        _slotLabel = null; _meterL = null; _meterR = null; _statusLabel = null;
+        _slotLabel = null; _meterL = null; _meterR = null; _statusLabel = null; _footerPanel = null;
         var page = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush") };
         foreach (var height in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             page.RowDefinitions.Add(new RowDefinition { Height = height });

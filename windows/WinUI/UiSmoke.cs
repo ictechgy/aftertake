@@ -845,7 +845,7 @@ public sealed partial class MainWindow
         Must(Heard() == Fixes()[0]!["slot"]!.GetValue<int>() && !_state!["audio"]!["hearing_removed"]!.GetValue<bool>(), $"{look}: a press on the first fix's name plays slot {Heard()}");
         await SmokePress(l => l.Wave, true);
         Must(Heard() == 0, $"{look}: a press on 원본 plays slot {Heard()}");
-        Press(Find<Button>("FoldTakes"));
+        await SmokePress(l => l.TakeHeaderRect, true);
         await SmokeUntil(() => Folds("takes_folded") && _timeline.Layout?.TakeCount == 1, $"{look}: the fixes did not fold to the one compared");
         await SmokeSettle();
         await SmokePress(l => l.TakeHeaderRect, true);
@@ -856,14 +856,14 @@ public sealed partial class MainWindow
         await SmokePress(l => l.LyricsLane, false, 5.4);
         await SmokeUntil(() => _core.TrySnapshot(out var now) && Math.Abs(now.Time - 5) < 0.02, $"{look}: a press on a lyric line does not go to its start");
 
-        // the notes: folded with the button, unfolded at their header, another part, a note picked and marked
-        Press(Find<Button>("Notes"));
+        // the notes: folded and unfolded at their header, another part, a note picked and marked
+        await SmokePress(l => l.NotesHeader, true);
         await SmokeUntil(() => !Folds("notes_shown") && _timeline.Layout is { ShowNotes: false, NotesFoldLane.Shown: true }, $"{look}: the notes did not fold");
         await SmokeSettle();
         await SmokePress(l => l.NotesHeader, true);
         await SmokeUntil(() => Folds("notes_shown") && _timeline.Layout is { ShowNotes: true }, $"{look}: the notes did not unfold at their header");
         await SmokeSettle();
-        Must(Found<Button>("NotePart"), $"{look}: two parts have notes, and none can be chosen");
+        Must((_state?["melody"]?["tracks"] as JsonArray)?.Count > 1, $"{look}: two parts have notes, and none can be chosen");
         await Safe(() => ChangeSong(() => _core.SetNotePart("bass")));
         await SmokeDrawn(look, "Notes");
         Must(_state!["folds"]!["note_part"]!.GetValue<string>() == "bass", $"{look}: the bass's notes are not shown");

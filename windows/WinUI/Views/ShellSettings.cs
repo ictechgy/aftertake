@@ -278,6 +278,7 @@ public sealed partial class MainWindow
                 IsOn = spectrumOn, OnContent = "", OffContent = "", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center
             };
             AutomationProperties.SetName(spectrumToggle, T("스펙트로그램 보기"));
+            AutomationProperties.SetAutomationId(spectrumToggle, "SpectrumToggle");
             spectrumToggle.Toggled += (_, _) =>
             {
                 if (syncing) return;
@@ -330,7 +331,7 @@ public sealed partial class MainWindow
             menu.Items.Add(MenuItem(T("휴대폰 앱 연결 준비 중"), ShowLinkAsync, "Phone"));
             menu.Items.Add(MenuItem(T("폴더 열기"), OpenOutputFolderAsync));
             menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(MenuItem(T("사용법 보기"), () => { StartTour(false, true); return Task.CompletedTask; }));
+            menu.Items.Add(MenuItem(T("사용법 보기"), () => { StartTour(false, true); return Task.CompletedTask; }, "ReplaySong"));
             menu.Items.Add(MenuItem(T("단축키"), () => ShortcutsDialog.ShowAsync(this), "Shortcuts"));
             menu.Items.Add(MenuItem(T("릴리즈 노트"), () => ReleaseNotesDialog.ShowAsync(this), "ReleaseNotes"));
             menu.Items.Add(MenuItem(T("이용 안내 · 모델 고지"), ShowNoticesAsync, "Notices"));

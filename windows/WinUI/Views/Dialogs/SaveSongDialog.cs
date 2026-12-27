@@ -104,16 +104,13 @@ internal static class SaveSongDialog
                 if (checklistBtn is not null) checklistBtn.IsEnabled = true;
             }
         };
-        var head = Across(8,
-            (Label(T("고친 곡 저장하기"), 17, true), -1),
-            (checklistBtn, 0));
-
         var intro = Label(chosenCount > 0
             ? T("마커에서 고른 수정 %lld곳을 원곡과 자연스럽게 합친 뒤 새 파일로 저장해요. 원본 오디오는 바뀌지 않아요.", chosenCount)
             : T("원곡에 아래 전체 다듬기와 음량을 적용해 새 파일로 저장해요. 원본 오디오는 바뀌지 않아요."), 12.5, color: "AfterTakeSubBrush");
+        checklistBtn.VerticalAlignment = VerticalAlignment.Top;
+        var head = Across(12, (intro, -1), (checklistBtn, 0));
 
-        var content = Column(12, head, intro, checklistHost);
-        content.MinWidth = 460;
+        var content = Column(12, head, checklistHost);
 
         if (missingBlocked)
         {
@@ -123,12 +120,17 @@ internal static class SaveSongDialog
         }
 
         ContentDialog? dialog = null;
+        int chosen = 0;
+        Button cancelBtn = OutlineButton(T("취소"), () => { chosen = 0; dialog?.Hide(); });
+        Button previewBtn = OutlineButton(T("앱 안에서 먼저 들어보기"), () => { chosen = 2; dialog?.Hide(); });
+        Button saveBtn = PrimaryButton(T("이 폴더에 저장"), () => { chosen = 1; dialog?.Hide(); });
+        cancelBtn.MinHeight = previewBtn.MinHeight = saveBtn.MinHeight = 34;
+
         void RefreshButtons()
         {
-            if (dialog is null) return;
             bool blocked = missingBlocked || (staleBlocked && !allowStale);
-            dialog.IsPrimaryButtonEnabled = !blocked;
-            dialog.IsSecondaryButtonEnabled = !blocked;
+            saveBtn.IsEnabled = !blocked;
+            previewBtn.IsEnabled = !blocked;
         }
 
         if (staleBlocked)
@@ -254,22 +256,37 @@ internal static class SaveSongDialog
             Across(8, (Column(2, folderTitle, folderPath), -1), (changeFolder, 0)),
             Label(T("고른 폴더 안에 새 폴더(%@-날짜)를 만들어 오디오, 가사, 작업 기록을 함께 저장해요.", songTitle), 11.5, color: "AfterTakeSubBrush")), 12));
 
+        var footer = new Border
+        {
+            BorderBrush = Ui.Brush("AfterTakeHairlineBrush"),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(0, 14, 0, 0),
+            Margin = new Thickness(0, 12, 0, 0),
+            Child = Across(8, (cancelBtn, 0), (new Border(), -1), (Row(8, previewBtn, saveBtn), 0)),
+        };
+        var outer = new Grid { MinWidth = 480 };
+        outer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var scroll = new ScrollViewer { Content = content, MaxHeight = 500, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Grid.SetRow(scroll, 0);
+        Grid.SetRow(footer, 1);
+        outer.Children.Add(scroll);
+        outer.Children.Add(footer);
+
         dialog = new ContentDialog
         {
             Title = T("고친 곡 저장하기"),
-            Content = new ScrollViewer { Content = content, MaxHeight = 560 },
-            PrimaryButtonText = T("이 폴더에 저장"),
-            SecondaryButtonText = T("앱 안에서 먼저 들어보기"),
-            CloseButtonText = T("취소"),
-            DefaultButton = ContentDialogButton.Primary,
+            Content = outer,
         };
+        dialog.Resources["ContentDialogMaxWidth"] = 620.0;
+        dialog.Opened += (_, _) => { if (saveBtn.IsEnabled) saveBtn.Focus(FocusState.Programmatic); };
         RefreshButtons();
 
-        ContentDialogResult answer = await host.ShowDialogAsync(dialog);
+        await host.ShowDialogAsync(dialog);
         IReadOnlyList<JsonObject>? approvedStale = allowStale ? approvedStaleItems : null;
-        if (answer == ContentDialogResult.Primary)
+        if (chosen == 1)
             return new SaveSongOutcome(true, false, selectedFolder, allowStale, initialSettings, draft, originalDiffers, approvedStale);
-        if (answer == ContentDialogResult.Secondary)
+        if (chosen == 2)
             return new SaveSongOutcome(false, true, null, allowStale, initialSettings, draft, originalDiffers, approvedStale);
         return null;
     }
