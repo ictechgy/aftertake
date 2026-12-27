@@ -490,7 +490,7 @@ def check_release_notes(root: Path) -> Problems:
     return found
 
 
-def _extract_brace_block(text: str, pattern: str) -> str:
+def _extract_brace_block(text: str, pattern: str, nested_block_comments: bool = True) -> str:
     """Return the content inside the first { ... } after regex pattern (comments/strings ignored for braces)."""
     match = re.search(pattern, text, re.S)
     if match is None:
@@ -507,16 +507,20 @@ def _extract_brace_block(text: str, pattern: str) -> str:
             i = n if nl < 0 else nl + 1
             continue
         if ch == "/" and nxt == "*":
-            depth_c, i = 1, i + 2
-            while i < n and depth_c > 0:
-                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
-                    depth_c += 1
-                    i += 2
-                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    depth_c -= 1
-                    i += 2
-                else:
-                    i += 1
+            if nested_block_comments:
+                depth_c, i = 1, i + 2
+                while i < n and depth_c > 0:
+                    if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                        depth_c += 1
+                        i += 2
+                    elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                        depth_c -= 1
+                        i += 2
+                    else:
+                        i += 1
+            else:
+                end = text.find("*/", i + 2)
+                i = n if end < 0 else end + 2
             continue
         if ch == "@" and nxt == '"':
             i += 2
@@ -576,7 +580,7 @@ def _mask_layout_code(block: str, lang: str) -> str:
             continue
         if ch == "/" and nxt == "*":
             start = i
-            if lang == "swift":
+            if lang in ("swift", "rust"):
                 depth_c, i = 1, i + 2
                 while i < n and depth_c > 0:
                     if block.startswith("/*", i):
@@ -679,12 +683,28 @@ def _record_layout_const(name: str, rhs: str, values: dict[str, float], non_nume
         values.pop(name, None)
 
 
+_SWIFT_DECL_START = re.compile(
+    r"^(?:@|#|static\b|let\b|var\b|private\b|internal\b|public\b|fileprivate\b|open\b|func\b|enum\b|struct\b|class\b|typealias\b|init\b|deinit\b|subscript\b|case\b|nonisolated\b|mutating\b|override\b|final\b|lazy\b|weak\b|unowned\b|indirect\b|actor\b|protocol\b|extension\b|\})"
+)
+_SWIFT_CONT_END = re.compile(r"(?:[=+\-*/%&|^<>?:.,(\[]|->)\Z")
+
+
 def _parse_swift_layout_consts(block: str) -> tuple[dict[str, float], dict[str, str]]:
     values: dict[str, float] = {}
     non_numeric: dict[str, str] = {}
     masked = _mask_layout_code(block, "swift")
-    for stmt in re.split(r"[\n;]+", masked):
-        m = re.fullmatch(r"\s*(?:(?:private|internal|public|fileprivate)\s+)?static\s+let\s+(\w+)\s*(?::\s*CGFloat)?\s*=\s*(.+?)\s*", stmt)
+    stmts: list[str] = []
+    for chunk in masked.split(";"):
+        for raw_line in chunk.split("\n"):
+            line = raw_line.strip()
+            if not line:
+                continue
+            if stmts and (not _SWIFT_DECL_START.match(line) or _SWIFT_CONT_END.search(stmts[-1])):
+                stmts[-1] = f"{stmts[-1]} {line}"
+            else:
+                stmts.append(line)
+    for stmt in stmts:
+        m = re.fullmatch(r"(?:(?:private|internal|public|fileprivate)\s+)?static\s+let\s+(\w+)\s*(?::\s*CGFloat)?\s*=\s*(.+?)", stmt)
         if m:
             _record_layout_const(m.group(1), m.group(2), values, non_numeric)
     return values, non_numeric
@@ -767,7 +787,7 @@ def check_timeline_layout_constants(root: Path, parity_cfg: dict) -> Problems:
         if not found.need((root / rel).is_file(), f"timeline-layout: missing {rel}"):
             continue
         try:
-            blocks[lang] = _extract_brace_block(read(root, rel), patterns[lang])
+            blocks[lang] = _extract_brace_block(read(root, rel), patterns[lang], nested_block_comments=(lang in ("swift", "rust")))
         except LookupError as exc:
             found.append(f"timeline-layout: {rel}: {exc}")
     if len(blocks) != 3:

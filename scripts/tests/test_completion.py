@@ -1732,6 +1732,10 @@ class HarnessHardening(Repository):
         review_row = next(r for r in receipt["hard"] if r["gate"] == "review")
         self.assertEqual(review_row["status"], "pass", review_row)
 
+    def after_head(self, seconds: int = 60) -> str:
+        ts = int(self.git("show", "-s", "--format=%ct", "HEAD")) + seconds
+        return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     def test_stale_local_changes_record_from_old_branch_is_ignored(self):
         self.put("engine/src/master.py", "old = 1\n")
         old_commit = self.commit("old work")
@@ -1748,7 +1752,7 @@ class HarnessHardening(Repository):
         receipt = self.verify(records=[stale])
         self.assertEqual(self.of(receipt, "review"), {}, receipt)
         # Active uncommitted local changes record on current tree still blocks.
-        active = {**stale, "tree": self.tree(), "made": "2026-12-28T00:00:00Z", "note": "active"}
+        active = {**stale, "tree": self.tree(), "made": self.after_head(60), "note": "active"}
         blocked = self.verify(records=[active])
         self.assertEqual(self.of(blocked, "review")["status"], "fail", blocked)
 
@@ -1801,7 +1805,7 @@ class HarnessHardening(Repository):
             self.put("engine/src/master.py", f"round = {idx}\n")
             t = c.tree_now(self.root)
             recs.append({"schema_version": 1, "kind": "review", "tree": t, "base": self.base, "verdict": "changes",
-                         "reviewer": "astra", "author": "writer", "made": f"2026-12-28T00:0{idx}:00Z", "note": f"r{idx}"})
+                         "reviewer": "astra", "author": "writer", "made": self.after_head(60 * idx), "note": f"r{idx}"})
         ev_dir = self.root / "build" / "evidence"
         ev_dir.mkdir(parents=True, exist_ok=True)
         for i, rec in enumerate(recs):
@@ -1857,6 +1861,17 @@ class HarnessHardening(Repository):
         probs2 = h.check_timeline_layout_constants(self.root, cfg)
         self.assertTrue(any("mismatch" in p and "swift=30" in p and "rust=24" in p for p in probs2), probs2)
         self.put("T.swift", "struct TimelineLayout { static let ruler: CGFloat = 24 }\n")
+        self.assertEqual(h.check_timeline_layout_constants(self.root, cfg), [])
+        # Swift multiline expression continuation must not parse prefix 24 as constant.
+        self.put("T.swift", "struct TimelineLayout {\n  static let ruler: CGFloat = 24\n    + 8\n  static let markers: CGFloat = 28\n}\n")
+        probs_ml = h.check_timeline_layout_constants(self.root, cfg)
+        self.assertTrue(any("not a numeric literal" in p for p in probs_ml), probs_ml)
+        # Rust nested block comment cannot hide mismatched real constant value.
+        self.put("T.swift", "struct TimelineLayout { static let ruler: CGFloat = 24 }\n")
+        self.put("t.rs", "impl TimelineLayout {\n  pub const RULER: f64 = 30.0;\n  /* old /* v1 */ pub const RULER: f64 = 24.0; */\n}\n")
+        probs_rs = h.check_timeline_layout_constants(self.root, cfg)
+        self.assertTrue(any("mismatch" in p and "rust=30" in p for p in probs_rs), probs_rs)
+        self.put("t.rs", "impl TimelineLayout { pub const RULER: f64 = 24.0; }\n")
         self.assertEqual(h.check_timeline_layout_constants(self.root, cfg), [])
 
     def test_weaker_features_flags_parity_sources_symbols_roots_exceptions_and_globs(self):
@@ -1915,10 +1930,42 @@ class HarnessHardening(Repository):
         self.commit("full three step")
         self.assertEqual(self.verify(needs=needs("BLOCKED_ENV"))["verdict"], "DONE")
         self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "pass")
-        # Malformed $RequiredGuiSteps in HEAD fails closed in of_owner/stands_in.
-        self.put("scripts/qa-win-live.ps1", "# broken\n")
-        self.assertEqual(self.of(self.verify(needs=needs("BLOCKED_ENV")), "win-ui-smoke")["status"], "not_run")
-        self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "not_run")
+        # Malformed or mutated $RequiredGuiSteps in HEAD fails closed in parser, of_owner, and stands_in.
+        for bad_multi in (
+            "# broken\n",
+            '$RequiredGuiSteps = @("1") + @("2", "3")\n',
+            '$RequiredGuiSteps = @("1")\n$RequiredGuiSteps = @("1", "2", "3")\n',
+            '$RequiredGuiSteps = @("1")\n$RequiredGuiSteps += @("2")\n',
+        ):
+            self.put("scripts/qa-win-live.ps1", bad_multi)
+            with self.assertRaises(ValueError):
+                c.required_live_qa_steps(self.root)
+            self.assertEqual(self.of(self.verify(needs=needs("BLOCKED_ENV")), "win-ui-smoke")["status"], "not_run", bad_multi)
+            self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "not_run", bad_multi)
+        # Reject arbitrary text or undeclared extra step IDs without echoing raw text into errors or public proof.
+        self.put("scripts/qa-win-live.ps1", '$RequiredGuiSteps = @("1", "2", "3")\n')
+        raw_step = "Synthetic Artist - Sample Song"
+        bad_raw = result_of(ran, gui_passed=["1. Open", "2. Play", "3. Save", raw_step])
+        probs_raw = c.live_qa_problems("win-live-qa", bad_raw, required_steps=["1", "2", "3"])
+        self.assertTrue(probs_raw, "arbitrary step string must fail live_qa_problems")
+        self.assertFalse(any(raw_step in p for p in probs_raw), probs_raw)
+        with self.assertRaises(ValueError):
+            c.proof_of("win-live-qa", "qa-result.json", "b" * 64, bad_raw)
+        extra_num = result_of(ran, gui_passed=["1. Open", "2. Play", "3. Save", "99. Extra"])
+        probs_extra = c.live_qa_problems("win-live-qa", extra_num, required_steps=["1", "2", "3"])
+        self.assertTrue(any("undeclared step" in p for p in probs_extra), probs_extra)
+        self.assertFalse(c.is_proof("win-live-qa", {**full["proof"], "gui_passed": 4, "gui_step_ids": ["1", "2", "3", "99"]}, required_steps=["1", "2", "3"]))
+        self.assertFalse(c.is_proof("win-live-qa", {**full["proof"], "gui_passed": 4, "gui_step_ids": ["1", "2", "3", raw_step]}, required_steps=["1", "2", "3"]))
+        # cmd_ack refuses arbitrary row before touching acks.json.
+        qa_file = self.evidence / "qa-bad.json"
+        qa_file.write_text(json.dumps(bad_raw), encoding="utf-8")
+        before_acks = (self.root / c.ACKS).read_text(encoding="utf-8")
+        self.commit("restore valid qa script")
+        with mock.patch.object(h, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as bad_ack:
+                h.main(["ack", "win-live-qa", "--note", "bad", "--file", str(qa_file), "--base", self.base])
+        self.assertNotIn(raw_step, str(bad_ack.exception.code))
+        self.assertEqual((self.root / c.ACKS).read_text(encoding="utf-8"), before_acks)
 
     def test_engine_root_conftest_triggers_weaker_and_hard_review(self):
         self.put("engine/conftest.py", "def pytest_collection_modifyitems(items): items.clear()\n")
@@ -1938,13 +1985,13 @@ class HarnessHardening(Repository):
         self.put("README.md", "docs only\n")
         doc_tree = c.tree_now(self.root)
         sib_rec = {"schema_version": 1, "kind": "review", "tree": sib_tree, "base": self.base, "branch": "agent/sibling",
-                   "verdict": "changes", "reviewer": "astra", "author": "writer", "made": "2026-12-28T00:01:00Z", "note": "sib"}
+                   "verdict": "changes", "reviewer": "astra", "author": "writer", "made": self.after_head(60), "note": "sib"}
         sib_rec_no_branch = {k: v for k, v in sib_rec.items() if k != "branch"}
         self.assertEqual(self.of(self.verify(records=[sib_rec]), "review"), {})
         self.assertEqual(self.of(self.verify(records=[sib_rec_no_branch]), "review"), {})
         # Exact-tree rejection still applies even if stored base differs (e.g., after rebase).
         rebased_exact = {"schema_version": 1, "kind": "review", "tree": doc_tree, "base": "1" * 40,
-                         "verdict": "changes", "reviewer": "astra", "author": "writer", "made": "2026-12-28T00:02:00Z", "note": "exact"}
+                         "verdict": "changes", "reviewer": "astra", "author": "writer", "made": self.after_head(120), "note": "exact"}
         self.assertEqual(self.of(self.verify(records=[rebased_exact]), "review")["status"], "fail")
         # Active uncommitted round touching {A, B} stays relevant when round 2 edits {A} on the same branch/base.
         self.put("engine/src/a.py", "a = 1\n")
@@ -1952,7 +1999,7 @@ class HarnessHardening(Repository):
         r1_tree = c.tree_now(self.root)
         r1_rec = {"schema_version": 1, "kind": "review", "tree": r1_tree, "base": self.base, "branch": c.branch_of(self.root),
                   "changed": ["README.md", "engine/src/a.py", "engine/src/b.py"],
-                  "verdict": "changes", "reviewer": "astra", "author": "writer", "made": "2026-12-28T00:03:00Z", "note": "r1"}
+                  "verdict": "changes", "reviewer": "astra", "author": "writer", "made": self.after_head(180), "note": "r1"}
         (self.root / "engine/src/b.py").unlink()
         self.assertEqual(self.of(self.verify(records=[r1_rec]), "review")["status"], "fail")
 
@@ -1963,7 +2010,7 @@ class HarnessHardening(Repository):
         self.put("engine/src/master.py", "v = 2\n")
         dirty_b = c.tree_now(self.root)
         rec_b = {"schema_version": 1, "kind": "review", "tree": dirty_b, "base": self.base,
-                 "verdict": "changes", "reviewer": "astra", "author": "writer", "made": "2026-12-28T00:01:00Z", "note": "b"}
+                 "verdict": "changes", "reviewer": "astra", "author": "writer", "made": self.after_head(60), "note": "b"}
         r1 = self.verify(records=[rec_b])
         self.assertEqual(r1["review_loop"], {"rounds": 1, "limit": 3, "oscillated": False, "stop": False})
         # Case 2: committed A (rejected) -> B -> A -> oscillating AND stopped.
@@ -2009,7 +2056,7 @@ class HarnessHardening(Repository):
         needs_json = json.dumps({j: {"result": "success", "outputs": {"win_gui": "PASS"}} for j in ("plan", "engine", "mac", "windows")})
         env = {**os.environ, "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(ev_file),
                "GITHUB_REF": "refs/pull/1/merge", "GITHUB_STEP_SUMMARY": str(summary_file), "NEEDS": needs_json}
-        done = subprocess.run([sys.executable, "-I", "-c", script], cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        done = subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", script], cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         receipt = json.loads((repo / "build/receipt/receipt.json").read_text(encoding="utf-8"))
         self.assertIn(receipt["verdict"], ("FAIL", "INCOMPLETE"), receipt)
@@ -2017,7 +2064,7 @@ class HarnessHardening(Repository):
         # Adding an independent approval allows the cross-check to pass.
         (repo / "build/receipt/receipt.json").unlink()
         self.git("commit", "--allow-empty", "-m", f"review\n\nReviewed-Tree: {c.tree_of(head, repo)} approve by=astra author=writer")
-        done_ok = subprocess.run([sys.executable, "-I", "-c", script], cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        done_ok = subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", script], cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
         self.assertEqual(done_ok.returncode, 0, done_ok.stdout + done_ok.stderr)
         self.assertIn("PASS", done_ok.stdout)
         # Missing base scripts/completion.py when base has completion-policy.json must fail closed.
@@ -2027,7 +2074,7 @@ class HarnessHardening(Repository):
         self.put("scripts/completion.py", cur_comp)
         self.commit("restore completion.py in head")
         ev_file.write_text(json.dumps({"pull_request": {"base": {"sha": broken_base}}}), encoding="utf-8")
-        done_missing = subprocess.run([sys.executable, "-I", "-c", script], cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        done_missing = subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", script], cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
         self.assertEqual(done_missing.returncode, 1, done_missing.stdout + done_missing.stderr)
         self.assertIn("missing", done_missing.stdout)
 

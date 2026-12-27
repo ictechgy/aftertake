@@ -1384,6 +1384,9 @@ NOT_PASSED = ("gui_failed", "gui_skipped", "gui_missing")
 NONE_OF = (*NOT_PASSED, "crash_log_lines")
 
 
+_STEP_ID = re.compile(r"^[0-9]+[A-Za-z0-9_-]{0,15}\Z")
+
+
 def live_qa_problems(gate: str, result: object, required_steps: Iterable[str] = ()) -> list[str]:
     """Why a qa-result.json is no pass for a gate. Its status alone is a word: what it counted has to say the same."""
     if not isinstance(result, dict) or result.get("kind") != "qa-win-live":
@@ -1395,15 +1398,20 @@ def live_qa_problems(gate: str, result: object, required_steps: Iterable[str] = 
         found.append("gui_passed names no step that passed, or one without a name")
     else:
         ids = [step.split(".", 1)[0].strip() for step in passed]
+        if any(not _STEP_ID.fullmatch(sid) for sid in ids):
+            found.append("gui_passed contains an invalid step id")
         counts = collections.Counter(ids)
-        dups = sorted(sid for sid, n in counts.items() if n > 1)
+        dups = sorted(sid for sid, n in counts.items() if n > 1 and _STEP_ID.fullmatch(sid))
         if dups:
             found.append(f"gui_passed repeats step id(s): {', '.join(dups)}")
-        req = [s for s in required_steps if str(s).strip()]
+        req = [str(s).strip() for s in required_steps if str(s).strip()]
         if req:
             missing = sorted(set(req) - set(counts))
             if missing:
                 found.append(f"gui_passed is missing required step(s): {', '.join(missing)}")
+            extra = set(counts) - set(req)
+            if extra:
+                found.append(f"gui_passed contains {len(extra)} undeclared step(s) outside $RequiredGuiSteps")
     found += [f"{key} is {show(result.get(key))}, and not an empty list" for key in NOT_PASSED if result.get(key) != []]
     if result.get("git_dirty") is not False:
         found.append("the bundle was made with changes that are in no commit, or does not say")
@@ -1413,10 +1421,14 @@ def live_qa_problems(gate: str, result: object, required_steps: Iterable[str] = 
     return found
 
 
-def _strip_ps_comments(text: str) -> str:
-    """Replace PowerShell comments (<#...#> and #...) outside quotes with spaces while preserving newlines."""
+def _strip_ps_comments(text: str, mask_strings: bool = False) -> str:
+    """Replace PowerShell comments (<#...#> and #...) outside quotes (and optionally strings) with spaces while preserving newlines."""
     out: list[str] = []
     i, n = 0, len(text)
+
+    def emit_string(start: int, stop: int) -> None:
+        out.append("".join("\n" if c == "\n" else " " for c in text[start:stop]) if mask_strings else text[start:stop])
+
     while i < n:
         ch = text[i]
         if ch == "<" and i + 1 < n and text[i + 1] == "#":
@@ -1442,7 +1454,7 @@ def _strip_ps_comments(text: str) -> str:
                     i += 1
                     break
                 i += 1
-            out.append(text[start:i])
+            emit_string(start, i)
             continue
         if ch == '"':
             start = i
@@ -1458,7 +1470,7 @@ def _strip_ps_comments(text: str) -> str:
                     i += 1
                     break
                 i += 1
-            out.append(text[start:i])
+            emit_string(start, i)
             continue
         out.append(ch)
         i += 1
@@ -1466,7 +1478,7 @@ def _strip_ps_comments(text: str) -> str:
 
 
 def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> Optional[list[str]]:
-    """Strictly parse $RequiredGuiSteps from scripts/qa-win-live.ps1 (None only when the script is absent)."""
+    """Strictly parse a single $RequiredGuiSteps = @(...) literal declaration from scripts/qa-win-live.ps1 (None only when absent)."""
     rel = "scripts/qa-win-live.ps1"
     if tree is not None:
         text = text_at(tree, rel, root)
@@ -1477,11 +1489,25 @@ def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> Optional[l
         if not path.is_file():
             return None
         text = path.read_text(encoding="utf-8-sig")
-    cleaned = _strip_ps_comments(text.lstrip("\ufeff"))
-    match = re.search(r"(?m)^\s*\$RequiredGuiSteps\s*=\s*@\(", cleaned)
-    if match is None:
+    raw = text.lstrip("\ufeff")
+    cleaned = _strip_ps_comments(raw, mask_strings=False)
+    masked = _strip_ps_comments(raw, mask_strings=True)
+    if re.search(r"(?i)\b(?:Set-Variable|sv|set)\b[^\n]*\bRequiredGuiSteps\b", cleaned):
+        raise ValueError(f"{rel}: $RequiredGuiSteps cannot be set via Set-Variable")
+    assignments = list(re.finditer(r"(?i)\$(?:(?:script|global|local|private):)?RequiredGuiSteps\s*(?:[+\-*/%]?=(?!=)|\.(?:Add|AddRange|Insert|Clear)\s*\()", masked))
+    if not assignments:
         raise ValueError(f"{rel}: $RequiredGuiSteps declaration not found")
-    i, n = match.end(), len(cleaned)
+    if len(assignments) > 1:
+        raise ValueError(f"{rel}: multiple or mutated $RequiredGuiSteps assignments are not supported")
+    assign = assignments[0]
+    if not re.search(r"(?:^|[\n;])[ \t]*\Z", cleaned[:assign.start()]):
+        raise ValueError(f"{rel}: $RequiredGuiSteps must be declared at statement start")
+    if not assign.group(0).rstrip().endswith("=") or assign.group(0).rstrip().endswith(("+", "-", "*", "/", "%")):
+        raise ValueError(f"{rel}: $RequiredGuiSteps must use a plain '=' assignment")
+    arr_open = re.match(r"[ \t]*@\(", cleaned[assign.end():])
+    if arr_open is None:
+        raise ValueError(f"{rel}: $RequiredGuiSteps must be assigned an @(...) array literal")
+    i, n = assign.end() + arr_open.end(), len(cleaned)
     items: list[str] = []
     expect_item = True
     closed = False
@@ -1522,6 +1548,8 @@ def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> Optional[l
             val = "".join(chars).strip()
             if not val:
                 raise ValueError(f"{rel}: $RequiredGuiSteps contains a blank step id")
+            if not _STEP_ID.fullmatch(val):
+                raise ValueError(f"{rel}: $RequiredGuiSteps contains an invalid step id")
             items.append(val)
             expect_item = False
         else:
@@ -1531,6 +1559,9 @@ def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> Optional[l
             expect_item = True
     if not closed:
         raise ValueError(f"{rel}: $RequiredGuiSteps declaration is unclosed")
+    tail = re.split(r"[\n;]", cleaned[i + 1:], maxsplit=1)[0]
+    if tail.strip():
+        raise ValueError(f"{rel}: unsupported trailing expression after $RequiredGuiSteps array literal")
     if not items:
         raise ValueError(f"{rel}: $RequiredGuiSteps is empty")
     if len(set(items)) != len(items):
@@ -1541,9 +1572,12 @@ def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> Optional[l
 def proof_of(gate: str, name: str, sha: str, result: dict) -> dict:
     """What `ack --file` writes down of a result that passed. acks.json is public: hashes and counts, and none of the names, paths
     and rows that are in the file."""
+    step_ids = sorted({step.split(".", 1)[0].strip() for step in result["gui_passed"]})
+    if not step_ids or any(not _STEP_ID.fullmatch(sid) for sid in step_ids):
+        raise ValueError("gui_passed contains invalid step id")
     return {"file": name, "qa_sha256": sha, "commit": result["git_commit"], "exe_sha256": result["exe_sha256"], "app_sha256": result["app_sha256"],
             **{key: result[key] for key in LIVE_QA.get(gate, ("gui_status",))}, **{key: len(result[key]) for key in ("gui_passed", *NOT_PASSED)},
-            "gui_step_ids": sorted({step.split(".", 1)[0].strip() for step in result["gui_passed"]}),
+            "gui_step_ids": step_ids,
             "crash_log_lines": result["crash_log_lines"]}
 
 
@@ -1559,7 +1593,7 @@ def is_proof(gate: str, proof: object, required_steps: Optional[Iterable[str]] =
         return False
     if "gui_step_ids" in proof:
         ids = proof["gui_step_ids"]
-        if not (isinstance(ids, list) and all(isinstance(s, str) and s == s.strip() and bool(s) for s in ids)):
+        if not (isinstance(ids, list) and all(isinstance(s, str) and bool(_STEP_ID.fullmatch(s)) for s in ids)):
             return False
         if len(set(ids)) != len(ids) or len(ids) != counts["gui_passed"]:
             return False
@@ -1567,7 +1601,7 @@ def is_proof(gate: str, proof: object, required_steps: Optional[Iterable[str]] =
         req = [str(s).strip() for s in required_steps if str(s).strip()]
         if not req or "gui_step_ids" not in proof:
             return False
-        if not (set(req) <= set(proof["gui_step_ids"])):
+        if set(proof["gui_step_ids"]) != set(req):
             return False
     return True
 
