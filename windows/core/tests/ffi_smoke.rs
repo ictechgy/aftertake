@@ -3036,3 +3036,159 @@ fn closed_link_rearchive_rotates_token_and_blocks_stale_unarchive_retry() {
     assert_eq!(after_json["archived_candidates"], json!([cand_b]), "stale retry must not undo closed re-archive: {after_json}");
     unsafe { aftertake_core_destroy(h1) };
 }
+
+#[test]
+fn detached_and_live_renders_skip_replaced_or_duplicated_mark_and_keep_archived_wav() {
+    let Some(py) = python() else { return };
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let wait_done = |h: *mut AfterTakeCoreHandle, expect_min: usize| -> Vec<Value> {
+        let mut done = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while (done.len() < expect_min || ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() > 0)
+            && Instant::now() < deadline
+        {
+            for ev in events(h) {
+                if ev["type"] == "engine_done" && ev["app"] == "render" {
+                    done.push(ev);
+                }
+            }
+            if done.len() < expect_min || ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() > 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" {
+                done.push(ev);
+            }
+        }
+        done
+    };
+
+    // 1. Detached queue cases: replace-other, adopt, duplicate.
+    for case in ["replace-other", "adopt", "duplicate"] {
+        let dir = TempDir::new(&format!("r10-detach-{case}"));
+        let root = &dir.0;
+        make_project(root);
+        let config = CString::new(
+            json!({"output":"headless","engine_program":py,"engine_args":[&fake,"--render-delay-ms","180","--render-write-candidate"],"poll_ms":0})
+                .to_string(),
+        )
+        .unwrap();
+        let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+        let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+        let cand_b = format!("cards-{b}");
+        ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.52,"render":true}));
+        assert_eq!(wait_done(h, 1).len(), 1);
+        let wav_b = root.join("candidates").join(format!("{cand_b}.wav"));
+        assert!(wav_b.exists());
+        ok(h, json!({"type":"Archive","ids":[cand_b]}));
+        ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.64,"render":true}));
+        ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.83,"render":true}));
+        assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"], json!(2));
+        ok(h, json!({"type":"CloseProject"}));
+
+        if case == "duplicate" {
+            let mut disk: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+            let mut dup = disk["marks"].as_array().unwrap().iter().find(|m| m["id"] == b).unwrap().clone();
+            dup["start"] = json!(1.6);
+            dup["end"] = json!(1.7);
+            dup["kind"] = json!("other");
+            disk["marks"].as_array_mut().unwrap().insert(0, dup);
+            std::fs::write(root.join("marks.json"), serde_json::to_vec(&disk).unwrap()).unwrap();
+        } else {
+            let req = serde_json::from_value(json!({
+                "client_id": "phone",
+                "ops": [
+                    {"op_id": "del-b", "type": "delete_mark", "mark_id": b},
+                    {"op_id": "add-b", "type": "add_mark", "mark_id": b, "start": 1.6, "end": 1.7, "kind": "other", "note": "replacement"}
+                ]
+            }))
+            .unwrap();
+            let resp = aftertake_core::link::ops::apply_closed(root, &req).unwrap().unwrap();
+            assert_eq!(resp.receipts.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["applied", "applied"]);
+        }
+        if case == "adopt" {
+            ok(h, json!({"type":"OpenProject","dir":root}));
+        }
+        let done = wait_done(h, 1);
+        let rendered_ids: Vec<&str> = done.iter().filter_map(|e| e["mark_id"].as_str()).collect();
+        assert_eq!(rendered_ids, vec![a.as_str()], "detached {case} must skip replaced/duplicated B");
+        assert!(wav_b.exists(), "detached {case} must preserve archived WAV");
+        let app_json: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+        assert_eq!(app_json["archived_candidates"], json!([cand_b]), "detached {case} must preserve archive");
+        assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"], json!(0), "detached {case}");
+        unsafe { aftertake_core_destroy(h) };
+    }
+
+    // 2. Live cases: external replacement, duplicate, queued, queued-poll, plus no-extern control.
+    for case in ["external", "duplicate", "queued", "queued-poll", "no-extern"] {
+        let dir = TempDir::new(&format!("r10-live-{case}"));
+        let root = &dir.0;
+        make_project(root);
+        let poll_ms = if case == "queued-poll" { 1 } else { 0 };
+        let config = CString::new(
+            json!({"output":"headless","engine_program":py,"engine_args":[&fake,"--render-delay-ms","180","--render-write-candidate"],"poll_ms":poll_ms})
+                .to_string(),
+        )
+        .unwrap();
+        let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+        let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+        let cand_b = format!("cards-{b}");
+        ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.52,"render":true}));
+        assert_eq!(wait_done(h, 1).len(), 1);
+        let wav_b = root.join("candidates").join(format!("{cand_b}.wav"));
+        assert!(wav_b.exists());
+        ok(h, json!({"type":"Archive","ids":[cand_b]}));
+        if case.starts_with("queued") {
+            ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.57,"render":true}));
+            ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.83,"render":true}));
+        }
+        if case != "no-extern" {
+            let mut disk: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+            let marks = disk["marks"].as_array_mut().unwrap();
+            let idx = marks.iter().position(|m| m["id"] == b).unwrap();
+            if case == "duplicate" {
+                let mut dup = marks[idx].clone();
+                dup["start"] = json!(0.33);
+                dup["end"] = json!(0.43);
+                dup["kind"] = json!("other");
+                marks.insert(idx, dup);
+            } else {
+                marks[idx]["start"] = json!(1.6);
+                marks[idx]["end"] = json!(1.7);
+                marks[idx]["kind"] = json!("other");
+                marks[idx]["chain"] = Value::Null;
+            }
+            std::fs::write(root.join("marks.json"), serde_json::to_vec(&disk).unwrap()).unwrap();
+        }
+        if case == "queued-poll" {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !case.starts_with("queued") {
+            ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.83,"render":true}));
+        }
+        let expect_min = if case == "no-extern" || case.starts_with("queued") { 1 } else { 0 };
+        let done = wait_done(h, expect_min);
+        let rendered_ids: Vec<&str> = done.iter().filter_map(|e| e["mark_id"].as_str()).collect();
+        let app_json: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+        if case == "no-extern" {
+            assert_eq!(rendered_ids, vec![b.as_str()]);
+            assert!(app_json.get("archived_candidates").is_none());
+        } else if case.starts_with("queued") {
+            assert_eq!(rendered_ids, vec![a.as_str()], "live {case} must skip replaced B");
+            assert!(wav_b.exists(), "live {case} must keep archived WAV");
+            assert_eq!(app_json["archived_candidates"], json!([cand_b]), "live {case} must preserve archive");
+        } else {
+            assert!(rendered_ids.is_empty(), "live {case} must not render replaced/duplicated B: {rendered_ids:?}");
+            assert!(wav_b.exists(), "live {case} must keep archived WAV");
+            assert_eq!(app_json["archived_candidates"], json!([cand_b]), "live {case} must preserve archive");
+        }
+        assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"], json!(0), "live {case}");
+        unsafe { aftertake_core_destroy(h) };
+    }
+}

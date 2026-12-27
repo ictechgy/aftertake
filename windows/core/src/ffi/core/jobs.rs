@@ -151,7 +151,7 @@ impl Core {
         inner: &mut Inner,
         root: &Path,
         active_render: Option<(u64, String)>,
-        queued: Vec<String>,
+        queued: Vec<(String, Option<crate::model::Mark>)>,
         archive_tokens: BTreeMap<String, String>,
     ) {
         if active_render.is_none() && queued.is_empty() {
@@ -162,9 +162,13 @@ impl Core {
                 q.active_job = Some(job_id);
                 q.active_mark_id = Some(mark_id);
             }
-            for mark_id in queued {
-                if !q.pending_marks.iter().any(|x| x == &mark_id) {
-                    q.pending_marks.push_back(mark_id);
+            for (mark_id, snap) in queued {
+                if let Some(existing) = q.pending_marks.iter_mut().find(|(x, _)| x == &mark_id) {
+                    if snap.is_some() {
+                        existing.1 = snap;
+                    }
+                } else {
+                    q.pending_marks.push_back((mark_id, snap));
                 }
             }
             q.archive_tokens.extend(archive_tokens);
@@ -205,12 +209,12 @@ impl Core {
                 }) else {
                     break;
                 };
-                let Some(mark_id) = q.pending_marks.front().cloned() else {
+                let Some((mark_id, expected_snap)) = q.pending_marks.front().cloned() else {
                     continue;
                 };
-                (q.root.clone(), mark_id)
+                (q.root.clone(), mark_id, expected_snap)
             };
-            let (root, mark_id) = candidate;
+            let (root, mark_id, expected_snap) = candidate;
             if !root.exists() {
                 let mut inner = self.lock();
                 inner.detached_renders.retain(|q| q.root != root || q.active_job.is_some());
@@ -240,11 +244,17 @@ impl Core {
                     }
                     Ok(Some(file)) => {
                         q.blocked_marks = false;
-                        if !file.marks.iter().any(|m| m.id == mark_id) {
-                            q.pending_marks.retain(|x| x != &mark_id);
+                        let matches: Vec<&crate::model::Mark> =
+                            file.marks.iter().filter(|m| m.id == mark_id).collect();
+                        let still_valid = matches.len() == 1
+                            && expected_snap
+                                .as_ref()
+                                .is_none_or(|exp| crate::app::marks::same_render_input(matches[0], exp));
+                        if !still_valid {
+                            q.pending_marks.retain(|(x, _)| x != &mark_id);
                             None
-                        } else if q.pending_marks.front().map(String::as_str) == Some(mark_id.as_str()) {
-                            let popped = q.pending_marks.pop_front().expect("checked front");
+                        } else if q.pending_marks.front().map(|(x, _)| x.as_str()) == Some(mark_id.as_str()) {
+                            let (popped, _) = q.pending_marks.pop_front().expect("checked front");
                             let id = self.next_job();
                             q.active_job = Some(id);
                             q.active_mark_id = Some(popped.clone());

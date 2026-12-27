@@ -1747,7 +1747,11 @@ impl SongApp {
     /// Change one card. `render` false while a slider is being dragged. 음정/박자's move is kept in the engine's
     /// range: `cents` ±200, `shift_ms` ±120 (to 0.1).
     pub fn set_card(&mut self, mark_id: &str, kind: CardKind, change: &CardChange, render: bool) {
+        if id_counts(&self.marks).get(mark_id) != Some(&1) {
+            return;
+        }
         let Some(m) = self.mark(mark_id).cloned() else { return };
+        let epoch_before = self.mark_external_epoch(mark_id);
         let mut chain = cards_for(&m);
         let Some(i) = chain.iter().position(|c| c.kind == kind.raw()) else { return };
         if let Some(on) = change.on {
@@ -1765,11 +1769,18 @@ impl SongApp {
         if let Some(f) = change.formant {
             chain[i].formant = Some(f);
         }
+        let next_chain = chain.clone();
+        self.update_mark(mark_id, |m| m.chain = Some(chain));
+        let accepted = self.mark_external_epoch(mark_id) == epoch_before
+            && id_counts(&self.marks).get(mark_id) == Some(&1)
+            && self.mark(mark_id).is_some_and(|updated| updated.chain.as_deref() == Some(next_chain.as_slice()));
+        if !accepted {
+            return;
+        }
         if m.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
             self.stale_chosen_marks.insert(mark_id.to_string());
         }
         self.strength_baselines.remove(mark_id);
-        self.update_mark(mark_id, |m| m.chain = Some(chain));
         if render {
             self.schedule_render(mark_id);
         }
@@ -1919,7 +1930,8 @@ impl SongApp {
     /// Starts every render asked for that can start (one at a time) and returns the engine commands to run:
     /// `render <project> <mark>` and `checkup <project>`.
     pub fn take_engine_requests(&mut self) -> Vec<EngineRequest> {
-        for id in std::mem::take(&mut self.scheduled_renders) {
+        while !self.scheduled_renders.is_empty() {
+            let id = self.scheduled_renders.remove(0);
             self.start_render(&id);
         }
         std::mem::take(&mut self.engine_requests)
@@ -1931,6 +1943,17 @@ impl SongApp {
             if !self.render_again.iter().any(|x| x == mark_id) {
                 self.render_again.push(mark_id.to_string());
             }
+            return;
+        }
+        let expected_snap = self.committed_renders.get(mark_id).cloned().flatten();
+        if id_counts(&self.marks).get(mark_id) != Some(&1) {
+            self.committed_renders.remove(mark_id);
+            return;
+        }
+        if !self.has_unsaved_marks()
+            && expected_snap.as_ref().is_some_and(|exp| !same_render_input(&m, exp))
+        {
+            self.committed_renders.remove(mark_id);
             return;
         }
         // with every card off the engine removes the card sound (nothing to make)
@@ -1950,6 +1973,19 @@ impl SongApp {
         // the engine reads the cards from marks.json: with saving stopped, made once it saves again
         if !self.marks_written() {
             self.render_after_stop.insert(mark_id.to_string());
+            return;
+        }
+        let Some(m_now) = self.mark(mark_id).cloned() else {
+            self.committed_renders.remove(mark_id);
+            return;
+        };
+        if id_counts(&self.marks).get(mark_id) != Some(&1) || !same_render_input(&m_now, &m) {
+            self.committed_renders.remove(mark_id);
+            return;
+        }
+        if !cards_for(&m_now).iter().any(ChainCard::is_active) && self.card_candidate(mark_id).is_none() {
+            self.committed_renders.remove(mark_id);
+            self.say_key("켜진 이펙트가 없어요");
             return;
         }
         let Some(root) = self.root.clone() else { return };
@@ -2030,8 +2066,7 @@ impl SongApp {
         live.len()
     }
 
-    /// Takes queued/scheduled/deferred render mark IDs still present in memory (or unresolved while corrupt), deduplicated in order.
-    pub(crate) fn take_pending_render_queue(&mut self) -> Vec<String> {
+    fn drain_queued_render_ids(&mut self) -> Vec<String> {
         let mut out = Vec::new();
         let mut kept_requests = Vec::new();
         let mut unreserved = Vec::new();
@@ -2055,9 +2090,25 @@ impl SongApp {
         out
     }
 
+    /// Takes queued/scheduled/deferred render mark IDs still present in memory (or unresolved while corrupt), deduplicated in order.
+    pub(crate) fn take_pending_render_queue(&mut self) -> Vec<(String, Option<Mark>)> {
+        let ids = self.drain_queued_render_ids();
+        let committed = std::mem::take(&mut self.committed_renders);
+        ids.into_iter()
+            .map(|id| {
+                let snap = committed
+                    .get(&id)
+                    .cloned()
+                    .flatten()
+                    .or_else(|| self.marks_on_disk.iter().find(|d| d.id == id).cloned());
+                (id, snap)
+            })
+            .collect()
+    }
+
     /// Takes queued/scheduled/deferred renders that have an already-committed disk snapshot (or remain unresolved while corrupt).
-    pub(crate) fn take_committed_pending_render_queue(&mut self) -> Vec<String> {
-        let queued = self.take_pending_render_queue();
+    pub(crate) fn take_committed_pending_render_queue(&mut self) -> Vec<(String, Option<Mark>)> {
+        let ids = self.drain_queued_render_ids();
         let committed = std::mem::take(&mut self.committed_renders);
         let is_committed = |id: &str, snap: &Option<Mark>| match snap {
             None => self.marks_unreadable,
@@ -2066,34 +2117,42 @@ impl SongApp {
                 .iter()
                 .any(|d| d.id == id && same_render_input(d, s)),
         };
-        let mut out = Vec::new();
-        for id in queued {
-            if committed.get(&id).is_some_and(|snap| is_committed(&id, snap)) && !out.iter().any(|x| x == &id) {
-                out.push(id);
+        let mut out: Vec<(String, Option<Mark>)> = Vec::new();
+        for id in ids {
+            if let Some(snap) = committed.get(&id) {
+                if is_committed(&id, snap) && !out.iter().any(|(x, _)| x == &id) {
+                    out.push((id, snap.clone()));
+                }
             }
         }
         for (id, snap) in committed {
-            if is_committed(&id, &snap) && !out.iter().any(|x| x == &id) {
-                out.push(id);
+            if is_committed(&id, &snap) && !out.iter().any(|(x, _)| x == &id) {
+                out.push((id, snap));
             }
         }
         out
     }
 
     /// Re-adopts detached render state when the same project is reopened before its queue drains.
-    pub(crate) fn adopt_detached_renders(&mut self, active_mark: Option<String>, pending: Vec<String>) {
+    pub(crate) fn adopt_detached_renders(&mut self, active_mark: Option<String>, pending: Vec<(String, Option<Mark>)>) {
         if let Some(id) = active_mark {
             self.rendering_generation = Some(self.render_generation.get(&id).copied().unwrap_or(0));
             self.rendering_mark_id = Some(id);
         }
-        for id in pending {
+        for (id, expected_snap) in pending {
             if self.marks_unreadable {
-                let snap = self.marks_on_disk.iter().find(|d| d.id == id).cloned();
+                let snap = expected_snap.or_else(|| self.marks_on_disk.iter().find(|d| d.id == id).cloned());
                 self.committed_renders.insert(id.clone(), snap);
                 self.render_after_stop.insert(id);
                 continue;
             }
-            if !self.marks.iter().any(|m| m.id == id) {
+            if id_counts(&self.marks).get(id.as_str()) != Some(&1) {
+                continue;
+            }
+            let Some(cur) = self.mark(&id).cloned() else {
+                continue;
+            };
+            if expected_snap.as_ref().is_some_and(|exp| !same_render_input(&cur, exp)) {
                 continue;
             }
             if let Some(d) = self.marks_on_disk.iter().find(|d| d.id == id) {

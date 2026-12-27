@@ -1333,8 +1333,15 @@ impl SongApp {
         self.marks = merged;
         self.marks_on_disk = file.marks.clone();
         self.render_after_stop.retain(|id| self.marks.iter().any(|m| m.id == *id));
+        let disk_counts = marks::id_counts(&self.marks_on_disk);
         let mut next_committed = BTreeMap::new();
         for (id, snap) in std::mem::take(&mut self.committed_renders) {
+            if disk_counts.get(id.as_str()).copied().unwrap_or(0) > 1 {
+                self.render_again.retain(|x| x != &id);
+                self.scheduled_renders.retain(|x| x != &id);
+                self.render_after_stop.remove(&id);
+                continue;
+            }
             match snap {
                 Some(s) => {
                     if self
@@ -1343,6 +1350,21 @@ impl SongApp {
                         .any(|d| d.id == id && marks::same_render_input(d, &s))
                     {
                         next_committed.insert(id, Some(s));
+                    } else {
+                        let mem_matches_disk = self
+                            .marks
+                            .iter()
+                            .find(|m| m.id == id)
+                            .is_none_or(|m| {
+                                self.marks_on_disk
+                                    .iter()
+                                    .any(|d| d.id == id && marks::same_render_input(d, m))
+                            });
+                        if mem_matches_disk {
+                            self.render_again.retain(|x| x != &id);
+                            self.scheduled_renders.retain(|x| x != &id);
+                            self.render_after_stop.remove(&id);
+                        }
                     }
                 }
                 None => {

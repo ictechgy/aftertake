@@ -17,7 +17,7 @@ use crate::engine::Engine;
 use crate::error::{CoreError, Result};
 use crate::files::names::refuse_relative;
 use crate::files::ProjectFiles;
-use crate::model::ProjectMeta;
+use crate::model::{Mark, ProjectMeta};
 
 use super::invalid;
 use super::jobs::AppJob;
@@ -106,7 +106,7 @@ pub(super) struct DetachedRenderQueue {
     pub(super) root: PathBuf,
     pub(super) active_job: Option<u64>,
     pub(super) active_mark_id: Option<String>,
-    pub(super) pending_marks: VecDeque<String>,
+    pub(super) pending_marks: VecDeque<(String, Option<Mark>)>,
     pub(super) blocked_marks: bool,
     pub(super) last_retry: Instant,
     pub(super) archive_tokens: BTreeMap<String, String>,

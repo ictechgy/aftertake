@@ -123,14 +123,61 @@ fn remap_op(op: &LinkOp, id_map: &HashMap<String, String>) -> LinkOp {
     copy
 }
 
-fn record_id_remap(raw_op: &LinkOp, canonical: Option<&str>, id_map: &mut HashMap<String, String>) {
-    if raw_op.op_type == LinkOpType::AddMark {
-        if let (Some(prov), Some(canon)) = (raw_op.mark_id.as_deref(), canonical) {
-            if prov != canon {
-                id_map.insert(prov.to_string(), canon.to_string());
+fn record_id_remap(
+    raw_op: &LinkOp,
+    canonical: Option<&str>,
+    existing_marks: &[Mark],
+    is_duplicate: bool,
+    id_map: &mut HashMap<String, String>,
+) {
+    if raw_op.op_type != LinkOpType::AddMark {
+        return;
+    }
+    let (Some(prov), Some(canon)) = (raw_op.mark_id.as_deref(), canonical) else {
+        return;
+    };
+    if prov == canon {
+        if !is_duplicate {
+            id_map.remove(prov);
+        }
+        return;
+    }
+    if existing_marks.iter().any(|m| m.id == prov) {
+        return;
+    }
+    if is_duplicate {
+        id_map.entry(prov.to_string()).or_insert_with(|| canon.to_string());
+    } else {
+        id_map.insert(prov.to_string(), canon.to_string());
+    }
+}
+
+fn persist_receipts_locked(dir: &Path, client_id: &str, applied_ops: &[(String, Option<String>)]) -> Result<()> {
+    let path = dir.join(RECEIPTS);
+    crate::app::file_tx::with_project_write_lock(dir, || {
+        for _ in 0..3 {
+            let before = crate::app::file_tx::read_raw_optional(&path)?;
+            let file = match before.as_deref() {
+                None => MobileReceiptsFile::default(),
+                Some(bytes) => {
+                    crate::app::file_tx::check_schema_version_bytes(RECEIPTS, bytes)?;
+                    serde_json::from_slice::<MobileReceiptsFile>(bytes).map_err(|e| CoreError::Decode {
+                        file: RECEIPTS.to_string(),
+                        message: e.to_string(),
+                    })?
+                }
+            };
+            let mut receipts = Receipts::new(file, client_id);
+            for (op_id, mark_id) in applied_ops {
+                receipts.record(op_id, mark_id.as_deref());
+            }
+            match crate::app::file_tx::publish_json_if_unchanged(&path, RECEIPTS, before.as_deref(), &receipts.file)? {
+                crate::app::file_tx::PublishOutcome::Published => return Ok(()),
+                crate::app::file_tx::PublishOutcome::Conflict => continue,
             }
         }
-    }
+        Err(CoreError::io(&path, std::io::Error::other("receipts changed concurrently")))
+    })
 }
 
 /// A batch for a project that is not open in the app: its files are read, changed and written here. None
@@ -169,18 +216,22 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
     let mut receipts = Receipts::new(receipts_file, &request.client_id);
     let mut out = Vec::new();
     let mut id_map: HashMap<String, String> = HashMap::new();
+    let mut in_batch_types: HashMap<String, LinkOpType> = HashMap::new();
     let (mut any_applied, mut marks_changed, mut settings_changed) = (false, false, false);
     let project = ClosedProject { files: &f, lyrics: lyrics.as_ref(), lyrics_offset, candidates: &candidates, max_dur, nyquist };
     for raw_op in &request.ops {
         if let Some(dup) = receipts.duplicate(raw_op) {
-            record_id_remap(raw_op, dup.mark_id.as_deref(), &mut id_map);
+            if in_batch_types.get(&raw_op.op_id).is_none_or(|t| *t == LinkOpType::AddMark) {
+                record_id_remap(raw_op, dup.mark_id.as_deref(), &marks_file.marks, true, &mut id_map);
+            }
             out.push(dup);
             continue;
         }
         let op = remap_op(raw_op, &id_map);
         let r = apply_closed_op(&op, &project, &mut marks_file.marks);
         if r.status == "applied" {
-            record_id_remap(raw_op, r.mark_id.as_deref(), &mut id_map);
+            in_batch_types.insert(raw_op.op_id.clone(), raw_op.op_type);
+            record_id_remap(raw_op, r.mark_id.as_deref(), &marks_file.marks, false, &mut id_map);
             receipts.record(&op.op_id, r.mark_id.as_deref());
             any_applied = true;
             match (op.op_type, &op.candidate_id) {
@@ -437,7 +488,7 @@ pub struct OpenOutcome {
 /// (a trigger_master is then `busy`). Marker changes are written by the screen as it makes them; if the last
 /// write fails, the screen's markers go back to what they were before the batch and the batch fails (500).
 pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &LinkOpBatchRequest, master_busy: bool) -> Result<OpenOutcome> {
-    let mut f = ProjectFiles::new(dir);
+    let f = ProjectFiles::new(dir);
     let revision = |app: &SongApp| state_of_open(dir, app, None).map(|s| s.revision).unwrap_or_default();
     let Some(receipts_file) = read_receipts(&f) else {
         return Ok(OpenOutcome { response: refuse_all(request, "receipts_unreadable", revision(app)), master_requested: false, applied: 0 });
@@ -477,12 +528,13 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
         .collect();
     app.reconcile_marks_from_disk();
 
-    let mut receipts = Receipts::new(receipts_file, &request.client_id);
+    let receipts = Receipts::new(receipts_file, &request.client_id);
     let mut out = Vec::new();
     let mut id_map: HashMap<String, String> = HashMap::new();
-    let mut provisional: HashMap<String, (usize, Option<String>)> = HashMap::new();
+    let mut provisional: HashMap<String, (usize, LinkOpType, Option<String>)> = HashMap::new();
     let mut provisional_dups: Vec<(usize, usize)> = Vec::new();
     let mut reserved_ids: BTreeSet<String> = BTreeSet::new();
+    let mut staged_adds: Vec<(usize, String, bool, u64)> = Vec::new();
     let mut staged_mark_ops: Vec<(usize, String, u64)> = Vec::new();
     let mut deferred_deletes: Vec<(usize, usize, Mark)> = Vec::new();
     let mut deferred_delete_open_id: Option<String> = None;
@@ -493,12 +545,14 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
     app.defer_mark_saves = true;
     for raw_op in &request.ops {
         if let Some(dup) = receipts.duplicate(raw_op) {
-            record_id_remap(raw_op, dup.mark_id.as_deref(), &mut id_map);
+            record_id_remap(raw_op, dup.mark_id.as_deref(), &app.marks, true, &mut id_map);
             out.push(dup);
             continue;
         }
-        if let Some((first_idx, prior_mid)) = provisional.get(&raw_op.op_id) {
-            record_id_remap(raw_op, prior_mid.as_deref(), &mut id_map);
+        if let Some((first_idx, first_type, prior_mid)) = provisional.get(&raw_op.op_id) {
+            if *first_type == LinkOpType::AddMark {
+                record_id_remap(raw_op, prior_mid.as_deref(), &app.marks, true, &mut id_map);
+            }
             provisional_dups.push((out.len(), *first_idx));
             out.push(receipt(raw_op, "duplicate", prior_mid.as_deref(), None));
             continue;
@@ -512,6 +566,7 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
         let mut stage = OpenStage {
             out_idx,
             reserved_ids: &mut reserved_ids,
+            staged_adds: &mut staged_adds,
             staged_mark_ops: &mut staged_mark_ops,
             deferred_deletes: &mut deferred_deletes,
             deferred_delete_open_id: &mut deferred_delete_open_id,
@@ -530,8 +585,8 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
             &mut stage,
         );
         if r.status == "applied" {
-            provisional.insert(raw_op.op_id.clone(), (out_idx, r.mark_id.clone()));
-            record_id_remap(raw_op, r.mark_id.as_deref(), &mut id_map);
+            provisional.insert(raw_op.op_id.clone(), (out_idx, raw_op.op_type, r.mark_id.clone()));
+            record_id_remap(raw_op, r.mark_id.as_deref(), &app.marks, false, &mut id_map);
             match op.op_type {
                 LinkOpType::TriggerMaster | LinkOpType::TriggerRender | LinkOpType::ArchiveCandidate => {}
                 _ => needs_flush = true,
@@ -606,6 +661,13 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
             if let Some(out_idx) = staged_master.take() {
                 out[out_idx] = rejected(&request.ops[out_idx], None, reason);
             }
+        }
+    }
+    for (out_idx, id, _was_new, epoch_at_add) in staged_adds {
+        let missing_or_dup = !reserved_ids.contains(&id)
+            && (app.mark(&id).is_none() || app.marks.iter().filter(|m| m.id == id).count() != 1);
+        if app.mark_external_epoch(&id) != epoch_at_add || missing_or_dup {
+            out[out_idx] = rejected(&request.ops[out_idx], Some(&id), "mark_changed");
         }
     }
     for (out_idx, id, epoch_before) in staged_mark_ops {
@@ -683,15 +745,16 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
             );
         }
     }
-    let mut applied_count = 0usize;
+    let mut applied_entries: Vec<(String, Option<String>)> = Vec::new();
     for (raw_op, r) in request.ops.iter().zip(out.iter()) {
         if r.status == "applied" {
-            receipts.record(&raw_op.op_id, r.mark_id.as_deref());
-            applied_count += 1;
+            applied_entries.push((raw_op.op_id.clone(), r.mark_id.clone()));
         }
     }
+    let applied_count = applied_entries.len();
     if applied_count > 0 {
-        f.write(RECEIPTS, &receipts.file).map_err(|e| write_failed(&f, RECEIPTS, e))?;
+        persist_receipts_locked(dir, &request.client_id, &applied_entries)
+            .map_err(|e| write_failed(&f, RECEIPTS, e))?;
     }
     Ok(OpenOutcome { response: LinkOpBatchResponse { receipts: out, revision: revision(app), extra: Extra::new() }, master_requested, applied: applied_count })
 }
@@ -699,6 +762,7 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
 struct OpenStage<'a> {
     out_idx: usize,
     reserved_ids: &'a mut BTreeSet<String>,
+    staged_adds: &'a mut Vec<(usize, String, bool, u64)>,
     staged_mark_ops: &'a mut Vec<(usize, String, u64)>,
     deferred_deletes: &'a mut Vec<(usize, usize, Mark)>,
     deferred_delete_open_id: &'a mut Option<String>,
@@ -708,9 +772,9 @@ struct OpenStage<'a> {
 }
 
 /// `addMarkFromMobile`: the same spot marked again is the marker already there.
-fn add_mark_from_mobile(app: &mut SongApp, m: Mark) -> String {
+fn add_mark_from_mobile(app: &mut SongApp, m: Mark) -> (String, bool) {
     if let Some(same) = app.marks.iter().find(|x| is_same_spot(x, &m)) {
-        return same.id.clone();
+        return (same.id.clone(), false);
     }
     let id = m.id.clone();
     let d = app.describe(&m);
@@ -719,7 +783,7 @@ fn add_mark_from_mobile(app: &mut SongApp, m: Mark) -> String {
     app.save_marks();
     app.after_marks_changed();
     app.say(Text::with("iPhone에서 마커 추가됨: %@", vec![Arg::Text(d)]));
-    id
+    (id, true)
 }
 
 fn apply_open_op(
@@ -745,10 +809,10 @@ fn apply_open_op(
             m.anchor = app.anchor_for(lo);
             m.fmin = band.map(|b| b.0);
             m.fmax = band.map(|b| b.1);
-            let saved = add_mark_from_mobile(app, m);
-            batch_start_epochs
-                .entry(saved.clone())
-                .or_insert_with(|| app.mark_external_epoch(&saved));
+            let (saved, was_new) = add_mark_from_mobile(app, m);
+            let epoch_at_add = app.mark_external_epoch(&saved);
+            batch_start_epochs.entry(saved.clone()).or_insert(epoch_at_add);
+            stage.staged_adds.push((stage.out_idx, saved.clone(), was_new, epoch_at_add));
             applied(op, Some(&saved))
         }
         LinkOpType::UpdateMark => {
@@ -1888,5 +1952,297 @@ mod tests {
         let disk: AppSettingsFile = f.read("app.json").unwrap();
         let tok = crate::app::file_tx::archive_token_of(&disk, "c1");
         assert!(tok.is_some() && tok.as_deref() != Some("old-tok"), "expected fresh token: {tok:?}");
+    }
+
+    #[test]
+    fn open_link_add_mark_rejects_when_concurrent_disk_change_supersedes_it() {
+        let temp = crate::files::atomic::testdir::TestDir::new("link-ops-add-race");
+        let mk_req = |ops: Vec<serde_json::Value>| -> LinkOpBatchRequest {
+            serde_json::from_value(serde_json::json!({"client_id": "phone", "ops": ops})).unwrap()
+        };
+        for variant in ["spot", "id", "pre-existing", "deleted", "add-replay", "duplicate"] {
+            let root = temp.path().join(format!("song-{variant}"));
+            let f = write_link_project(
+                &root,
+                vec![
+                    make_link_test_mark("a", 0.1, 0.2, "keep me"),
+                    make_link_test_mark("b", 0.5, 0.6, ""),
+                    make_link_test_mark("c", 1.0, 1.1, ""),
+                ],
+            );
+            let mut app = SongApp::new();
+            let mut deck = crate::app::test_support::deck();
+            app.open(&root, &mut deck).unwrap();
+            assert!(app.write_marks());
+
+            let lock_path = root.join(".app-write.lock");
+            let marks_path = root.join("marks.json");
+            let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+            let variant_owned = variant.to_string();
+            let writer = std::thread::spawn(move || {
+                let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path).unwrap();
+                lock.lock().unwrap();
+                locked_tx.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                let mut disk: MarksFile = serde_json::from_slice(&std::fs::read(&marks_path).unwrap()).unwrap();
+                match variant_owned.as_str() {
+                    "spot" | "add-replay" => disk.marks.push(make_link_test_mark("e", 1.6, 1.7, "external same spot")),
+                    "id" => disk.marks.push(make_link_test_mark("d", 1.45, 1.55, "external other spot")),
+                    "pre-existing" => {
+                        let b = disk.marks.iter_mut().find(|m| m.id == "b").unwrap();
+                        b.start = 0.65;
+                        b.end = 0.75;
+                    }
+                    "deleted" => disk.marks.retain(|m| m.id != "b"),
+                    "duplicate" => {
+                        disk.marks.push(make_link_test_mark("d", 1.28, 1.38, ""));
+                        disk.marks.push(make_link_test_mark("d", 1.43, 1.53, ""));
+                    }
+                    _ => unreachable!(),
+                }
+                std::fs::write(&marks_path, serde_json::to_vec(&disk).unwrap()).unwrap();
+                drop(lock);
+            });
+
+            locked_rx.recv().unwrap();
+            let ops = match variant {
+                "pre-existing" | "deleted" => vec![serde_json::json!({"op_id": "j", "type": "add_mark", "mark_id": "d", "start": 0.50, "end": 0.60})],
+                "add-replay" => vec![
+                    serde_json::json!({"op_id": "j", "type": "add_mark", "mark_id": "d", "start": 1.60, "end": 1.70}),
+                    serde_json::json!({"op_id": "k", "type": "update_mark", "mark_id": "d", "note": "phone text"}),
+                ],
+                _ => vec![serde_json::json!({"op_id": "j", "type": "add_mark", "mark_id": "d", "start": 1.60, "end": 1.70})],
+            };
+            let res = apply_open(&mut app, &mut deck, &root, &mk_req(ops), false).unwrap();
+            writer.join().unwrap();
+
+            assert_eq!(res.response.receipts[0].status, "rejected", "{variant}: {:?}", res.response.receipts);
+            assert_eq!(res.response.receipts[0].reason.as_deref(), Some("mark_changed"), "{variant}: {:?}", res.response.receipts);
+            if variant == "add-replay" {
+                assert_eq!(res.response.receipts[1].status, "rejected", "{variant}: {:?}", res.response.receipts);
+                assert_eq!(res.response.receipts[1].reason.as_deref(), Some("mark_changed"), "{variant}: {:?}", res.response.receipts);
+            }
+            let rc = read_receipts(&f).unwrap();
+            assert!(!rc.applied_ops.contains_key("phone:j"), "{variant}: {rc:?}");
+            assert!(!rc.applied_ops.contains_key("phone:k"), "{variant}: {rc:?}");
+        }
+    }
+
+    #[test]
+    fn link_id_remap_never_hijacks_existing_marks_or_retains_stale_aliases() {
+        let temp = crate::files::atomic::testdir::TestDir::new("link-ops-safe-remap");
+        let mk_req = |ops: Vec<serde_json::Value>| -> LinkOpBatchRequest {
+            serde_json::from_value(serde_json::json!({"client_id": "phone", "ops": ops})).unwrap()
+        };
+        for closed in [false, true] {
+            for variant in ["clash", "persisted", "equivalent-add", "new-alias", "repeat-add"] {
+                let root = temp.path().join(format!("song-{closed}-{variant}"));
+                let f = write_link_project(
+                    &root,
+                    vec![
+                        make_link_test_mark("a", 0.1, 0.2, "keep me"),
+                        make_link_test_mark("b", 0.5, 0.6, ""),
+                        make_link_test_mark("c", 1.0, 1.1, ""),
+                    ],
+                );
+                let mut app = SongApp::new();
+                let mut deck = crate::app::test_support::deck();
+                if !closed {
+                    app.open(&root, &mut deck).unwrap();
+                }
+                let run = |app: &mut SongApp, deck: &mut dyn Deck, ops: Vec<serde_json::Value>| -> LinkOpBatchResponse {
+                    if closed {
+                        apply_closed(&root, &mk_req(ops)).unwrap().unwrap()
+                    } else {
+                        apply_open(app, deck, &root, &mk_req(ops), false).unwrap().response
+                    }
+                };
+                match variant {
+                    "clash" => {
+                        let r = run(
+                            &mut app,
+                            &mut deck,
+                            vec![
+                                serde_json::json!({"op_id": "x", "type": "update_mark", "mark_id": "a", "note": "updated A"}),
+                                serde_json::json!({"op_id": "x", "type": "add_mark", "mark_id": "b", "start": 1.6, "end": 1.7}),
+                                serde_json::json!({"op_id": "y", "type": "delete_mark", "mark_id": "b"}),
+                            ],
+                        );
+                        assert_eq!(r.receipts.iter().map(|x| x.status.as_str()).collect::<Vec<_>>(), ["applied", "duplicate", "applied"]);
+                        let disk = f.read::<MarksFile>("marks.json").unwrap();
+                        assert_eq!(disk.marks.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+                        assert_eq!(disk.marks[0].note, "updated A");
+                    }
+                    "persisted" => {
+                        let _ = run(
+                            &mut app,
+                            &mut deck,
+                            vec![serde_json::json!({"op_id": "x", "type": "update_mark", "mark_id": "a", "note": "updated A"})],
+                        );
+                        let r = run(
+                            &mut app,
+                            &mut deck,
+                            vec![
+                                serde_json::json!({"op_id": "x", "type": "add_mark", "mark_id": "b", "start": 1.6, "end": 1.7}),
+                                serde_json::json!({"op_id": "y", "type": "delete_mark", "mark_id": "b"}),
+                            ],
+                        );
+                        assert_eq!(r.receipts.iter().map(|x| x.status.as_str()).collect::<Vec<_>>(), ["duplicate", "applied"]);
+                        let disk = f.read::<MarksFile>("marks.json").unwrap();
+                        assert_eq!(disk.marks.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+                        assert_eq!(disk.marks[0].note, "updated A");
+                    }
+                    "equivalent-add" => {
+                        let r = run(
+                            &mut app,
+                            &mut deck,
+                            vec![
+                                serde_json::json!({"op_id": "x", "type": "add_mark", "mark_id": "a", "start": 0.5, "end": 0.6}),
+                                serde_json::json!({"op_id": "z", "type": "add_mark", "mark_id": "a", "start": 1.6, "end": 1.7, "note": "replacement"}),
+                                serde_json::json!({"op_id": "x", "type": "add_mark", "mark_id": "a", "start": 0.5, "end": 0.6}),
+                                serde_json::json!({"op_id": "y", "type": "delete_mark", "mark_id": "a"}),
+                            ],
+                        );
+                        let fresh = r.receipts[1].mark_id.as_deref().unwrap().to_string();
+                        assert_ne!(fresh, "a");
+                        assert_ne!(fresh, "b");
+                        let disk = f.read::<MarksFile>("marks.json").unwrap();
+                        assert_eq!(disk.marks.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["b", "c", fresh.as_str()]);
+                    }
+                    "new-alias" => {
+                        let r = run(
+                            &mut app,
+                            &mut deck,
+                            vec![
+                                serde_json::json!({"op_id": "x", "type": "add_mark", "mark_id": "d", "start": 0.5, "end": 0.6}),
+                                serde_json::json!({"op_id": "y", "type": "delete_mark", "mark_id": "d"}),
+                                serde_json::json!({"op_id": "z", "type": "add_mark", "mark_id": "d", "start": 1.6, "end": 1.7, "note": "replacement"}),
+                                serde_json::json!({"op_id": "w", "type": "update_mark", "mark_id": "d", "note": "final"}),
+                            ],
+                        );
+                        assert_eq!(r.receipts.iter().map(|x| x.status.as_str()).collect::<Vec<_>>(), ["applied", "applied", "applied", "applied"]);
+                        assert_eq!(r.receipts[3].mark_id.as_deref(), Some("d"));
+                        let disk = f.read::<MarksFile>("marks.json").unwrap();
+                        assert_eq!(disk.marks.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a", "c", "d"]);
+                        assert_eq!(disk.marks[2].note, "final");
+                    }
+                    "repeat-add" => {
+                        let r = run(
+                            &mut app,
+                            &mut deck,
+                            vec![
+                                serde_json::json!({"op_id": "x", "type": "add_mark", "mark_id": "d", "start": 0.5, "end": 0.6}),
+                                serde_json::json!({"op_id": "z", "type": "add_mark", "mark_id": "d", "start": 1.6, "end": 1.7, "note": "replacement"}),
+                                serde_json::json!({"op_id": "w", "type": "update_mark", "mark_id": "d", "note": "final"}),
+                            ],
+                        );
+                        assert_eq!(r.receipts.iter().map(|x| x.status.as_str()).collect::<Vec<_>>(), ["applied", "applied", "applied"]);
+                        assert_eq!(r.receipts[2].mark_id.as_deref(), Some("d"));
+                        let disk = f.read::<MarksFile>("marks.json").unwrap();
+                        assert_eq!(disk.marks.iter().find(|m| m.id == "b").unwrap().note, "");
+                        assert_eq!(disk.marks.iter().find(|m| m.id == "d").unwrap().note, "final");
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn external_edit_during_first_render_launch_preserves_second_committed_queued_render() {
+        let temp = crate::files::atomic::testdir::TestDir::new("link-ops-pending-after-merge");
+        let root = temp.path().join("song");
+        let f = write_link_project(
+            &root,
+            vec![
+                make_link_test_mark("a", 0.1, 0.2, ""),
+                make_link_test_mark("b", 0.5, 0.6, ""),
+                make_link_test_mark("c", 1.0, 1.1, ""),
+            ],
+        );
+        let mut app = SongApp::new();
+        let mut deck = crate::app::test_support::deck();
+        app.open(&root, &mut deck).unwrap();
+        let req: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [
+                {"op_id": "ra", "type": "trigger_render", "mark_id": "a"},
+                {"op_id": "rb", "type": "trigger_render", "mark_id": "b"}
+            ]
+        }))
+        .unwrap();
+        let out = apply_open(&mut app, &mut deck, &root, &req, false).unwrap();
+        assert_eq!(out.applied, 2);
+
+        // Externally edit unrelated C without polling before take_engine_requests launches A.
+        let mut disk: MarksFile = f.read("marks.json").unwrap();
+        disk.marks.iter_mut().find(|m| m.id == "c").unwrap().note = "external text".into();
+        std::fs::write(root.join("marks.json"), serde_json::to_vec(&disk).unwrap()).unwrap();
+
+        let started = app.take_engine_requests();
+        assert_eq!(started.len(), 1);
+        assert_eq!(app.rendering_mark_id(), Some("a"));
+        assert_eq!(app.render_again, vec!["b"]);
+        assert!(app.committed_renders.contains_key("b"), "committed render B must survive launch of A after unrelated disk merge");
+
+        let handed_off = app.take_committed_pending_render_queue();
+        assert_eq!(handed_off.len(), 1);
+        assert_eq!(handed_off[0].0, "b");
+        assert!(handed_off[0].1.is_some());
+    }
+
+    #[test]
+    fn concurrent_open_link_batches_preserve_all_receipts() {
+        let temp = crate::files::atomic::testdir::TestDir::new("link-ops-concurrent-receipts");
+        let root = temp.path().join("song");
+        let f = write_link_project(
+            &root,
+            vec![
+                make_link_test_mark("a", 0.1, 0.2, ""),
+                make_link_test_mark("b", 0.5, 0.6, ""),
+            ],
+        );
+        // Sequential overlapping handles preserve both marks and both receipts.
+        let mut app1 = SongApp::new();
+        let mut deck1 = crate::app::test_support::deck();
+        let mut app2 = SongApp::new();
+        let mut deck2 = crate::app::test_support::deck();
+        app1.open(&root, &mut deck1).unwrap();
+        app2.open(&root, &mut deck2).unwrap();
+        let req1: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [{"op_id": "x", "type": "update_mark", "mark_id": "a", "note": "A by H1"}]
+        }))
+        .unwrap();
+        let req2: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [{"op_id": "y", "type": "update_mark", "mark_id": "b", "note": "B by H2"}]
+        }))
+        .unwrap();
+        assert_eq!(apply_open(&mut app1, &mut deck1, &root, &req1, false).unwrap().applied, 1);
+        assert_eq!(apply_open(&mut app2, &mut deck2, &root, &req2, false).unwrap().applied, 1);
+        let disk = f.read::<MarksFile>("marks.json").unwrap();
+        assert_eq!(disk.marks.iter().find(|m| m.id == "a").unwrap().note, "A by H1");
+        assert_eq!(disk.marks.iter().find(|m| m.id == "b").unwrap().note, "B by H2");
+        let rc = read_receipts(&f).unwrap();
+        assert_eq!(rc.applied_ops.get("phone:x").map(String::as_str), Some("a"));
+        assert_eq!(rc.applied_ops.get("phone:y").map(String::as_str), Some("b"));
+
+        // True parallel receipt writers merge under .app-write.lock with zero lost receipts.
+        let threads: Vec<_> = (0..6)
+            .map(|i| {
+                let dir = root.clone();
+                std::thread::spawn(move || {
+                    persist_receipts_locked(&dir, "phone", &[(format!("t{i}"), Some("a".into()))]).unwrap();
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let rc_after = read_receipts(&f).unwrap();
+        for i in 0..6 {
+            assert_eq!(rc_after.applied_ops.get(&format!("phone:t{i}")).map(String::as_str), Some("a"));
+        }
     }
 }
