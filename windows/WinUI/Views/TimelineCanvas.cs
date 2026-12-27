@@ -61,6 +61,8 @@ internal sealed class TimelineCanvas
     private static readonly CanvasTextFormat Tiny = new() { FontSize = 10, WordWrapping = CanvasWordWrapping.NoWrap, HorizontalAlignment = CanvasHorizontalAlignment.Right };
     private static readonly CanvasTextFormat Digits = new() { FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.Bold, WordWrapping = CanvasWordWrapping.NoWrap, HorizontalAlignment = CanvasHorizontalAlignment.Center, VerticalAlignment = CanvasVerticalAlignment.Center };
     private static readonly CanvasTextFormat Symbols = new() { FontFamily = "Segoe MDL2 Assets", FontSize = 12, WordWrapping = CanvasWordWrapping.NoWrap, HorizontalAlignment = CanvasHorizontalAlignment.Center, VerticalAlignment = CanvasVerticalAlignment.Center };
+    private static readonly CanvasTextFormat StemSymbols = new() { FontFamily = "Segoe MDL2 Assets", FontSize = 11, WordWrapping = CanvasWordWrapping.NoWrap, HorizontalAlignment = CanvasHorizontalAlignment.Center, VerticalAlignment = CanvasVerticalAlignment.Center };
+    private static readonly CanvasTextFormat StemHeaderDigits = new() { FontSize = 10.5f, FontWeight = Microsoft.UI.Text.FontWeights.Bold, WordWrapping = CanvasWordWrapping.NoWrap, HorizontalAlignment = CanvasHorizontalAlignment.Center, VerticalAlignment = CanvasVerticalAlignment.Center };
     private static readonly CanvasStrokeStyle Dashes = new() { CustomDashStyle = [2, 1.5f] };
     private static readonly CanvasStrokeStyle RoundEnds = new() { StartCap = CanvasCapStyle.Round, EndCap = CanvasCapStyle.Round };
 
@@ -1248,8 +1250,8 @@ internal sealed class TimelineCanvas
                 foreach (var (kind, bx, bw) in cols)
                 {
                     var cell = new Rect(bx, strip.Y, bw, strip.Height);
-                    if (kind == StemButton.Notes) ds.DrawText("\uE8D6", cell, p.Sub, Symbols);
-                    else ds.DrawText(kind == StemButton.Solo ? "S" : "M", cell, p.Sub, Digits);
+                    if (kind == StemButton.Notes) ds.DrawText("\uEC4F", cell, p.Sub, StemSymbols);
+                    else ds.DrawText(kind == StemButton.Solo ? "S" : "M", cell, p.Sub, StemHeaderDigits);
                 }
             }
             for (int i = 0; i < scene.Stems.Length; i++)
@@ -1278,8 +1280,13 @@ internal sealed class TimelineCanvas
                         : kind == StemButton.Mute ? Windows.UI.Color.FromArgb(255, 28, 23, 13)
                         : p.Canvas;
                     ds.FillRoundedRectangle(rect, 4.5f, 4.5f, fill);
-                    if (kind == StemButton.Notes) ds.DrawText("\uE8D6", rect, ink, Symbols);
-                    else ds.DrawText(kind == StemButton.Solo ? "S" : "M", rect, ink, Digits);
+                    string glyph = kind switch
+                    {
+                        StemButton.Solo => "\uE7F6",
+                        StemButton.Mute => "\uE74F",
+                        _ => "\uEC4F",
+                    };
+                    ds.DrawText(glyph, rect, ink, StemSymbols);
                 }
             }
         }
@@ -1309,7 +1316,7 @@ internal sealed class TimelineCanvas
 
     private static (StemButton Kind, double X, double Width)[] StemColumns(LaneRect row, float gutter, bool showNotesCol)
     {
-        const double w = 20, gap = 4, pad = 8;
+        const double w = 26, gap = 4, pad = 10;
         double mx = gutter - pad - w;
         double sx = mx - gap - w;
         if (!showNotesCol) return [(StemButton.Solo, sx, w), (StemButton.Mute, mx, w)];
@@ -1319,7 +1326,7 @@ internal sealed class TimelineCanvas
 
     private static (StemButton Kind, Rect Rect)[] StemButtons(LaneRect row, StemTrack stem, float gutter, bool showNotesCol)
     {
-        double h = Math.Clamp(row.Height - 8, 16, 20);
+        double h = Math.Clamp(row.Height - 4, 14, 18);
         double y = row.Middle - h / 2;
         return StemColumns(row, gutter, showNotesCol)
             .Where(c => c.Kind != StemButton.Notes || stem.HasNotes)

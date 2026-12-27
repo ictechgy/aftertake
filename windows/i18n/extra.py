@@ -537,4 +537,55 @@ T: "dict[str, tuple[str, str, str]]" = {
         "選択した修正版が変更されたため保存をキャンセルしました。一覧を確認してもう一度保存してください。",
         "由于所选修复版已更改，已取消保存。请确认列表后重试。",
     ),
+    # External stem runners dialog (Mac-style recommended cards + advanced editor).
+    "추천 러너": (
+        "Recommended",
+        "おすすめ",
+        "推荐运行器",
+    ),
+    "직접 설정…": (
+        "Configure…",
+        "手動設定…",
+        "手动配置…",
+    ),
+    "등록됨": (
+        "Registered",
+        "登録済み",
+        "已注册",
+    ),
+    "미등록": (
+        "Not registered",
+        "未登録",
+        "未注册",
+    ),
+    "직접 등록한 러너": (
+        "Custom runners",
+        "手動登録したランナー",
+        "自定义运行器",
+    ),
+    "리테이크·음정 편집 미지원 · 상업 발매 불가": (
+        "No retake or pitch editing · Non-commercial only",
+        "リテイク・音程編集非対応 · 商用リリース不可",
+        "不支持重唱与音高编辑 · 仅限非商业用途",
+    ),
+    "모델별 가중치 라이선스 개별 확인": (
+        "Check each model’s weight license separately",
+        "モデルごとに重みのライセンスを個別確認",
+        "请逐一确认各模型的权重许可",
+    ),
+    "추가 분리 도구를 골라 실행하거나 직접 등록해 실행해요.": (
+        "Pick an external separation tool or register your own CLI to run it.",
+        "追加の分離ツールを選んで実行するか、直接登録して実行できます。",
+        "选择外部分离工具或自行注册 CLI 后运行。",
+    ),
+    "Windows에서는 각 외부 도구를 공식 안내에 따라 설치한 뒤 여기서 바로 등록·실행할 수 있어요.": (
+        "On Windows, install each external tool from its official guide, then register and run it right here.",
+        "Windows では各外部ツールを公式ガイドに沿ってインストールした後、ここから登録・実行できます。",
+        "在 Windows 上，请按官方指南安装外部分离工具，然后直接在此注册并运行。",
+    ),
+    "약 %@ GB": (
+        "About %@ GB",
+        "約 %@ GB",
+        "约 %@ GB",
+    ),
 }

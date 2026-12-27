@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using AfterTake.Core;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -263,16 +264,97 @@ internal sealed class StemsDialog
         });
     }
 
+    private sealed record RunnerCardSpec(
+        string Title,
+        StemEstimateKind Kind,
+        string Variant,
+        string Capability,
+        string License,
+        bool Restricted,
+        string Headline,
+        string Footnote,
+        string SizeGb,
+        string RepoUrl,
+        string PresetName,
+        string PresetExe,
+        string[] PresetArgs,
+        string SampleLock,
+        string TermsUrl,
+        string TimeoutSeconds);
+
     public async Task CustomRunnersAsync(Action<long?, StemEstimateTarget, string, IReadOnlyList<string>?>? onStarted = null)
     {
         var runners = new List<JsonObject>();
         string? currentId = null;
+        int activeTab = 0;
         bool updatingList = false;
         bool registryBroken = false;
         bool canResetRegistry = false;
+        bool ranFromCard = false;
         string? brokenSha256 = null;
+        string? runId = null;
+        string runName = "";
+        string runExe = "";
+        string[] runArgs = [];
         string runnersPath = StemRunnerRecovery.ResolvePath();
+        double? duration = _host.State?["project"]?["duration"]?.GetValue<double>();
         ContentDialog? dialog = null;
+
+        RunnerCardSpec[] recommendedSpecs =
+        [
+            new(
+                "DeFormer-M", StemEstimateKind.DeformerM,
+                T("12스템 · 고품질"), T("최대 10레인"), T("비상업 CC-BY-NC-4.0"), true,
+                T("드럼·베이스·보컬·기타·건반·관악·현악 등 12개 악기로 세밀하게 분리해요."),
+                T("리테이크·음정 편집 미지원 · 상업 발매 불가"),
+                "1.4", "https://github.com/facebookresearch/DeFormer",
+                "DeFormer-M", "pixi",
+                ["run", "--manifest-path", @"C:\path\to\DeFormer\pixi.toml", "separate", "--ckpt", @"C:\path\to\deformer_m.pt", "{input}", "-o", "{output_dir}"],
+                "off", "https://huggingface.co/facebook/DeFormer", "7200"),
+            new(
+                "DeFormer-S", StemEstimateKind.DeformerS,
+                T("12스템 · 경량"), T("최대 10레인"), T("비상업 CC-BY-NC-4.0"), true,
+                T("DeFormer의 빠른 경량 모델(46M)이에요. DeFormer-M과 가상환경을 함께 써요."),
+                T("리테이크·음정 편집 미지원 · 상업 발매 불가"),
+                "0.9", "https://github.com/facebookresearch/DeFormer",
+                "DeFormer-S", "pixi",
+                ["run", "--manifest-path", @"C:\path\to\DeFormer\pixi.toml", "separate", "--ckpt", @"C:\path\to\deformer_s.pt", "{input}", "-o", "{output_dir}"],
+                "off", "https://huggingface.co/facebook/DeFormer", "7200"),
+            new(
+                "audio-separator", StemEstimateKind.AudioSeparator,
+                T("다중 모델 CLI"), "RoFormer · MDX", T("코드 MIT"), false,
+                T("RoFormer·MDX 등 다양한 분리 체크포인트를 골라 실행하는 오픈소스 CLI예요."),
+                T("모델별 가중치 라이선스 개별 확인"),
+                "1.6", "https://github.com/nomadkaraoke/python-audio-separator",
+                "audio-separator", "audio-separator",
+                ["--output_format", "WAV", "--output_dir", "{output_dir}", "{input}"],
+                "auto", "https://github.com/nomadkaraoke/python-audio-separator", "1800"),
+            new(
+                "Demucs CLI", StemEstimateKind.DemucsCli,
+                T("4·6스템 (htdemucs)"), T("4 · 6스템"), T("연구 전용 #327"), true,
+                T("PyTorch 기반 공식 Demucs CLI로 4스템·6스템 분리를 실행해요."),
+                T("코드는 MIT이나 기본 가중치(#327, MUSDB18)는 연구·비상업 전용 · 상업 발매 불가"),
+                "1.6", "https://github.com/facebookresearch/demucs",
+                "Demucs CLI", "demucs",
+                ["-n", "htdemucs", "-o", "{output_dir}", "{input}"],
+                "auto", "https://github.com/facebookresearch/demucs", "1800"),
+        ];
+
+        var easyTabBtn = QuietButton(T("추천 러너"));
+        var advTabBtn = QuietButton(T("고급 · 직접 설정"));
+        foreach (var tb in new[] { easyTabBtn, advTabBtn })
+        {
+            tb.MinHeight = 25;
+            tb.Padding = new Thickness(10, 2, 10, 3);
+            tb.CornerRadius = Ui.Radius("AfterTakeRadiusCell");
+        }
+        var tabBar = StudioWell(Row(2, easyTabBtn, advTabBtn), 3);
+        var headerRow = Across(10,
+            (Label(T("추가 분리 도구를 골라 실행하거나 직접 등록해 실행해요."), 12, color: "AfterTakeSubBrush"), -1),
+            (tabBar, 0));
+
+        var easyCardsPanel = Column(10);
+        var easyView = easyCardsPanel;
 
         var selector = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(selector, T("등록된 러너"));
@@ -364,8 +446,205 @@ internal sealed class StemsDialog
             deleteBtn.IsEnabled = !registryBroken && !string.IsNullOrEmpty(currentId);
             if (dialog is not null)
             {
-                dialog.IsPrimaryButtonEnabled = !registryBroken;
-                dialog.IsSecondaryButtonEnabled = !registryBroken;
+                if (activeTab == 0)
+                {
+                    dialog.PrimaryButtonText = "";
+                    dialog.SecondaryButtonText = "";
+                }
+                else
+                {
+                    dialog.PrimaryButtonText = T("저장 후 실행");
+                    dialog.SecondaryButtonText = T("저장");
+                    dialog.IsPrimaryButtonEnabled = !registryBroken;
+                    dialog.IsSecondaryButtonEnabled = !registryBroken;
+                }
+            }
+        }
+
+        Action<int>? switchTab = null;
+        Action<string, string, string[], string, string, string>? applyPresetFn = null;
+        Action<string?>? reloadFn = null;
+        var advancedView = Column(12);
+
+        void SetTab(int idx)
+        {
+            activeTab = idx == 1 ? 1 : 0;
+            easyView.Visibility = activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
+            advancedView.Visibility = activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
+            easyTabBtn.Background = Ui.Brush(activeTab == 0 ? "AfterTakeSegOnBrush" : "AfterTakeGlowEdgeBrush");
+            easyTabBtn.Foreground = Ui.Brush(activeTab == 0 ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
+            easyTabBtn.FontWeight = activeTab == 0 ? FontWeights.SemiBold : FontWeights.Normal;
+            advTabBtn.Background = Ui.Brush(activeTab == 1 ? "AfterTakeSegOnBrush" : "AfterTakeGlowEdgeBrush");
+            advTabBtn.Foreground = Ui.Brush(activeTab == 1 ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
+            advTabBtn.FontWeight = activeTab == 1 ? FontWeights.SemiBold : FontWeights.Normal;
+            SyncRegistryUi();
+        }
+        switchTab = SetTab;
+        easyTabBtn.Click += (_, _) => SetTab(0);
+        advTabBtn.Click += (_, _) => SetTab(1);
+
+        void RunFromCard(JsonObject reg)
+        {
+            string? id = reg["id"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(id) || !_host.HasProject || _host.IsBusy || registryBroken) return;
+            runId = id;
+            runName = reg["name"]?.GetValue<string>() ?? id;
+            runExe = reg["executable"]?.GetValue<string>() ?? "";
+            runArgs = (reg["args"] as JsonArray)?.Select(n => n?.GetValue<string>() ?? "").Where(s => s.Length > 0).ToArray() ?? [];
+            ranFromCard = true;
+            dialog?.Hide();
+        }
+
+        void EditFromCard(JsonObject reg)
+        {
+            string? id = reg["id"]?.GetValue<string>();
+            int found = runners.FindIndex(r => r["id"]?.GetValue<string>() == id);
+            updatingList = true;
+            try
+            {
+                if (found >= 0)
+                {
+                    selector.SelectedIndex = found + 1;
+                    LoadRunnerIntoFields(runners[found]);
+                }
+            }
+            finally
+            {
+                updatingList = false;
+            }
+            statusText.Visibility = Visibility.Collapsed;
+            switchTab?.Invoke(1);
+        }
+
+        void DeleteFromCard(JsonObject reg)
+        {
+            string? id = reg["id"]?.GetValue<string>();
+            if (registryBroken || string.IsNullOrEmpty(id)) return;
+            try
+            {
+                _core.DeleteStemRunner(id);
+                statusText.Visibility = Visibility.Collapsed;
+                reloadFn?.Invoke(null);
+            }
+            catch (Exception ex)
+            {
+                statusText.Foreground = Ui.Brush("AfterTakeAccentTextBrush");
+                statusText.Text = RunnerSays(ex, reg["terms_url"]?.GetValue<string>() ?? "");
+                statusText.Visibility = Visibility.Visible;
+            }
+        }
+
+        void RebuildEasyCards()
+        {
+            easyCardsPanel.Children.Clear();
+            var infoBanner = StudioWell(Across(8,
+                (new FontIcon { Glyph = "\uE8B7", FontSize = 13, Foreground = Ui.Brush("AfterTakeSubBrush"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) }, 0),
+                (Label(T("Windows에서는 각 외부 도구를 공식 안내에 따라 설치한 뒤 여기서 바로 등록·실행할 수 있어요."), 12, color: "AfterTakeSubBrush"), -1)), 10);
+            easyCardsPanel.Children.Add(infoBanner);
+
+            var matchedIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (RunnerCardSpec spec in recommendedSpecs)
+            {
+                JsonObject? reg = runners.FirstOrDefault(r =>
+                {
+                    string rid = r["id"]?.GetValue<string>() ?? "";
+                    if (string.IsNullOrEmpty(rid) || matchedIds.Contains(rid)) return false;
+                    string rname = r["name"]?.GetValue<string>() ?? "";
+                    string rexe = r["executable"]?.GetValue<string>() ?? "";
+                    string[] rargs = (r["args"] as JsonArray)?.Select(n => n?.GetValue<string>() ?? "").ToArray() ?? [];
+                    return StemEstimateTarget.FromCustomRunner(rid, rname, rexe, rargs).Kind == spec.Kind;
+                });
+                if (reg?["id"]?.GetValue<string>() is { Length: > 0 } matchedId)
+                    matchedIds.Add(matchedId);
+
+                string[] estArgs = reg is not null
+                    ? ((reg["args"] as JsonArray)?.Select(n => n?.GetValue<string>() ?? "").ToArray() ?? spec.PresetArgs)
+                    : spec.PresetArgs;
+                var estimate = StemTimeEstimator.Estimate(new StemEstimateTarget(spec.Kind), duration, "fast", estArgs);
+
+                var cardHeader = Across(8,
+                    (Row(6, Label(spec.Title, 14, true), Label(spec.Variant, 12, color: "AfterTakeSubBrush")), -1),
+                    (Row(6, PillBadge(spec.Capability), PillBadge(spec.License, accent: spec.Restricted)), 0));
+
+                var cardBody = Column(4,
+                    Label(spec.Headline, 12.5),
+                    Label(spec.Footnote, 11.5, color: "AfterTakeSubBrush"),
+                    Row(5,
+                        new FontIcon { Glyph = "\uE916", FontSize = 11, Foreground = Ui.Brush("AfterTakeSubBrush") },
+                        Label(estimate.RunnerCardText, 11.5, color: "AfterTakeSubBrush")));
+
+                if (reg is not null)
+                {
+                    int regTimeout = (int)(reg["timeout_seconds"]?.GetValue<long>() ?? 1800);
+                    if (estimate.ExceedsTimeoutWarning(regTimeout) is { } timeoutWarn)
+                        cardBody.Children.Add(Label(timeoutWarn, 11.5, color: "AfterTakeAccentTextBrush"));
+                }
+
+                var repoLink = new HyperlinkButton
+                {
+                    Content = T("공식 저장소 ↗"),
+                    NavigateUri = new Uri(spec.RepoUrl),
+                    Padding = new Thickness(4, 0, 4, 0),
+                    FontSize = 11.5,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                FrameworkElement statusLeft = reg is not null
+                    ? Row(6, PillBadge(T("등록됨")), repoLink)
+                    : Row(6, PillBadge(T("미등록")), Label(T("약 %@ GB", spec.SizeGb), 11.5, color: "AfterTakeSubBrush"), repoLink);
+
+                FrameworkElement actionRight;
+                if (reg is not null)
+                {
+                    var captured = reg;
+                    var delBtn = OutlineButton(T("삭제"), () => DeleteFromCard(captured));
+                    delBtn.IsEnabled = !registryBroken;
+                    var editBtn = OutlineButton(T("설정 편집"), () => EditFromCard(captured));
+                    editBtn.IsEnabled = !registryBroken;
+                    var runBtn = PrimaryButton(T("바로 실행"), () => RunFromCard(captured));
+                    runBtn.MinHeight = 30;
+                    runBtn.IsEnabled = _host.HasProject && !_host.IsBusy && !registryBroken;
+                    actionRight = Row(6, delBtn, editBtn, runBtn);
+                }
+                else
+                {
+                    var capturedSpec = spec;
+                    var setupBtn = OutlineButton(T("직접 설정…"), () =>
+                    {
+                        applyPresetFn?.Invoke(capturedSpec.PresetName, capturedSpec.PresetExe, capturedSpec.PresetArgs, capturedSpec.SampleLock, capturedSpec.TermsUrl, capturedSpec.TimeoutSeconds);
+                        switchTab?.Invoke(1);
+                    });
+                    setupBtn.IsEnabled = !registryBroken;
+                    actionRight = setupBtn;
+                }
+
+                var footer = Across(8, (statusLeft, -1), (actionRight, 0));
+                easyCardsPanel.Children.Add(StudioCard(Column(8,
+                    cardHeader,
+                    cardBody,
+                    new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") },
+                    footer), 14));
+            }
+
+            var extras = runners.Where(r => r["id"]?.GetValue<string>() is { Length: > 0 } rid && !matchedIds.Contains(rid)).ToArray();
+            if (extras.Length > 0)
+            {
+                easyCardsPanel.Children.Add(Label(T("직접 등록한 러너"), 12.5, true, "AfterTakeSubBrush"));
+                foreach (JsonObject extra in extras)
+                {
+                    var captured = extra;
+                    string rname = extra["name"]?.GetValue<string>() ?? extra["id"]?.GetValue<string>() ?? "—";
+                    string rexe = extra["executable"]?.GetValue<string>() ?? "";
+                    var delBtn = OutlineButton(T("삭제"), () => DeleteFromCard(captured));
+                    delBtn.IsEnabled = !registryBroken;
+                    var editBtn = OutlineButton(T("설정 편집"), () => EditFromCard(captured));
+                    editBtn.IsEnabled = !registryBroken;
+                    var runBtn = PrimaryButton(T("바로 실행"), () => RunFromCard(captured));
+                    runBtn.MinHeight = 30;
+                    runBtn.IsEnabled = _host.HasProject && !_host.IsBusy && !registryBroken;
+                    easyCardsPanel.Children.Add(StudioCard(Across(8,
+                        (Column(2, Label(rname, 13.5, true), Label(rexe, 11.5, color: "AfterTakeSubBrush")), -1),
+                        (Row(6, delBtn, editBtn, runBtn), 0)), 12));
+                }
             }
         }
 
@@ -435,9 +714,11 @@ internal sealed class StemsDialog
             finally
             {
                 updatingList = false;
+                RebuildEasyCards();
                 SyncRegistryUi();
             }
         }
+        reloadFn = ReloadRunners;
 
         openFolderBtn.Click += (_, _) =>
         {
@@ -531,7 +812,7 @@ internal sealed class StemsDialog
             if (file is not null) exeBox.Text = file.Path;
         };
 
-        void ApplyPreset(string name, string exe, string[] args, string sl = "auto", string termsUrl = "")
+        void ApplyPreset(string name, string exe, string[] args, string sl = "auto", string termsUrl = "", string timeout = "1800")
         {
             currentId = null;
             updatingList = true;
@@ -544,10 +825,11 @@ internal sealed class StemsDialog
             int slIdx = Array.IndexOf(sampleLockModes, sl);
             sampleLockBox.SelectedIndex = slIdx >= 0 ? slIdx : 0;
             termsBox.Text = termsUrl;
-            timeoutBox.Text = "1800";
+            timeoutBox.Text = timeout;
             clearedCheck.IsChecked = false;
             statusText.Visibility = Visibility.Collapsed;
         }
+        applyPresetFn = ApplyPreset;
 
         var pSep = OutlineButton("audio-separator");
         pSep.MinHeight = 32; pSep.MinWidth = 110;
@@ -625,38 +907,47 @@ internal sealed class StemsDialog
             }
         }
 
+        advancedView.Children.Add(Label(T("audio-separator·Demucs·사용자 Python 스크립트 같은 로컬 스템 분리 CLI를 등록하고 실행해요"), color: "AfterTakeSubBrush"));
+        advancedView.Children.Add(Label(T("셸 없이 인자를 그대로 넘겨 실행해요. 외부 도구와 모델의 라이선스는 직접 확인해 주세요."), 12, color: "AfterTakeSubBrush"));
+        advancedView.Children.Add(Part(T("등록된 러너"), selectorRow));
+        advancedView.Children.Add(Part(T("템플릿 채우기"), presetRow));
+        advancedView.Children.Add(Part(T("이름"), nameBox));
+        advancedView.Children.Add(Part(T("실행 파일 / 명령"), exeRow));
+        advancedView.Children.Add(Part(argsLabel, argsBox));
+        advancedView.Children.Add(Part(T("무손실 샘플 동기화 검증"), sampleLockBox));
+        advancedView.Children.Add(Part(T("이용 약관 URL (선택)"), termsBox));
+        advancedView.Children.Add(Part(timeoutLabel, timeoutBox));
+        advancedView.Children.Add(clearedCheck);
+
         ReloadRunners(null);
 
         dialog = new ContentDialog
         {
             Title = T("외부 스템 러너"),
-            Content = new ScrollViewer
-            {
-                MaxHeight = 560,
-                Content = Column(12,
-                    registryErrorCard,
-                    Label(T("audio-separator·Demucs·사용자 Python 스크립트 같은 로컬 스템 분리 CLI를 등록하고 실행해요"), color: "AfterTakeSubBrush"),
-                    Label(T("셸 없이 인자를 그대로 넘겨 실행해요. 외부 도구와 모델의 라이선스는 직접 확인해 주세요."), 12, color: "AfterTakeSubBrush"),
-                    Part(T("등록된 러너"), selectorRow), Part(T("템플릿 채우기"), presetRow), Part(T("이름"), nameBox),
-                    Part(T("실행 파일 / 명령"), exeRow), Part(argsLabel, argsBox), Part(T("무손실 샘플 동기화 검증"), sampleLockBox),
-                    Part(T("이용 약관 URL (선택)"), termsBox), Part(timeoutLabel, timeoutBox), clearedCheck, statusText),
-            },
-            PrimaryButtonText = T("저장 후 실행"),
-            SecondaryButtonText = T("저장"),
+            Content = Column(12,
+                headerRow,
+                new ScrollViewer
+                {
+                    MaxHeight = 520,
+                    Content = Column(12,
+                        registryErrorCard,
+                        easyView,
+                        advancedView,
+                        statusText),
+                }),
             CloseButtonText = T("닫기"),
         };
-        SyncRegistryUi();
+        SetTab(0);
         static StackPanel Part(string name, UIElement control) => Column(5, Label(name), control);
 
-        string? runId = null;
         dialog.SecondaryButtonClick += (_, args) =>
         {
             args.Cancel = true;
-            if (!registryBroken) SaveCurrent(showSavedNote: true);
+            if (!registryBroken && activeTab == 1) SaveCurrent(showSavedNote: true);
         };
         dialog.PrimaryButtonClick += (_, args) =>
         {
-            if (registryBroken)
+            if (registryBroken || activeTab != 1)
             {
                 args.Cancel = true;
                 return;
@@ -668,19 +959,22 @@ internal sealed class StemsDialog
                 return;
             }
             runId = savedId;
+            runName = nameBox.Text.Trim();
+            runExe = exeBox.Text.Trim();
+            runArgs = Typed(argsBox).Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
         };
 
-        if (await _host.ShowDialogAsync(dialog) != ContentDialogResult.Primary || string.IsNullOrEmpty(runId)) return;
+        ContentDialogResult dlgRes = await _host.ShowDialogAsync(dialog);
+        if ((!ranFromCard && dlgRes != ContentDialogResult.Primary) || string.IsNullOrEmpty(runId)) return;
         await _host.Safe(async () =>
         {
-            string[] runnerArgs = Typed(argsBox).Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
-            var target = StemEstimateTarget.FromCustomRunner(runId, nameBox.Text.Trim(), exeBox.Text.Trim(), runnerArgs);
+            var target = StemEstimateTarget.FromCustomRunner(runId, runName, runExe, runArgs);
             JsonObject job = _core.RunCustomStemRunner(runId);
             if (EngineJobs.JobOf(job) is not long jobId) return;
-            _jobs.Begin(T("커스텀 러너 실행 중: %@", nameBox.Text.Trim()));
+            _jobs.Begin(T("커스텀 러너 실행 중: %@", runName));
             _jobs.Track(jobId);
-            _host.TrackStemsJob(jobId, target, "fast", runnerArgs);
-            onStarted?.Invoke(jobId, target, "fast", runnerArgs);
+            _host.TrackStemsJob(jobId, target, "fast", runArgs);
+            onStarted?.Invoke(jobId, target, "fast", runArgs);
             await _host.RefreshStateAsync();
         });
     }

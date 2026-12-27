@@ -452,24 +452,7 @@ public sealed partial class MainWindow
         if (_state?["stems"]?["can_restore_backup"]?.GetValue<bool>() == true)
             body.Children.Add(ActionRow("\uE7A7", T("이전 스템 되돌리기 (%@)", BackupLabel(_state["stems"]!["backup"])), null, null, RestoreStemsAsync));
 
-        if (hasStems && stemCount > 0)
-        {
-            var viewStems = QuietButton(T("스템 줄 보기"), () =>
-            {
-                flyout.Hide();
-                _ = Safe(async () =>
-                {
-                    if (!_detailStage) await ToggleDetailStageAsync();
-                    await ChangeSong(() => _core.SetShowStems(true));
-                    _timeline.ScrollToStems();
-                });
-            });
-            body.Children.Add(Across(8, (viewStems, 0), (Caption(T("무료 · 실행 전 데이터셋 안내")), -1)));
-        }
-        else
-        {
-            body.Children.Add(Caption(T("무료 · 실행 전 데이터셋 안내")));
-        }
+        body.Children.Add(Caption(T("무료 · 실행 전 데이터셋 안내")));
         return body;
     }
 
