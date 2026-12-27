@@ -346,9 +346,10 @@ impl Core {
             (generation, pre_reserved, run_result, own_reserved)
         };
         let pre_jobs = self.spawn_reserved(generation, pre_reserved);
-        let mut reply = run_result?;
         let own_jobs = self.spawn_reserved(generation, own_reserved);
         self.drain_loads();
+        self.sync_link();
+        let mut reply = run_result?;
         let mut all_jobs = pre_jobs;
         all_jobs.extend(own_jobs.iter().copied());
         if let Some(map) = reply.as_object_mut() {
@@ -359,7 +360,6 @@ impl Core {
                 map.entry("jobs").or_insert_with(|| json!(all_jobs));
             }
         }
-        self.sync_link();
         Ok(reply)
     }
 }

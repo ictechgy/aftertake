@@ -898,7 +898,9 @@ impl SongApp {
             self.render_again.retain(|x| x != id);
             self.scheduled_renders.retain(|x| x != id);
             self.render_after_stop.remove(id);
-            self.committed_renders.remove(id);
+            if !self.marks_unreadable && !self.marks_on_disk.iter().any(|d| d.id == *id) {
+                self.committed_renders.remove(id);
+            }
         }
         self.push_mark_to_deck(deck);
         self.apply_band(deck);
@@ -1933,6 +1935,15 @@ impl SongApp {
         }
         // with every card off the engine removes the card sound (nothing to make)
         if !cards_for(&m).iter().any(ChainCard::is_active) && self.card_candidate(mark_id).is_none() {
+            if !self.marks_unreadable
+                && self
+                    .marks_on_disk
+                    .iter()
+                    .find(|d| d.id == mark_id)
+                    .is_none_or(|d| same_render_input(d, &m))
+            {
+                self.committed_renders.remove(mark_id);
+            }
             self.say_key("켜진 이펙트가 없어요");
             return;
         }
@@ -1942,6 +1953,7 @@ impl SongApp {
             return;
         }
         let Some(root) = self.root.clone() else { return };
+        self.committed_renders.remove(mark_id);
         self.rendering_mark_id = Some(mark_id.to_string());
         self.rendering_generation = Some(self.render_generation.get(mark_id).copied().unwrap_or(0));
         let _ = self.unarchive_candidate_for_render(&format!("cards-{mark_id}")); // changed cards are a live try again
@@ -1975,13 +1987,9 @@ impl SongApp {
     pub(crate) fn record_committed_pending_renders(&mut self) {
         let mut live: BTreeSet<String> = BTreeSet::new();
         for id in self
-            .engine_requests
+            .render_again
             .iter()
-            .filter_map(|r| match r {
-                EngineRequest::Render { mark_id, .. } => Some(mark_id.as_str()),
-                _ => None,
-            })
-            .chain(self.render_again.iter().map(String::as_str))
+            .map(String::as_str)
             .chain(self.scheduled_renders.iter().map(String::as_str))
             .chain(self.render_after_stop.iter().map(String::as_str))
         {
@@ -1999,9 +2007,7 @@ impl SongApp {
                 }
             }
         }
-        let active = self.rendering_mark_id.as_deref();
-        self.committed_renders
-            .retain(|id, _| live.contains(id) || active == Some(id.as_str()));
+        self.committed_renders.retain(|id, _| live.contains(id));
     }
 
     pub(crate) fn queued_render_count(&self) -> usize {
@@ -2053,17 +2059,25 @@ impl SongApp {
     pub(crate) fn take_committed_pending_render_queue(&mut self) -> Vec<String> {
         let queued = self.take_pending_render_queue();
         let committed = std::mem::take(&mut self.committed_renders);
-        queued
-            .into_iter()
-            .filter(|id| match committed.get(id) {
-                Some(None) => self.marks_unreadable,
-                Some(Some(snap)) => self
-                    .marks_on_disk
-                    .iter()
-                    .any(|d| d.id == *id && same_render_input(d, snap)),
-                None => false,
-            })
-            .collect()
+        let is_committed = |id: &str, snap: &Option<Mark>| match snap {
+            None => self.marks_unreadable,
+            Some(s) => self
+                .marks_on_disk
+                .iter()
+                .any(|d| d.id == id && same_render_input(d, s)),
+        };
+        let mut out = Vec::new();
+        for id in queued {
+            if committed.get(&id).is_some_and(|snap| is_committed(&id, snap)) && !out.iter().any(|x| x == &id) {
+                out.push(id);
+            }
+        }
+        for (id, snap) in committed {
+            if is_committed(&id, &snap) && !out.iter().any(|x| x == &id) {
+                out.push(id);
+            }
+        }
+        out
     }
 
     /// Re-adopts detached render state when the same project is reopened before its queue drains.
@@ -2100,12 +2114,6 @@ impl SongApp {
     pub fn render_finished(&mut self, mark_id: &str, ok: bool, output: &str, deck: &mut dyn Deck) {
         let expected_gen = self.rendering_generation.take();
         self.rendering_mark_id = None;
-        if !self.render_again.iter().any(|x| x == mark_id)
-            && !self.scheduled_renders.iter().any(|x| x == mark_id)
-            && !self.render_after_stop.contains(mark_id)
-        {
-            self.committed_renders.remove(mark_id);
-        }
         if expected_gen.is_some_and(|g| g != self.render_generation.get(mark_id).copied().unwrap_or(0)) {
             while self.rendering_mark_id.is_none() && !self.render_again.is_empty() {
                 let next = self.render_again.remove(0);

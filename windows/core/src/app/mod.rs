@@ -187,6 +187,7 @@ pub struct SongApp {
     /// marks.json is there but did not decode: nothing writes it until it reads again.
     pub(crate) marks_unreadable: bool,
     pub(crate) marks_dirty: bool,
+    pub(crate) defer_mark_saves: bool,
     pub(crate) taken_ai_marks: BTreeMap<String, String>,
     pub(crate) taken_ai_marks_on_disk: BTreeMap<String, String>,
     pub(crate) candidates: Vec<Candidate>,
@@ -316,6 +317,7 @@ impl SongApp {
             marks_on_disk: Vec::new(),
             marks_unreadable: false,
             marks_dirty: false,
+            defer_mark_saves: false,
             taken_ai_marks: BTreeMap::new(),
             taken_ai_marks_on_disk: BTreeMap::new(),
             candidates: Vec::new(),
@@ -1333,12 +1335,15 @@ impl SongApp {
         self.render_after_stop.retain(|id| self.marks.iter().any(|m| m.id == *id));
         let mut next_committed = BTreeMap::new();
         for (id, snap) in std::mem::take(&mut self.committed_renders) {
-            if !self.marks.iter().any(|m| m.id == id) {
-                continue;
-            }
             match snap {
                 Some(s) => {
-                    next_committed.insert(id, Some(s));
+                    if self
+                        .marks_on_disk
+                        .iter()
+                        .any(|d| d.id == id && marks::same_render_input(d, &s))
+                    {
+                        next_committed.insert(id, Some(s));
+                    }
                 }
                 None => {
                     if let Some(d) = self.marks_on_disk.iter().find(|d| d.id == id) {
@@ -1454,7 +1459,9 @@ impl SongApp {
     /// Saves the marks (the Mac app waits 0.25 s; here it is written at once, which the next read sees the same).
     pub(crate) fn save_marks(&mut self) {
         self.marks_dirty = true;
-        self.write_marks();
+        if !self.defer_mark_saves {
+            self.write_marks();
+        }
         self.session_dirty = true;
     }
 
