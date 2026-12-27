@@ -2366,3 +2366,248 @@ fn settings_write_failures_propagate_errors_and_retry_unarchive() {
     assert!(disk.get("archived_candidates").is_none(), "pending unarchive must retry on poll: {disk}");
     unsafe { aftertake_core_destroy(h) };
 }
+
+#[test]
+fn reopening_corrupt_marks_before_repair_keeps_committed_render() {
+    let Some(py) = python() else { return };
+    for poll_ms in [0u64, 1u64] {
+        let dir = TempDir::new(&format!("r8-p1-02-reopen-corrupt-{poll_ms}"));
+        let root = &dir.0;
+        make_project(root);
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+        let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","150","--render-write-candidate"],"poll_ms":poll_ms}).to_string()).unwrap();
+        // SAFETY: headless handle destroyed below.
+        let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+        let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+        ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.55,"render":true}));
+        ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.80,"render":true}));
+        let saved = std::fs::read(root.join("marks.json")).unwrap();
+        std::fs::write(root.join("marks.json"), b"{broken").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut saw_a = false;
+        while !saw_a && Instant::now() < deadline {
+            for ev in events(h) {
+                if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == a {
+                    saw_a = true;
+                }
+            }
+            if !saw_a {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+        assert!(saw_a);
+
+        // Close and reopen while marks.json is still corrupt: B must stay live across repeated reopens.
+        ok(h, json!({"type":"CloseProject"}));
+        assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 1);
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 1);
+        assert_eq!(command(h, json!({"type":"StartMaster"}))["ok"], false);
+        ok(h, json!({"type":"CloseProject"}));
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 1);
+
+        // Repair marks.json; B must resume and produce its candidate.
+        std::fs::write(root.join("marks.json"), &saved).unwrap();
+        let mut saw_b = false;
+        let deadline2 = Instant::now() + Duration::from_secs(15);
+        while !saw_b && Instant::now() < deadline2 {
+            for ev in events(h) {
+                if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == b {
+                    assert_eq!(ev["ok"], true, "{ev}");
+                    saw_b = true;
+                }
+            }
+            if !saw_b {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+        assert!(saw_b, "reopened deferred render B must finish after repair (poll_ms={poll_ms})");
+        let cands: Value = serde_json::from_slice(&std::fs::read(root.join("candidates.json")).unwrap()).unwrap();
+        assert!(cands["candidates"].as_array().unwrap().iter().any(|c| c["mark_id"] == b));
+        unsafe { aftertake_core_destroy(h) };
+    }
+}
+
+#[test]
+fn force_close_and_switch_after_dirty_draft_retains_earlier_committed_render() {
+    let Some(py) = python() else { return };
+    for (do_switch, dirty_kind) in [(false, "card"), (false, "timing"), (false, "render"), (true, "card")] {
+        let dir = TempDir::new(&format!("r8-p1-03-{do_switch}-{dirty_kind}"));
+        let root = &dir.0;
+        let other = dir.0.join("other");
+        make_project(root);
+        if do_switch {
+            make_project(&other);
+        }
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+        let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","200","--render-write-candidate"],"poll_ms":0}).to_string()).unwrap();
+        // SAFETY: headless handle destroyed below.
+        let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+        let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+        let c = ok(h, json!({"type":"MarkRange","start":0.8,"end":0.9}))["mark_id"].as_str().unwrap().to_string();
+        ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.4,"render":true}));
+        ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.80,"render":true}));
+        let saved = std::fs::read(root.join("marks.json")).unwrap();
+
+        // Corrupt marks.json, create dirty edits on B plus an uncommitted render on C, then force close/switch.
+        std::fs::write(root.join("marks.json"), b"{broken").unwrap();
+        match dirty_kind {
+            "card" => {
+                ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.90,"render":false}));
+            }
+            "timing" => {
+                ok(h, json!({"type":"SetMarkTiming","id":b,"start":0.52,"end":0.62}));
+            }
+            _ => {
+                ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.90,"render":true}));
+            }
+        }
+        ok(h, json!({"type":"SetCard","mark":c,"kind":"denoise","on":true,"amount":0.70,"render":true}));
+        if do_switch {
+            ok(h, json!({"type":"OpenProject","dir":&other,"force":true}));
+        } else {
+            ok(h, json!({"type":"CloseProject","force":true}));
+        }
+        std::fs::write(root.join("marks.json"), &saved).unwrap();
+
+        let mut done = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while done.len() < 2 && Instant::now() < deadline {
+            for ev in events(h) {
+                if ev["type"] == "engine_done" && ev["app"] == "render" {
+                    assert_eq!(ev["ok"], true, "{ev}");
+                    done.push(ev["mark_id"].as_str().unwrap().to_string());
+                }
+            }
+            if done.len() < 2 {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        assert_eq!(done, vec![a, b.clone()], "committed B must finish for switch={do_switch} dirty={dirty_kind}");
+        let cands: Value = serde_json::from_slice(&std::fs::read(root.join("candidates.json")).unwrap()).unwrap();
+        let cand_b = cands["candidates"].as_array().unwrap().iter().find(|x| x["mark_id"] == b).expect("candidate B");
+        assert_eq!(cand_b["chain"].as_array().unwrap().iter().find(|x| x["kind"] == "denoise").unwrap()["amount"], json!(0.8));
+        assert!(!cands["candidates"].as_array().unwrap().iter().any(|x| x["mark_id"] == c), "uncommitted C must not render");
+        unsafe { aftertake_core_destroy(h) };
+    }
+}
+
+#[test]
+fn destroy_after_marks_repair_never_launches_deferred_render() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("r8-p1-04-destroy-no-launch");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","100","--render-write-candidate"],"poll_ms":0}).to_string()).unwrap();
+    // SAFETY: headless handle destroyed below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.55,"render":true}));
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.80,"render":true}));
+    let saved = std::fs::read(root.join("marks.json")).unwrap();
+    std::fs::write(root.join("marks.json"), b"{broken").unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut saw_a = false;
+    while !saw_a && Instant::now() < deadline {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == a {
+                saw_a = true;
+            }
+        }
+        if !saw_a {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert!(saw_a);
+    assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 1);
+
+    // Repair marks.json and immediately destroy without polling: B must never launch after destroy.
+    std::fs::write(root.join("marks.json"), &saved).unwrap();
+    unsafe { aftertake_core_destroy(h) };
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!root.join("candidates").join(format!("cards-{b}.wav")).exists(), "destroy must not launch deferred render B");
+    if let Ok(bytes) = std::fs::read(root.join("candidates.json")) {
+        let cands: Value = serde_json::from_slice(&bytes).unwrap();
+        let ids: Vec<&str> = cands["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["mark_id"].as_str())
+            .collect();
+        assert!(!ids.contains(&b.as_str()), "destroy must not launch deferred render B: {ids:?}");
+    }
+}
+
+#[test]
+fn cross_handle_explicit_archive_survives_stale_unarchive_retry() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("r8-p2-01-cross-handle-archive");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let cfg = || CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","80","--render-write-candidate"],"poll_ms":0}).to_string()).unwrap();
+    let h1 = unsafe { aftertake_core_create(cfg().as_ptr(), std::ptr::null_mut()) };
+    let h2 = unsafe { aftertake_core_create(cfg().as_ptr(), std::ptr::null_mut()) };
+
+    ok(h1, json!({"type":"OpenProject","dir":root}));
+    let b = ok(h1, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let cand_b = format!("cards-{b}");
+    ok(h1, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.5,"render":true}));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut done1 = false;
+    while !done1 && Instant::now() < deadline {
+        for ev in events(h1) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == b {
+                done1 = true;
+            }
+        }
+        if !done1 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert!(done1);
+
+    // Corrupt app.json, rerender B on H1 so unarchive fails and queues retry, then close H1.
+    std::fs::write(root.join("app.json"), b"{broken").unwrap();
+    ok(h1, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.6,"render":true}));
+    let deadline2 = Instant::now() + Duration::from_secs(15);
+    let mut saw_err = false;
+    while !saw_err && Instant::now() < deadline2 {
+        for ev in events(h1) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == b {
+                assert!(ev.get("unarchive_error").is_some(), "{ev}");
+                saw_err = true;
+            }
+        }
+        if !saw_err {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert!(saw_err);
+    assert_eq!(ok(h1, json!({"type":"GetState"}))["live_jobs"], json!(1));
+    ok(h1, json!({"type":"CloseProject"}));
+
+    // Repair app.json empty and explicitly archive cards-b from H2.
+    std::fs::write(root.join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0}"#).unwrap();
+    ok(h2, json!({"type":"OpenProject","dir":root}));
+    ok(h2, json!({"type":"Archive","ids":[cand_b]}));
+
+    // H1 polling must retire its stale retry without reversing H2's explicit archive.
+    let _ = events(h1);
+    assert_eq!(ok(h1, json!({"type":"GetState"}))["live_jobs"], json!(0));
+    let disk: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+    assert_eq!(disk["archived_candidates"], json!([cand_b]), "H1 stale retry must not undo H2 explicit archive: {disk}");
+
+    unsafe { aftertake_core_destroy(h2) };
+    unsafe { aftertake_core_destroy(h1) };
+}

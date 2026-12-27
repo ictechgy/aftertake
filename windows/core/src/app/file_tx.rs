@@ -1,6 +1,7 @@
 //! Transactional file helpers inside `app/` so checked saves and deletes serialize
 //! participating writers and refuse to overwrite an intervening external change.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -172,12 +173,76 @@ pub(crate) fn publish_json_if_unchanged<T: Serialize + ?Sized>(
     }
 }
 
-/// Reads `app.json` under `.app-write.lock`, applies `mutate` to only the caller's fields,
-/// and publishes conditionally so unrelated concurrent edits (such as master settings or
-/// lyrics offset from another session) are never reverted.
-pub(crate) fn update_app_settings_on_disk(
+const ARCHIVE_TOKENS_KEY: &str = "archive_tokens";
+
+pub(crate) fn archive_token_of(settings: &AppSettingsFile, candidate_id: &str) -> Option<String> {
+    settings
+        .extra
+        .get(ARCHIVE_TOKENS_KEY)?
+        .as_object()?
+        .get(candidate_id)?
+        .as_str()
+        .map(str::to_string)
+}
+
+pub(crate) fn archive_tokens_map(settings: &AppSettingsFile) -> BTreeMap<String, String> {
+    let Some(map) = settings.extra.get(ARCHIVE_TOKENS_KEY).and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    map.iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+        .collect()
+}
+
+pub(crate) fn set_archive_token(settings: &mut AppSettingsFile, candidate_id: &str) -> String {
+    let tok = crate::files::atomic::token();
+    let entry = settings
+        .extra
+        .entry(ARCHIVE_TOKENS_KEY.to_string())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if !entry.is_object() {
+        *entry = Value::Object(serde_json::Map::new());
+    }
+    entry
+        .as_object_mut()
+        .expect("object above")
+        .insert(candidate_id.to_string(), Value::String(tok.clone()));
+    tok
+}
+
+pub(crate) fn clear_archive_token(settings: &mut AppSettingsFile, candidate_id: &str) {
+    let remove_key = match settings.extra.get_mut(ARCHIVE_TOKENS_KEY).and_then(Value::as_object_mut) {
+        Some(map) => {
+            map.remove(candidate_id);
+            map.is_empty()
+        }
+        None => false,
+    };
+    if remove_key {
+        settings.extra.remove(ARCHIVE_TOKENS_KEY);
+    }
+}
+
+/// Reads `marks.json` under the caller's project write lock without modifying memory.
+pub(crate) fn read_marks_file_under_lock(root: &Path) -> Result<Option<crate::model::MarksFile>> {
+    let marks_path = root.join("marks.json");
+    let Some(bytes) = read_raw_optional(&marks_path)? else {
+        return Ok(None);
+    };
+    check_schema_version_bytes("marks.json", &bytes)?;
+    serde_json::from_slice::<crate::model::MarksFile>(&bytes)
+        .map(Some)
+        .map_err(|e| CoreError::Decode {
+            file: "marks.json".to_string(),
+            message: e.to_string(),
+        })
+}
+
+/// Reads `app.json` under `.app-write.lock`, applies a fallible `mutate`,
+/// and publishes conditionally so unrelated concurrent edits are never reverted.
+pub(crate) fn update_app_settings_checked(
     root: &Path,
-    mut mutate: impl FnMut(&mut AppSettingsFile) -> bool,
+    mut mutate: impl FnMut(&mut AppSettingsFile) -> Result<bool>,
 ) -> Result<(bool, AppSettingsFile)> {
     let app_path = root.join("app.json");
     with_project_write_lock(root, || {
@@ -193,7 +258,7 @@ pub(crate) fn update_app_settings_on_disk(
                     })?
                 }
             };
-            if !mutate(&mut disk) {
+            if !mutate(&mut disk)? {
                 return Ok((false, disk));
             }
             match publish_json_if_unchanged(&app_path, "app.json", before.as_deref(), &disk)? {
@@ -203,6 +268,16 @@ pub(crate) fn update_app_settings_on_disk(
         }
         Err(CoreError::io(&app_path, io::Error::other("app.json changed concurrently")))
     })
+}
+
+/// Reads `app.json` under `.app-write.lock`, applies `mutate` to only the caller's fields,
+/// and publishes conditionally so unrelated concurrent edits (such as master settings or
+/// lyrics offset from another session) are never reverted.
+pub(crate) fn update_app_settings_on_disk(
+    root: &Path,
+    mut mutate: impl FnMut(&mut AppSettingsFile) -> bool,
+) -> Result<(bool, AppSettingsFile)> {
+    update_app_settings_checked(root, |disk| Ok(mutate(disk)))
 }
 
 /// Removes `candidate_id` from `archived_candidates` in `app.json` if present,
@@ -220,6 +295,42 @@ pub(crate) fn unarchive_candidate_on_disk(root: &Path, candidate_id: &str) -> Re
         let removed = list.len() != before;
         if list.is_empty() {
             disk.archived_candidates = None;
+        }
+        if removed {
+            clear_archive_token(disk, candidate_id);
+        }
+        removed
+    })?;
+    Ok(written.then_some(disk))
+}
+
+/// Removes `candidate_id` only if no newer explicit archive/unarchive token superseded the retry.
+pub(crate) fn unarchive_candidate_on_disk_if_token(
+    root: &Path,
+    candidate_id: &str,
+    expected_token: Option<&str>,
+) -> Result<Option<AppSettingsFile>> {
+    if !root.join("app.json").exists() {
+        return Ok(None);
+    }
+    let (written, disk) = update_app_settings_on_disk(root, |disk| {
+        let disk_token = archive_token_of(disk, candidate_id);
+        if let Some(dt) = disk_token.as_deref() {
+            if expected_token != Some(dt) {
+                return false;
+            }
+        }
+        let Some(list) = disk.archived_candidates.as_mut() else {
+            return false;
+        };
+        let before = list.len();
+        list.retain(|x| x != candidate_id);
+        let removed = list.len() != before;
+        if list.is_empty() {
+            disk.archived_candidates = None;
+        }
+        if removed {
+            clear_archive_token(disk, candidate_id);
         }
         removed
     })?;

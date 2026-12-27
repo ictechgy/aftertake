@@ -2700,12 +2700,12 @@ fn explicit_archive_retires_stale_pending_unarchive_retry() {
     // Queue pending unarchive via malformed app.json.
     std::fs::write(d.path().join("app.json"), b"{broken").unwrap();
     assert!(model.app.unarchive_candidate_for_render(&cand).is_err());
-    assert!(model.app.pending_unarchive.contains(&cand));
+    assert!(model.app.pending_unarchive.contains_key(&cand));
 
     // Repair settings empty and explicitly archive cards-b before any poll.
     std::fs::write(d.path().join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0}"#).unwrap();
     assert!(model.app.try_archive(&[cand.clone()]).unwrap());
-    assert!(!model.app.pending_unarchive.contains(&cand));
+    assert!(!model.app.pending_unarchive.contains_key(&cand));
 
     let s: crate::model::AppSettingsFile =
         serde_json::from_str(&std::fs::read_to_string(d.path().join("app.json")).unwrap()).unwrap();
@@ -2758,4 +2758,129 @@ fn failed_settings_undo_and_redo_preserve_history_stack() {
     assert_eq!(model.app.redo_name(), Some("제외한 항목 다시 보기"));
     std::fs::write(d.path().join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0,"archived_candidates":["c1"],"dismissed_findings":["f1"]}"#).unwrap();
     assert!(model.app.try_redo_step(&mut model.deck).unwrap());
+}
+
+#[test]
+fn deferred_dirty_save_and_checked_delete_preserve_ambiguous_duplicate_ids() {
+    use std::collections::BTreeMap;
+
+    // 1. Blocked delete of A + exact duplicate A inserted on disk -> both A records preserved.
+    let d1 = make_project("r8-p1-01-dup-exact");
+    write_marks5(&d1, &[("a", 0.1, 0.2, "open", None), ("b", 0.5, 0.6, "open", None), ("c", 0.8, 0.9, "open", None)]);
+    let mut m1 = Model::new();
+    m1.open(&d1);
+    let orig_a = saved_marks(&d1).marks.into_iter().find(|m| m.id == "a").unwrap();
+    std::fs::write(d1.path().join("marks.json"), b"{broken").unwrap();
+    m1.app.poll_files(&mut m1.deck);
+    assert!(m1.app.marks_unreadable);
+    m1.app.delete_mark("a", &mut m1.deck);
+    let mut dup_disk = crate::model::MarksFile::new(vec![orig_a.clone(), orig_a.clone(), m1.app.mark("b").unwrap().clone(), m1.app.mark("c").unwrap().clone()]);
+    d1.write("marks.json", &serde_json::to_string(&dup_disk).unwrap());
+    m1.app.poll_files(&mut m1.deck);
+    assert_eq!(m1.app.marks().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["a", "a", "b", "c"]);
+    assert_eq!(saved_marks(&d1).marks.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["a", "a", "b", "c"]);
+
+    // 2. Blocked delete of A + differing second A -> both A records preserved verbatim.
+    let d2 = make_project("r8-p1-01-dup-diff");
+    write_marks5(&d2, &[("a", 0.1, 0.2, "open", None), ("b", 0.5, 0.6, "open", None), ("c", 0.8, 0.9, "open", None)]);
+    let mut m2 = Model::new();
+    m2.open(&d2);
+    let orig_a2 = saved_marks(&d2).marks.into_iter().find(|m| m.id == "a").unwrap();
+    let mut second_a2 = orig_a2.clone();
+    second_a2.note = "second".into();
+    std::fs::write(d2.path().join("marks.json"), b"{broken").unwrap();
+    m2.app.poll_files(&mut m2.deck);
+    m2.app.delete_mark("a", &mut m2.deck);
+    dup_disk.marks = vec![orig_a2, second_a2, m2.app.mark("b").unwrap().clone(), m2.app.mark("c").unwrap().clone()];
+    d2.write("marks.json", &serde_json::to_string(&dup_disk).unwrap());
+    m2.app.poll_files(&mut m2.deck);
+    let a_notes: Vec<&str> = m2.app.marks().iter().filter(|m| m.id == "a").map(|m| m.note.as_str()).collect();
+    assert_eq!(a_notes, vec!["", "second"]);
+
+    // 3. Blocked dirty edit on A + exact duplicate A -> both A records preserved verbatim.
+    let d3 = make_project("r8-p1-01-dup-edit");
+    write_marks5(&d3, &[("a", 0.1, 0.2, "open", None), ("b", 0.5, 0.6, "open", None), ("c", 0.8, 0.9, "open", None)]);
+    let mut m3 = Model::new();
+    m3.open(&d3);
+    let orig_a3 = saved_marks(&d3).marks.into_iter().find(|m| m.id == "a").unwrap();
+    std::fs::write(d3.path().join("marks.json"), b"{broken").unwrap();
+    m3.app.poll_files(&mut m3.deck);
+    m3.app.set_note("a", "local");
+    dup_disk.marks = vec![orig_a3.clone(), orig_a3, m3.app.mark("b").unwrap().clone(), m3.app.mark("c").unwrap().clone()];
+    d3.write("marks.json", &serde_json::to_string(&dup_disk).unwrap());
+    m3.app.poll_files(&mut m3.deck);
+    let disk3 = saved_marks(&d3);
+    let a_notes3: Vec<&str> = disk3.marks.iter().filter(|m| m.id == "a").map(|m| m.note.as_str()).collect();
+    assert_eq!(a_notes3, vec!["", ""]);
+
+    // 4. Unrelated checked delete [B, C] while dirty delete A meets duplicate A -> AABC -> AA.
+    let d4 = make_project("r8-p1-01-checked-del");
+    write_marks5(&d4, &[("a", 0.1, 0.2, "open", None), ("b", 0.5, 0.6, "open", None), ("c", 0.8, 0.9, "open", None)]);
+    let mut m4 = Model::new();
+    m4.open(&d4);
+    let disk4 = saved_marks(&d4);
+    let orig_a4 = disk4.marks.iter().find(|m| m.id == "a").unwrap().clone();
+    let b4 = disk4.marks.iter().find(|m| m.id == "b").unwrap().clone();
+    let c4 = disk4.marks.iter().find(|m| m.id == "c").unwrap().clone();
+    let revs = BTreeMap::from([
+        ("b".to_string(), crate::app::marks::mark_revision(&b4)),
+        ("c".to_string(), crate::app::marks::mark_revision(&c4)),
+    ]);
+    // Lock file block keeps marks_unreadable=false while dirty deletion is pending in memory.
+    let lock_path = d4.path().join(".app-write.lock");
+    let _ = std::fs::remove_file(&lock_path);
+    std::fs::create_dir(&lock_path).unwrap();
+    m4.app.delete_mark("a", &mut m4.deck);
+    let _ = std::fs::remove_dir(&lock_path);
+    d4.write("marks.json", &serde_json::to_string(&crate::model::MarksFile::new(vec![orig_a4.clone(), orig_a4, b4, c4])).unwrap());
+    let deleted = m4.app.delete_marks_checked(&["b".into(), "c".into()], Some(&revs), &mut m4.deck).unwrap();
+    assert_eq!(deleted.unwrap().count(), 2);
+    assert_eq!(saved_marks(&d4).marks.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["a", "a"]);
+
+    // 5. Blocked batch Redo [A, B] + duplicate B inserted on disk -> ABBC -> BBC.
+    let d5 = make_project("r8-p1-01-batch-redo");
+    write_marks5(&d5, &[("a", 0.1, 0.2, "open", None), ("b", 0.5, 0.6, "open", None), ("c", 0.8, 0.9, "open", None)]);
+    let mut m5 = Model::new();
+    m5.open(&d5);
+    let orig_b5 = saved_marks(&d5).marks.into_iter().find(|m| m.id == "b").unwrap();
+    let orig_a5 = saved_marks(&d5).marks.into_iter().find(|m| m.id == "a").unwrap();
+    let orig_c5 = saved_marks(&d5).marks.into_iter().find(|m| m.id == "c").unwrap();
+    m5.app.delete_marks(&["a".into(), "b".into()], &mut m5.deck);
+    assert!(m5.app.undo_step(&mut m5.deck));
+    let lock_path5 = d5.path().join(".app-write.lock");
+    let _ = std::fs::remove_file(&lock_path5);
+    std::fs::create_dir(&lock_path5).unwrap();
+    assert!(m5.app.redo_step(&mut m5.deck));
+    let _ = std::fs::remove_dir(&lock_path5);
+    d5.write("marks.json", &serde_json::to_string(&crate::model::MarksFile::new(vec![orig_a5, orig_b5.clone(), orig_b5, orig_c5])).unwrap());
+    m5.app.poll_files(&mut m5.deck);
+    assert_eq!(saved_marks(&d5).marks.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["b", "b", "c"]);
+}
+
+#[test]
+fn archive_refuses_candidate_chosen_externally_before_poll() {
+    let d = make_project("r8-p2-02-desktop-archive");
+    write_marks5(&d, &[("a", 0.1, 0.2, "open", None)]);
+    let wav = std::fs::read(d.path().join("audio.wav")).unwrap();
+    std::fs::create_dir_all(d.path().join("candidates")).unwrap();
+    std::fs::write(d.path().join("candidates/ca.wav"), &wav).unwrap();
+    d.write(
+        "candidates.json",
+        &serde_json::json!({"schema_version":1,"candidates":[{"id":"ca","mark_id":"a","file":"candidates/ca.wav","label":"Fix A","created":"2026-12-20T00:00:00Z"}]}).to_string(),
+    );
+    let mut model = Model::new();
+    model.open(&d);
+
+    let mut disk = saved_marks(&d);
+    disk.marks[0].status = "resolved".into();
+    disk.marks[0].chosen_candidate_id = Some("ca".into());
+    d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+
+    assert!(!model.app.try_archive(&["ca".into()]).unwrap());
+    assert_eq!(model.app.mark("a").unwrap().chosen_candidate_id.as_deref(), Some("ca"));
+    assert!(!d.path().join("app.json").exists() || {
+        let s: crate::model::AppSettingsFile =
+            serde_json::from_str(&std::fs::read_to_string(d.path().join("app.json")).unwrap()).unwrap();
+        s.archived_candidates.is_none()
+    });
 }

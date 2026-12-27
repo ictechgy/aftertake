@@ -285,7 +285,9 @@ pub struct SongApp {
     /// Marks removed by reconciliation before playback cleanup has run on a `Deck`.
     pub(crate) pending_vanished_marks: BTreeSet<String>,
     pub(crate) pending_vanished_open_id: Option<String>,
-    pub(crate) pending_unarchive: BTreeSet<String>,
+    pub(crate) pending_unarchive: BTreeMap<String, Option<String>>,
+    /// Committed disk snapshot for each pending render (`None` when adopted while `marks.json` was unreadable).
+    pub(crate) committed_renders: BTreeMap<String, Option<Mark>>,
     pub(crate) ai_marks_waiting: bool,
     pub(crate) deck_needs_sync: bool,
 }
@@ -390,7 +392,8 @@ impl SongApp {
             mark_external_epoch: BTreeMap::new(),
             pending_vanished_marks: BTreeSet::new(),
             pending_vanished_open_id: None,
-            pending_unarchive: BTreeSet::new(),
+            pending_unarchive: BTreeMap::new(),
+            committed_renders: BTreeMap::new(),
             ai_marks_waiting: false,
             deck_needs_sync: false,
         }
@@ -652,6 +655,7 @@ impl SongApp {
         self.pending_vanished_marks.clear();
         self.pending_vanished_open_id = None;
         self.pending_unarchive.clear();
+        self.committed_renders.clear();
         self.ai_marks_waiting = false;
         self.deck_needs_sync = false;
     }
@@ -864,21 +868,24 @@ impl SongApp {
         self.sync_take_fold();
     }
 
-    /// Reads `app.json` under `.app-write.lock`, mutates only the caller's fields,
+    /// Reads `app.json` under `.app-write.lock`, applies a fallible mutation to only the caller's fields,
     /// publishes conditionally, and mirrors the resulting disk document into memory.
-    pub(crate) fn mutate_settings(&mut self, mut mutate: impl FnMut(&mut AppSettingsFile) -> bool) -> Result<bool> {
+    pub(crate) fn mutate_settings_checked(
+        &mut self,
+        mut mutate: impl FnMut(&mut AppSettingsFile) -> Result<bool>,
+    ) -> Result<bool> {
         let Some(root) = self.root.clone() else {
             return Ok(false);
         };
         if self.files.is_none() {
             let mut next = self.settings.clone();
-            if mutate(&mut next) {
+            if mutate(&mut next)? {
                 self.apply_loaded_settings(next, false);
                 return Ok(true);
             }
             return Ok(false);
         }
-        let (written, disk) = file_tx::update_app_settings_on_disk(&root, mutate)?;
+        let (written, disk) = file_tx::update_app_settings_checked(&root, mutate)?;
         if written {
             if let Some(files_mut) = self.files.as_mut() {
                 files_mut.mark_seen("app.json");
@@ -889,6 +896,12 @@ impl SongApp {
             self.retry_pending_unarchives();
         }
         Ok(written)
+    }
+
+    /// Reads `app.json` under `.app-write.lock`, mutates only the caller's fields,
+    /// publishes conditionally, and mirrors the resulting disk document into memory.
+    pub(crate) fn mutate_settings(&mut self, mut mutate: impl FnMut(&mut AppSettingsFile) -> bool) -> Result<bool> {
+        self.mutate_settings_checked(|disk| Ok(mutate(disk)))
     }
 
     /// Removes a candidate ID from `archived_candidates` on disk while preserving other fields.
@@ -915,7 +928,8 @@ impl SongApp {
                 Ok(false)
             }
             Err(e) => {
-                self.pending_unarchive.insert(candidate_id.to_string());
+                let expected = file_tx::archive_token_of(&self.settings, candidate_id);
+                self.pending_unarchive.insert(candidate_id.to_string(), expected);
                 Err(e)
             }
         }
@@ -925,18 +939,43 @@ impl SongApp {
         if self.pending_unarchive.is_empty() {
             return;
         }
-        let ids: Vec<String> = self.pending_unarchive.iter().cloned().collect();
-        for id in ids {
-            let _ = self.unarchive_candidate_for_render(&id);
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let entries: Vec<(String, Option<String>)> = self
+            .pending_unarchive
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (cid, expected_token) in entries {
+            match file_tx::unarchive_candidate_on_disk_if_token(&root, &cid, expected_token.as_deref()) {
+                Ok(Some(disk)) => {
+                    if let Some(files_mut) = self.files.as_mut() {
+                        files_mut.mark_seen("app.json");
+                    }
+                    self.apply_loaded_settings(disk, false);
+                    self.pending_unarchive.remove(&cid);
+                }
+                Ok(None) => {
+                    self.pending_unarchive.remove(&cid);
+                }
+                Err(_) => {}
+            }
         }
     }
 
-    pub(crate) fn take_pending_unarchives(&mut self) -> Vec<String> {
+    pub(crate) fn take_pending_unarchives(&mut self) -> Vec<(String, Option<String>)> {
         std::mem::take(&mut self.pending_unarchive).into_iter().collect()
     }
 
-    pub(crate) fn adopt_pending_unarchives(&mut self, ids: Vec<String>) {
-        self.pending_unarchive.extend(ids);
+    pub(crate) fn adopt_pending_unarchives(&mut self, items: Vec<(String, Option<String>)>) {
+        for (cid, token) in items {
+            self.pending_unarchive.insert(cid, token);
+        }
+    }
+
+    pub(crate) fn settings_archive_tokens(&self) -> BTreeMap<String, String> {
+        file_tx::archive_tokens_map(&self.settings)
     }
 
     /// Updates `self.settings.master` atomically against the current `app.json` on disk.
@@ -1291,6 +1330,24 @@ impl SongApp {
         self.marks_unreadable = false;
         self.marks = merged;
         self.marks_on_disk = file.marks.clone();
+        self.render_after_stop.retain(|id| self.marks.iter().any(|m| m.id == *id));
+        let mut next_committed = BTreeMap::new();
+        for (id, snap) in std::mem::take(&mut self.committed_renders) {
+            if !self.marks.iter().any(|m| m.id == id) {
+                continue;
+            }
+            match snap {
+                Some(s) => {
+                    next_committed.insert(id, Some(s));
+                }
+                None => {
+                    if let Some(d) = self.marks_on_disk.iter().find(|d| d.id == id) {
+                        next_committed.insert(id, Some(d.clone()));
+                    }
+                }
+            }
+        }
+        self.committed_renders = next_committed;
         let disk_taken = file.taken_ai_marks.clone().unwrap_or_default();
         self.taken_ai_marks = merge_taken_ai_marks(&self.taken_ai_marks_on_disk, &self.taken_ai_marks, &disk_taken);
         self.taken_ai_marks_on_disk = disk_taken.clone();
@@ -1485,6 +1542,7 @@ impl SongApp {
         });
         match tx {
             Ok(WriteTx::Written) => {
+                self.record_committed_pending_renders();
                 self.render_waiting();
                 true
             }
@@ -1888,6 +1946,9 @@ pub fn merge_after_stop(base: &[Mark], mine: &[Mark], file: &[Mark]) -> Vec<Mark
     if file == base {
         return mine.to_vec();
     }
+    let base_counts = marks::id_counts(base);
+    let mine_counts = marks::id_counts(mine);
+    let file_counts = marks::id_counts(file);
     let mut before: BTreeMap<&str, &Mark> = BTreeMap::new();
     for m in base {
         before.entry(m.id.as_str()).or_insert(m);
@@ -1898,6 +1959,13 @@ pub fn merge_after_stop(base: &[Mark], mine: &[Mark], file: &[Mark]) -> Vec<Mark
     }
     let mut out: Vec<Mark> = Vec::new();
     for f in file {
+        if file_counts.get(f.id.as_str()).copied().unwrap_or(0) > 1
+            || base_counts.get(f.id.as_str()).copied().unwrap_or(0) > 1
+            || mine_counts.get(f.id.as_str()).copied().unwrap_or(0) > 1
+        {
+            out.push(f.clone());
+            continue;
+        }
         match before.get(f.id.as_str()) {
             Some(b) if *b == f => {
                 if let Some(m) = now.get(f.id.as_str()) {
@@ -1913,6 +1981,7 @@ pub fn merge_after_stop(base: &[Mark], mine: &[Mark], file: &[Mark]) -> Vec<Mark
         .collect();
     for m in mine {
         if before.contains_key(m.id.as_str())
+            || file_counts.contains_key(m.id.as_str())
             || out.iter().any(|o| o.id == m.id)
             || external_additions.iter().any(|ext| marks::is_same_spot(ext, m))
         {

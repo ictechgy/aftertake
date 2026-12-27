@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -119,6 +119,7 @@ pub struct Core {
     link_master: Arc<Mutex<Option<PathBuf>>>,
     started: Instant,
     last_file_poll_us: AtomicU64,
+    shutting_down: AtomicBool,
 }
 
 fn seconds(name: &str, v: Option<f64>, default: f64) -> Result<Duration> {
@@ -187,6 +188,7 @@ impl Core {
             link_master: Arc::new(Mutex::new(None)),
             started: Instant::now(),
             last_file_poll_us: AtomicU64::new(0),
+            shutting_down: AtomicBool::new(false),
         })
     }
 
@@ -259,6 +261,7 @@ const _: fn() = || {
 
 impl Drop for Core {
     fn drop(&mut self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
         // the Link server first: its threads read the project through this handle
         let link = self.link.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(server) = link {
@@ -272,8 +275,15 @@ impl Drop for Core {
             let _ = thread.join();
         }
         self.discard_retake_jobs();
-        if self.close_project(false).is_err() {
-            let _ = self.close_project(true);
+        *self.link_master.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        {
+            let mut inner = self.lock();
+            inner.detached_renders.clear();
+            inner.pending_unarchive.clear();
+        }
+        self.close_project_for_drop();
+        for thread in self.threads.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            let _ = thread.join();
         }
     }
 }

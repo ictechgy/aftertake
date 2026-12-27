@@ -190,6 +190,7 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
                     let put = s.archived_candidates.get_or_insert_with(Vec::new);
                     if !put.contains(cid) {
                         put.push(cid.clone());
+                        crate::app::file_tx::set_archive_token(s, cid);
                     }
                     settings_changed = true;
                 }
@@ -394,7 +395,7 @@ fn apply_closed_op(op: &LinkOp, project: &ClosedProject<'_>, marks: &mut Vec<Mar
             let Some(cid) = op.candidate_id.as_deref().filter(|cid| of_mark(cid, &m.id)) else {
                 return rejected(op, Some(&m.id), "candidate_not_found");
             };
-            if m.chosen_candidate_id.as_deref() == Some(cid) {
+            if marks.iter().any(|x| x.chosen_candidate_id.as_deref() == Some(cid)) {
                 return rejected(op, Some(&m.id), "candidate_chosen");
             }
             applied(op, Some(&m.id)) // the caller keeps it in app.json
@@ -439,6 +440,16 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
         app.render_generation.clone(),
         app.deleted_mark.clone(),
         app.undo.clone(),
+        app.mark_focused,
+        app.band_solo,
+        app.status.clone(),
+        app.status_serial,
+        app.session_dirty,
+        app.scheduled_renders.clone(),
+        app.render_again.clone(),
+        app.render_after_stop.clone(),
+        app.committed_renders.clone(),
+        app.strength_baselines.clone(),
     );
     let batch_start_epochs: HashMap<String, u64> = app
         .marks
@@ -449,7 +460,11 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
     let mut receipts = Receipts::new(receipts_file, &request.client_id);
     let mut out = Vec::new();
     let mut id_map: HashMap<String, String> = HashMap::new();
-    let (mut applied_count, mut needs_flush, mut master_requested) = (0usize, false, false);
+    let mut deferred_deletes: Vec<(usize, usize, Mark)> = Vec::new();
+    let mut deferred_delete_open_id: Option<String> = None;
+    let mut staged_archives: Vec<(usize, String, String)> = Vec::new();
+    let mut staged_renders: Vec<(usize, String)> = Vec::new();
+    let (mut needs_flush, mut master_requested) = (false, false);
     for raw_op in &request.ops {
         if let Some(dup) = receipts.duplicate(raw_op) {
             record_id_remap(raw_op, dup.mark_id.as_deref(), &mut id_map);
@@ -461,14 +476,30 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
             out.push(rejected(&op, op.mark_id.as_deref(), "marks_unreadable"));
             continue;
         }
-        let r = apply_open_op(app, deck, &op, dir, max_dur, nyquist, master_busy || master_requested, &batch_start_epochs);
+        let out_idx = out.len();
+        let mut stage = OpenStage {
+            out_idx,
+            deferred_deletes: &mut deferred_deletes,
+            deferred_delete_open_id: &mut deferred_delete_open_id,
+            staged_archives: &mut staged_archives,
+            staged_renders: &mut staged_renders,
+            has_staged_render: false,
+        };
+        let r = apply_open_op(
+            app,
+            &op,
+            dir,
+            max_dur,
+            nyquist,
+            master_busy || master_requested,
+            &batch_start_epochs,
+            &mut stage,
+        );
         if r.status == "applied" {
             record_id_remap(raw_op, r.mark_id.as_deref(), &mut id_map);
-            receipts.record(&op.op_id, r.mark_id.as_deref());
-            applied_count += 1;
             match op.op_type {
                 LinkOpType::TriggerMaster => master_requested = true,
-                LinkOpType::TriggerRender => {}
+                LinkOpType::TriggerRender | LinkOpType::ArchiveCandidate => {}
                 _ => needs_flush = true,
             }
         }
@@ -490,6 +521,16 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
             render_generation,
             deleted_mark,
             undo,
+            mark_focused,
+            band_solo,
+            status,
+            status_serial,
+            session_dirty,
+            scheduled_renders,
+            render_again,
+            render_after_stop,
+            committed_renders,
+            strength_baselines,
         ) = rollback;
         app.marks = marks;
         app.marks_on_disk = marks_on_disk;
@@ -505,15 +546,80 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
         app.render_generation = render_generation;
         app.deleted_mark = deleted_mark;
         app.undo = undo;
+        app.mark_focused = mark_focused;
+        app.band_solo = band_solo;
+        app.status = status;
+        app.status_serial = status_serial;
+        app.session_dirty = session_dirty;
+        app.scheduled_renders = scheduled_renders;
+        app.render_again = render_again;
+        app.render_after_stop = render_after_stop;
+        app.committed_renders = committed_renders;
+        app.strength_baselines = strength_baselines;
         app.reconcile_marks_from_disk();
         app.after_marks_changed();
         app.sync_deck_if_needed(deck);
         return Err(CoreError::io(f.path("marks.json"), std::io::Error::other("marks.json was not written: the phone's changes were taken back")));
     }
+    if !deferred_deletes.is_empty() {
+        let mut actual_deletes: Vec<(usize, Mark)> = Vec::new();
+        for (out_idx, num, snap) in deferred_deletes {
+            if app.marks.iter().any(|cur| cur.id == snap.id) {
+                out[out_idx] = rejected(&request.ops[out_idx], Some(&snap.id), "mark_changed");
+            } else {
+                actual_deletes.push((num, snap));
+            }
+        }
+        if !actual_deletes.is_empty() {
+            app.finish_deleted_marks(actual_deletes, deferred_delete_open_id, deck);
+            app.after_marks_changed();
+            app.sync_deck_if_needed(deck);
+        }
+    }
+    if !staged_archives.is_empty() {
+        let cids: Vec<String> = staged_archives.iter().map(|(_, _, cid)| cid.clone()).collect();
+        match app.try_archive_link_batch(&cids) {
+            Ok(rejections) => {
+                for (out_idx, mid, cid) in staged_archives {
+                    if let Some(reason) = rejections.get(&cid) {
+                        out[out_idx] = rejected(&request.ops[out_idx], Some(&mid), reason);
+                    }
+                }
+            }
+            Err(reason) => {
+                for (out_idx, mid, _) in staged_archives {
+                    out[out_idx] = rejected(&request.ops[out_idx], Some(&mid), reason);
+                }
+            }
+        }
+    }
+    for (out_idx, mid) in staged_renders {
+        if app.mark(&mid).is_some() {
+            app.schedule_render(&mid);
+        } else {
+            out[out_idx] = rejected(&request.ops[out_idx], Some(&mid), "mark_not_found");
+        }
+    }
+    let mut applied_count = 0usize;
+    for (raw_op, r) in request.ops.iter().zip(out.iter()) {
+        if r.status == "applied" {
+            receipts.record(&raw_op.op_id, r.mark_id.as_deref());
+            applied_count += 1;
+        }
+    }
     if applied_count > 0 {
         f.write(RECEIPTS, &receipts.file).map_err(|e| write_failed(&f, RECEIPTS, e))?;
     }
     Ok(OpenOutcome { response: LinkOpBatchResponse { receipts: out, revision: revision(app), extra: Extra::new() }, master_requested, applied: applied_count })
+}
+
+struct OpenStage<'a> {
+    out_idx: usize,
+    deferred_deletes: &'a mut Vec<(usize, usize, Mark)>,
+    deferred_delete_open_id: &'a mut Option<String>,
+    staged_archives: &'a mut Vec<(usize, String, String)>,
+    staged_renders: &'a mut Vec<(usize, String)>,
+    has_staged_render: bool,
 }
 
 /// `addMarkFromMobile`: the same spot marked again is the marker already there.
@@ -533,14 +639,15 @@ fn add_mark_from_mobile(app: &mut SongApp, m: Mark) -> String {
 
 fn apply_open_op(
     app: &mut SongApp,
-    deck: &mut dyn Deck,
     op: &LinkOp,
     dir: &Path,
     max_dur: f64,
     nyquist: f64,
     master_busy: bool,
     batch_start_epochs: &HashMap<String, u64>,
+    stage: &mut OpenStage<'_>,
 ) -> LinkOpReceipt {
+    stage.has_staged_render = !stage.staged_renders.is_empty();
     let id = op.mark_id.clone().filter(|id| app.mark(id).is_some());
     let not_found = || rejected(op, op.mark_id.as_deref(), "mark_not_found");
     match op.op_type {
@@ -587,13 +694,17 @@ fn apply_open_op(
             if app.mark_external_epoch(&id) != epoch_before || app.marks.iter().filter(|m| m.id == id).count() != 1 {
                 return rejected(op, Some(&id), "mark_changed");
             }
-            if app.delete_mark(&id, deck).is_some() {
-                applied(op, Some(&id))
-            } else if app.mark(&id).is_none() {
-                not_found()
-            } else {
-                rejected(op, Some(&id), "mark_changed")
+            let Some(pos) = app.marks.iter().position(|m| m.id == id) else {
+                return not_found();
+            };
+            if app.selected_mark_id.as_deref() == Some(id.as_str()) {
+                *stage.deferred_delete_open_id = Some(id.clone());
             }
+            let snap = app.marks.remove(pos);
+            app.marks_dirty = true;
+            app.session_dirty = true;
+            stage.deferred_deletes.push((stage.out_idx, pos + 1, snap));
+            applied(op, Some(&id))
         }
         LinkOpType::ChooseCandidate => {
             let Some(id) = id else { return not_found() };
@@ -649,16 +760,24 @@ fn apply_open_op(
         }
         LinkOpType::ArchiveCandidate => {
             let Some(id) = id else { return not_found() };
+            app.reconcile_marks_from_disk();
+            if app.marks_unreadable {
+                return rejected(op, Some(&id), "marks_unreadable");
+            }
+            if app.mark(&id).is_none() {
+                return not_found();
+            }
+            if app.marks.iter().filter(|m| m.id == id).count() != 1 {
+                return rejected(op, Some(&id), "mark_changed");
+            }
             let Some(cid) = op.candidate_id.clone().filter(|cid| app.candidates.iter().any(|c| &c.id == cid && c.mark_id.as_deref() == Some(id.as_str()))) else {
                 return rejected(op, Some(&id), "candidate_not_found");
             };
-            if app.mark(&id).and_then(|m| m.chosen_candidate_id.as_deref()) == Some(cid.as_str()) {
+            if app.marks.iter().any(|m| m.chosen_candidate_id.as_deref() == Some(cid.as_str())) {
                 return rejected(op, Some(&id), "candidate_chosen");
             }
-            match app.try_archive(&[cid]) {
-                Ok(_) => applied(op, Some(&id)),
-                Err(_) => rejected(op, Some(&id), "settings_write_failed"),
-            }
+            stage.staged_archives.push((stage.out_idx, id.clone(), cid));
+            applied(op, Some(&id))
         }
         LinkOpType::RequestAI => {
             let Some(id) = id else { return not_found() };
@@ -683,25 +802,49 @@ fn apply_open_op(
         }
         LinkOpType::TriggerRender => {
             let Some(id) = id else { return not_found() };
+            let epoch_before = batch_start_epochs.get(&id).copied().unwrap_or(0);
+            app.reconcile_marks_from_disk();
+            if app.marks_unreadable {
+                return rejected(op, Some(&id), "marks_unreadable");
+            }
+            if app.mark(&id).is_none() {
+                return not_found();
+            }
+            if app.mark_external_epoch(&id) != epoch_before || app.marks.iter().filter(|m| m.id == id).count() != 1 {
+                return rejected(op, Some(&id), "mark_changed");
+            }
             if app.rendering_mark_id().is_some() {
                 return rejected(op, Some(&id), "busy");
             }
-            let m = app.mark(&id).cloned().expect("found above");
+            let m = app.mark(&id).cloned().expect("checked above");
             if !app.cards(&m).iter().any(|c| c.is_active()) && app.card_candidate(&id).is_none() {
                 return rejected(op, Some(&id), "no_active_effects");
             }
             if !app.write_marks() {
                 return rejected(op, Some(&id), if app.marks_unreadable { "marks_unreadable" } else { "save_failed" });
             }
-            app.schedule_render(&id);
+            if app.mark(&id).is_none() {
+                return not_found();
+            }
+            if app.mark_external_epoch(&id) != epoch_before || app.marks.iter().filter(|m| m.id == id).count() != 1 {
+                return rejected(op, Some(&id), "mark_changed");
+            }
+            let m_after = app.mark(&id).cloned().expect("checked above");
+            if !app.cards(&m_after).iter().any(|c| c.is_active()) && app.card_candidate(&id).is_none() {
+                return rejected(op, Some(&id), "no_active_effects");
+            }
+            stage.staged_renders.push((stage.out_idx, id.clone()));
             applied(op, Some(&id))
         }
         LinkOpType::TriggerMaster => {
-            if master_busy || app.has_pending_renders() {
+            if master_busy || app.has_pending_renders() || stage.has_staged_render {
                 return rejected(op, None, "busy");
             }
             if !app.write_marks() {
                 return rejected(op, None, if app.marks_unreadable { "marks_unreadable" } else { "save_failed" });
+            }
+            if master_busy || app.has_pending_renders() || stage.has_staged_render {
+                return rejected(op, None, "busy");
             }
             applied(op, None)
         }
@@ -1139,5 +1282,187 @@ mod tests {
         let after_b2 = fb2.read::<MarksFile>("marks.json").unwrap();
         assert_eq!(after_b2.marks.iter().find(|m| m.id == "b").unwrap().note, "phoneB2");
         assert_eq!(after_b2.marks.iter().find(|m| m.id == "a").unwrap().note, "external");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_link_delete_preserves_looping_and_queued_render() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = crate::files::atomic::testdir::TestDir::new("link-ops-failed-del-render");
+        let root = temp.path().join("song");
+        let f = write_link_project(
+            &root,
+            vec![make_link_test_mark("a", 0.1, 0.2, ""), make_link_test_mark("b", 0.5, 0.6, "")],
+        );
+        let mut app = SongApp::new();
+        let mut deck = crate::app::test_support::deck();
+        app.open(&root, &mut deck).unwrap();
+        let on = crate::app::marks::CardChange { on: Some(true), amount: Some(0.5), ..Default::default() };
+        app.set_card("a", crate::model::CardKind::Denoise, &on, true);
+        app.set_card("b", crate::model::CardKind::Denoise, &on, true);
+        assert_eq!(app.take_engine_requests().len(), 1);
+        app.select_mark(Some("b"), &mut deck);
+        app.set_looping(true, &mut deck);
+        assert!(deck.looping());
+
+        let orig_mode = std::fs::metadata(&root).unwrap().permissions().mode();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let del_req: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [{"op_id": "del-b-fail", "type": "delete_mark", "mark_id": "b"}]
+        }))
+        .unwrap();
+        let res = apply_open(&mut app, &mut deck, &root, &del_req, false);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(orig_mode)).unwrap();
+        assert!(res.is_err());
+        assert!(app.mark("b").is_some());
+        assert!(!app.marks_dirty);
+        assert!(deck.looping());
+        assert_eq!(app.selected_mark_id(), Some("b"));
+        assert!(f.read::<MarksFile>("marks.json").unwrap().marks.iter().any(|m| m.id == "b"));
+
+        app.render_finished("a", true, "ok", &mut deck);
+        let next = app.take_engine_requests();
+        assert_eq!(next.len(), 1);
+        assert!(matches!(&next[0], crate::app::EngineRequest::Render { mark_id, .. } if mark_id == "b"));
+    }
+
+    #[test]
+    fn link_archive_validates_authoritative_marks_and_stages_mixed_batches() {
+        let temp = crate::files::atomic::testdir::TestDir::new("link-ops-archive-stage");
+        let root = temp.path().join("song");
+        let f = write_link_project(&root, vec![make_link_test_mark("a", 0.1, 0.2, "")]);
+        std::fs::create_dir_all(root.join("candidates")).unwrap();
+        std::fs::write(root.join("candidates/ca.wav"), b"wav").unwrap();
+        let mut fc = ProjectFiles::new(&root);
+        fc.write(
+            "candidates.json",
+            &serde_json::json!({"schema_version":1,"candidates":[{"id":"ca","mark_id":"a","file":"candidates/ca.wav","label":"Fix","created":iso::now()}]}),
+        )
+        .unwrap();
+        let mut app = SongApp::new();
+        let mut deck = crate::app::test_support::deck();
+        app.open(&root, &mut deck).unwrap();
+        assert!(app.write_marks());
+
+        // (a) External choose before polling rejects ArchiveCandidate without touching app.json.
+        let mut chosen_disk: MarksFile = f.read("marks.json").unwrap();
+        chosen_disk.marks[0].status = "resolved".into();
+        chosen_disk.marks[0].chosen_candidate_id = Some("ca".into());
+        std::fs::write(root.join("marks.json"), serde_json::to_vec(&chosen_disk).unwrap()).unwrap();
+        let req: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [{"op_id": "arch-chosen", "type": "archive_candidate", "mark_id": "a", "candidate_id": "ca"}]
+        }))
+        .unwrap();
+        let res = apply_open(&mut app, &mut deck, &root, &req, false).unwrap();
+        assert_eq!(res.response.receipts[0].status, "rejected");
+        assert_eq!(res.response.receipts[0].reason.as_deref(), Some("candidate_chosen"));
+        assert!(!read_receipts(&f).unwrap().applied_ops.contains_key("phone:arch-chosen"));
+        assert!(archived_in(&root).is_empty());
+
+        // (b) Malformed marks.json rejects ArchiveCandidate without writing app.json.
+        let root2 = temp.path().join("song-corrupt");
+        write_link_project(&root2, vec![make_link_test_mark("a", 0.1, 0.2, "")]);
+        std::fs::create_dir_all(root2.join("candidates")).unwrap();
+        std::fs::write(root2.join("candidates/ca.wav"), b"wav").unwrap();
+        ProjectFiles::new(&root2)
+            .write(
+                "candidates.json",
+                &serde_json::json!({"schema_version":1,"candidates":[{"id":"ca","mark_id":"a","file":"candidates/ca.wav","label":"Fix","created":iso::now()}]}),
+            )
+            .unwrap();
+        let mut app2 = SongApp::new();
+        let mut deck2 = crate::app::test_support::deck();
+        app2.open(&root2, &mut deck2).unwrap();
+        std::fs::write(root2.join("marks.json"), b"{broken").unwrap();
+        let res2 = apply_open(&mut app2, &mut deck2, &root2, &req, false).unwrap();
+        assert_eq!(res2.response.receipts[0].status, "rejected");
+        assert_eq!(res2.response.receipts[0].reason.as_deref(), Some("marks_unreadable"));
+        assert!(archived_in(&root2).is_empty());
+
+        // (c) Mixed batch [ArchiveCandidate, UpdateMark] under blocked marks write leaves app.json untouched.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let root3 = temp.path().join("song-mixed-ro");
+            write_link_project(&root3, vec![make_link_test_mark("a", 0.1, 0.2, "")]);
+            std::fs::create_dir_all(root3.join("candidates")).unwrap();
+            std::fs::write(root3.join("candidates/ca.wav"), b"wav").unwrap();
+            ProjectFiles::new(&root3)
+                .write(
+                    "candidates.json",
+                    &serde_json::json!({"schema_version":1,"candidates":[{"id":"ca","mark_id":"a","file":"candidates/ca.wav","label":"Fix","created":iso::now()}]}),
+                )
+                .unwrap();
+            let mut app3 = SongApp::new();
+            let mut deck3 = crate::app::test_support::deck();
+            app3.open(&root3, &mut deck3).unwrap();
+            assert!(app3.write_marks());
+            let orig_mode = std::fs::metadata(&root3).unwrap().permissions().mode();
+            std::fs::set_permissions(&root3, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let mixed: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+                "client_id": "phone",
+                "ops": [
+                    {"op_id": "mix-arch", "type": "archive_candidate", "mark_id": "a", "candidate_id": "ca"},
+                    {"op_id": "mix-upd", "type": "update_mark", "mark_id": "a", "note": "phone"}
+                ]
+            }))
+            .unwrap();
+            let res3 = apply_open(&mut app3, &mut deck3, &root3, &mixed, false);
+            std::fs::set_permissions(&root3, std::fs::Permissions::from_mode(orig_mode)).unwrap();
+            assert!(res3.is_err());
+            assert!(archived_in(&root3).is_empty());
+        }
+    }
+
+    #[test]
+    fn link_trigger_render_rejects_externally_deleted_or_modified_mark() {
+        let temp = crate::files::atomic::testdir::TestDir::new("link-ops-trigger-render");
+        let root = temp.path().join("song-del");
+        let f = write_link_project(&root, vec![make_link_test_mark("a", 0.1, 0.2, "")]);
+        let mut app = SongApp::new();
+        let mut deck = crate::app::test_support::deck();
+        app.open(&root, &mut deck).unwrap();
+        let on = crate::app::marks::CardChange { on: Some(true), amount: Some(0.5), ..Default::default() };
+        app.set_card("a", crate::model::CardKind::Denoise, &on, false);
+        assert!(app.write_marks());
+
+        // Externally delete A before polling -> TriggerRender rejects mark_not_found without receipt or render.
+        std::fs::write(root.join("marks.json"), serde_json::to_vec(&MarksFile::new(vec![])).unwrap()).unwrap();
+        let req: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [{"op_id": "trig-del", "type": "trigger_render", "mark_id": "a"}]
+        }))
+        .unwrap();
+        let res = apply_open(&mut app, &mut deck, &root, &req, false).unwrap();
+        assert_eq!(res.response.receipts[0].status, "rejected");
+        assert_eq!(res.response.receipts[0].reason.as_deref(), Some("mark_not_found"));
+        assert!(!read_receipts(&f).unwrap().applied_ops.contains_key("phone:trig-del"));
+        assert!(!app.has_pending_renders());
+        assert!(app.take_engine_requests().is_empty());
+
+        // Externally modify A before polling -> TriggerRender rejects mark_changed without receipt or render.
+        let root2 = temp.path().join("song-mod");
+        let f2 = write_link_project(&root2, vec![make_link_test_mark("a", 0.1, 0.2, "")]);
+        let mut app2 = SongApp::new();
+        let mut deck2 = crate::app::test_support::deck();
+        app2.open(&root2, &mut deck2).unwrap();
+        app2.set_card("a", crate::model::CardKind::Denoise, &on, false);
+        assert!(app2.write_marks());
+        let mut disk2: MarksFile = f2.read("marks.json").unwrap();
+        disk2.marks[0].note = "external".into();
+        std::fs::write(root2.join("marks.json"), serde_json::to_vec(&disk2).unwrap()).unwrap();
+        let req2: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [{"op_id": "trig-mod", "type": "trigger_render", "mark_id": "a"}]
+        }))
+        .unwrap();
+        let res2 = apply_open(&mut app2, &mut deck2, &root2, &req2, false).unwrap();
+        assert_eq!(res2.response.receipts[0].status, "rejected");
+        assert_eq!(res2.response.receipts[0].reason.as_deref(), Some("mark_changed"));
+        assert!(!read_receipts(&f2).unwrap().applied_ops.contains_key("phone:trig-mod"));
+        assert!(!app2.has_pending_renders());
+        assert!(app2.take_engine_requests().is_empty());
     }
 }

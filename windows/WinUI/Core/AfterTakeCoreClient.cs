@@ -180,12 +180,16 @@ public sealed partial class AfterTakeCoreClient : IDisposable
             : JsonNode.Parse(reply) as JsonObject ?? throw new CoreException("internal", "the core's reply is not an object");
         if (parsed["ok"]?.GetValue<bool>() == true)
         {
+            long? primaryJob = null;
             if (parsed["job"] is JsonValue single && single.TryGetValue(out long jobId))
+            {
+                primaryJob = jobId;
                 JobStarted?.Invoke(jobId);
+            }
             if (parsed["jobs"] is JsonArray many)
             {
                 foreach (JsonNode? item in many)
-                    if (item is JsonValue v && v.TryGetValue(out long id))
+                    if (item is JsonValue v && v.TryGetValue(out long id) && id != primaryJob)
                         JobStarted?.Invoke(id);
             }
             return parsed;

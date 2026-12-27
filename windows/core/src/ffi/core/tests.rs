@@ -139,3 +139,55 @@ fn finish_engine_jobs_reserves_follow_up_render_before_returning() {
     let detached_match = core.lock().detached_renders.iter().any(|q| q.active_job == Some(job_b) && q.active_mark_id.as_deref() == Some(b.as_str()));
     assert!(detached_match, "closing right after completion must keep reserved follow-up job {job_b}");
 }
+
+#[test]
+fn link_queued_render_does_not_steal_or_hide_checkup_job_id() {
+    let py = std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|_| "python3")
+        .or_else(|| {
+            std::process::Command::new("python")
+                .arg("--version")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|_| "python")
+        });
+    let Some(py) = py else { return };
+    let project = make_project("r8-p2-04-checkup-job-id");
+    let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let cfg = json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","120"],"poll_ms":0});
+    let core = Core::new(&cfg.to_string()).unwrap();
+    core.open_project(project.path()).unwrap();
+    let a = core.command(r#"{"type":"MarkRange","start":0.1,"end":0.2}"#)["mark_id"].as_str().unwrap().to_string();
+
+    // Queue a Link-style render without draining, then run manual checkup.
+    core.with_session(|s| {
+        s.app.set_card(&a, crate::model::CardKind::Denoise, &crate::app::marks::CardChange { on: Some(true), amount: Some(0.5), ..Default::default() }, true);
+        Ok(())
+    }).unwrap();
+    let reply = core.run(Command::Song(SongCommand::RunCheckup)).unwrap();
+    let checkup_id = reply["job"].as_u64().expect("manual checkup must keep its own job id");
+    let all_jobs: Vec<u64> = reply["jobs"].as_array().expect("jobs array when render also launched").iter().map(|v| v.as_u64().unwrap()).collect();
+    assert_eq!(all_jobs.len(), 2);
+    assert!(all_jobs.contains(&checkup_id));
+    core.with_session(|s| {
+        assert!(matches!(s.app_jobs.get(&checkup_id), Some(super::jobs::AppJob::Checkup)));
+        Ok(())
+    }).unwrap();
+
+    // Queue another render while checkup is already running (after A finishes rendering), then call RunCheckup again: must NOT return render as "job".
+    let b = core.command(r#"{"type":"MarkRange","start":0.5,"end":0.6}"#)["mark_id"].as_str().unwrap().to_string();
+    core.with_session(|s| {
+        s.app.render_finished(&a, true, "ok", &mut s.transport);
+        s.app.set_card(&b, crate::model::CardKind::Denoise, &crate::app::marks::CardChange { on: Some(true), amount: Some(0.6), ..Default::default() }, true);
+        Ok(())
+    }).unwrap();
+    let dup = core.run(Command::Song(SongCommand::RunCheckup)).unwrap();
+    assert!(dup.get("job").is_none(), "duplicate checkup must never bind unrelated render as job: {dup}");
+    assert_eq!(dup["jobs"].as_array().map(Vec::len), Some(1));
+    core.close_project(true).unwrap();
+}

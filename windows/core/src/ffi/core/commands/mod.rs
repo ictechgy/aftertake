@@ -333,26 +333,30 @@ impl Core {
     // MARK: the song screen
 
     fn song(&self, command: SongCommand) -> Result<Value> {
-        let (generation, mut reply, reserved) = {
+        let (generation, pre_reserved, run_result, own_reserved) = {
             let mut inner = self.lock();
             let generation = inner.session_gen;
             let s = inner.session.as_mut().ok_or(crate::error::CoreError::NoProject)?;
-            let reply = song::run(&mut s.app, &mut s.transport, command)?;
+            let pre_reserved = Self::reserve_engine_requests(s, || self.next_job());
+            let run_result = song::run(&mut s.app, &mut s.transport, command);
             s.app.sync_deck_if_needed(&mut s.transport);
             s.app.write_session_if_needed(&s.transport);
-            let reserved = Self::reserve_engine_requests(s, || self.next_job());
+            let own_reserved = Self::reserve_engine_requests(s, || self.next_job());
             s.absorb_own_writes();
-            (generation, reply, reserved)
+            (generation, pre_reserved, run_result, own_reserved)
         };
-        let jobs = self.spawn_reserved(generation, reserved);
+        let pre_jobs = self.spawn_reserved(generation, pre_reserved);
+        let mut reply = run_result?;
+        let own_jobs = self.spawn_reserved(generation, own_reserved);
         self.drain_loads();
-        if jobs.len() == 1 {
-            if let Some(map) = reply.as_object_mut() {
-                map.entry("job").or_insert_with(|| json!(jobs[0]));
+        let mut all_jobs = pre_jobs;
+        all_jobs.extend(own_jobs.iter().copied());
+        if let Some(map) = reply.as_object_mut() {
+            if own_jobs.len() == 1 {
+                map.entry("job").or_insert_with(|| json!(own_jobs[0]));
             }
-        } else if jobs.len() > 1 {
-            if let Some(map) = reply.as_object_mut() {
-                map.entry("jobs").or_insert_with(|| json!(jobs));
+            if all_jobs.len() > 1 || (own_jobs.is_empty() && !all_jobs.is_empty()) {
+                map.entry("jobs").or_insert_with(|| json!(all_jobs));
             }
         }
         self.sync_link();

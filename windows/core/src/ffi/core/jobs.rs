@@ -3,6 +3,7 @@
 //! the handle, so it outlives `RetakeClose` and a switch to another project, and its staged WAV is removed
 //! wherever it ends.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -132,6 +133,9 @@ impl Core {
     /// What the song screen asked for meanwhile: reserve pending engine commands before reading
     /// audio into slots so close/switch/concurrent commands never observe an unreserved follow-up.
     pub(super) fn drain_app(&self) -> Vec<u64> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
         let mut started = Vec::new();
         if let Ok((generation, reserved)) = self.begin_load(|s| Ok(Self::reserve_engine_requests(s, || self.next_job()))) {
             started.extend(self.spawn_reserved(generation, reserved));
@@ -148,6 +152,7 @@ impl Core {
         root: &Path,
         active_render: Option<(u64, String)>,
         queued: Vec<String>,
+        archive_tokens: BTreeMap<String, String>,
     ) {
         if active_render.is_none() && queued.is_empty() {
             return;
@@ -162,6 +167,7 @@ impl Core {
                     q.pending_marks.push_back(mark_id);
                 }
             }
+            q.archive_tokens.extend(archive_tokens);
         } else {
             let (active_job, active_mark_id) = match active_render {
                 Some((job_id, mark_id)) => (Some(job_id), Some(mark_id)),
@@ -174,13 +180,20 @@ impl Core {
                 pending_marks: queued.into_iter().collect(),
                 blocked_marks: false,
                 last_retry: Instant::now() - Duration::from_secs(1),
+                archive_tokens,
             });
         }
     }
 
     pub(super) fn drain_detached_renders(&self) {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
         let mut checked_roots: Vec<PathBuf> = Vec::new();
         loop {
+            if self.shutting_down.load(Ordering::SeqCst) {
+                break;
+            }
             let candidate = {
                 let mut inner = self.lock();
                 inner.detached_renders.retain(|q| q.active_job.is_some() || !q.pending_marks.is_empty());
@@ -249,12 +262,19 @@ impl Core {
             match crate::app::file_tx::unarchive_candidate_on_disk(&root, &cid) {
                 Ok(_) => {
                     let mut inner = self.lock();
-                    inner.pending_unarchive.retain(|(r, c)| !(r == &root && c == &cid));
+                    inner.pending_unarchive.retain(|(r, c, _)| !(r == &root && c == &cid));
                 }
                 Err(_) => {
                     let mut inner = self.lock();
-                    if !inner.pending_unarchive.iter().any(|(r, c)| r == &root && c == &cid) {
-                        inner.pending_unarchive.push((root.clone(), cid));
+                    let expected_token = inner
+                        .detached_renders
+                        .iter()
+                        .find(|q| q.root == root)
+                        .and_then(|q| q.archive_tokens.get(&cid).cloned());
+                    if let Some(existing) = inner.pending_unarchive.iter_mut().find(|(r, c, _)| r == &root && c == &cid) {
+                        existing.2 = expected_token;
+                    } else {
+                        inner.pending_unarchive.push((root.clone(), cid, expected_token));
                     }
                 }
             }
@@ -281,15 +301,17 @@ impl Core {
             }
             inner.pending_unarchive.clone()
         };
-        let mut succeeded = Vec::new();
-        for (root, cid) in pending {
-            if crate::app::file_tx::unarchive_candidate_on_disk(&root, &cid).is_ok() {
-                succeeded.push((root, cid));
+        let mut cleared = Vec::new();
+        for (root, cid, expected_token) in pending {
+            if crate::app::file_tx::unarchive_candidate_on_disk_if_token(&root, &cid, expected_token.as_deref()).is_ok() {
+                cleared.push((root, cid));
             }
         }
-        if !succeeded.is_empty() {
+        if !cleared.is_empty() {
             let mut inner = self.lock();
-            inner.pending_unarchive.retain(|pair| !succeeded.iter().any(|s| s == pair));
+            inner
+                .pending_unarchive
+                .retain(|(r, c, _)| !cleared.iter().any(|(sr, sc)| sr == r && sc == c));
         }
     }
 
@@ -396,7 +418,7 @@ impl Core {
                 }
             }
         }
-        let mut unarchive_checks: Vec<(usize, PathBuf, String, bool)> = Vec::new();
+        let mut unarchive_checks: Vec<(usize, PathBuf, String, Option<String>, bool)> = Vec::new();
         for (idx, event) in events.iter_mut().enumerate().filter(|(_, e)| e["type"] == "engine_done") {
             let mut matched_session = false;
             let mut event_root: Option<PathBuf> = None;
@@ -425,14 +447,23 @@ impl Core {
             if event["app"] == "render" {
                 if let (Some(root), Some(mark_id)) = (event_root, event["mark_id"].as_str()) {
                     let cid = format!("cards-{mark_id}");
-                    let still_pending_session = matched_session
-                        && inner
-                            .session
-                            .as_ref()
-                            .is_some_and(|s| s.root == root && s.app.pending_unarchive.contains(&cid));
-                    let still_pending_detached = inner.pending_unarchive.iter().any(|(r, c)| r == &root && c == &cid);
-                    if still_pending_session || still_pending_detached {
-                        unarchive_checks.push((idx, root, cid, matched_session));
+                    let session_token = matched_session
+                        .then(|| {
+                            inner
+                                .session
+                                .as_ref()
+                                .filter(|s| s.root == root)
+                                .and_then(|s| s.app.pending_unarchive.get(&cid).cloned())
+                        })
+                        .flatten();
+                    let detached_entry = inner
+                        .pending_unarchive
+                        .iter()
+                        .find(|(r, c, _)| r == &root && c == &cid)
+                        .map(|(_, _, tok)| tok.clone());
+                    if session_token.is_some() || detached_entry.is_some() {
+                        let expected_token = session_token.or(detached_entry).flatten();
+                        unarchive_checks.push((idx, root, cid, expected_token, matched_session));
                     }
                 }
             }
@@ -447,8 +478,8 @@ impl Core {
         drop(inner);
         if !unarchive_checks.is_empty() {
             let mut cleared = Vec::new();
-            for (idx, root, cid, matched_session) in unarchive_checks {
-                match crate::app::file_tx::unarchive_candidate_on_disk(&root, &cid) {
+            for (idx, root, cid, expected_token, matched_session) in unarchive_checks {
+                match crate::app::file_tx::unarchive_candidate_on_disk_if_token(&root, &cid, expected_token.as_deref()) {
                     Ok(updated) => cleared.push((root, cid, matched_session, updated)),
                     Err(e) => {
                         events[idx]["unarchive_error"] = error_value(&e);
@@ -457,11 +488,11 @@ impl Core {
             }
             if !cleared.is_empty() {
                 let mut inner = self.lock();
-                for (root, cid, _matched_session, _updated) in cleared {
-                    inner.pending_unarchive.retain(|(r, c)| !(r == &root && c == &cid));
+                for (root, cid, _matched_session, updated) in cleared {
+                    inner.pending_unarchive.retain(|(r, c, _)| !(r == &root && c == &cid));
                     if let Some(s) = inner.session.as_mut().filter(|s| s.root == root) {
                         s.app.pending_unarchive.remove(&cid);
-                        if _updated.is_some() {
+                        if updated.is_some() {
                             s.app.reload("app.json", &mut s.transport);
                             s.absorb_own_writes();
                         }
@@ -492,6 +523,9 @@ impl Core {
     }
 
     pub(super) fn spawn_engine(&self, id: u64, args: Vec<String>, stdin: Option<String>, timeout_seconds: Option<f64>) -> Result<Value> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(CoreError::EngineCancelled);
+        }
         if args.is_empty() {
             return Err(invalid("an engine command needs arguments"));
         }

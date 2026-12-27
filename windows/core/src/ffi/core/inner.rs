@@ -1,7 +1,7 @@
 //! What a handle holds behind its lock: the open song (`Session`) or beat, the engine, and who may write
 //! a project's files while Link is serving it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Instant;
@@ -109,6 +109,7 @@ pub(super) struct DetachedRenderQueue {
     pub(super) pending_marks: VecDeque<String>,
     pub(super) blocked_marks: bool,
     pub(super) last_retry: Instant,
+    pub(super) archive_tokens: BTreeMap<String, String>,
 }
 
 pub(super) struct Inner {
@@ -119,7 +120,7 @@ pub(super) struct Inner {
     pub(super) engine: Option<Engine>,
     pub(super) seq: u64,
     pub(super) detached_renders: Vec<DetachedRenderQueue>,
-    pub(super) pending_unarchive: Vec<(PathBuf, String)>,
+    pub(super) pending_unarchive: Vec<(PathBuf, String, Option<String>)>,
 }
 
 /// Lock order: transition, project writer, then Inner. Never wait for a writer while
