@@ -21,6 +21,9 @@ internal interface IWorkbench
     /// <summary>The engine job the footer follows.</summary>
     EngineJobs Jobs { get; }
 
+    /// <summary>Manages optional external stem runner installs independently from the song footer.</summary>
+    ManagedRunnerController ManagedRunners { get; }
+
     /// <summary>Registers an active stems/import/restore/runner job with the floating HUD and session tracker.</summary>
     void TrackStemsJob(long jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs = null);
 

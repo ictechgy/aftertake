@@ -1267,3 +1267,138 @@ def test_download_retry_ceilings_clamped_strictly(tmp_path: Path, monkeypatch: p
         installer._download_verified("https://example.com/prog.bin", tmp_path / "prog.bin",
                                      max_attempts=2, log=lambda _: None, retry_sleep=lambda _: None)
     assert calls["n"] == installer._DOWNLOAD_MAX_TOTAL_ATTEMPTS
+
+
+def _make_zip(path: Path, entries: list[tuple[str, bytes | str, int | None]]) -> Path:
+    import zipfile
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data, mode in entries:
+            info = zipfile.ZipInfo(filename=name)
+            if mode is not None:
+                info.external_attr = (mode & 0xFFFF) << 16
+            raw = data.encode("utf-8") if isinstance(data, str) else data
+            zf.writestr(info, raw)
+    return path
+
+
+def test_safe_extract_zip_refuses_traversal_links_drives_and_zip_bomb(tmp_path: Path) -> None:
+    import zipfile
+
+    bad_cases = [
+        ("trav.zip", [("../escape.txt", b"boom", None)]),
+        ("abs.zip", [("/abs.txt", b"boom", None)]),
+        ("drive.zip", [("C:drive.txt", b"boom", None)]),
+        ("backslash.zip", [(r"a\b.txt", b"boom", None)]),
+        ("symlink.zip", [("uv.exe", b"/etc/passwd", stat.S_IFLNK | 0o777)]),
+    ]
+    for idx, (fname, entries) in enumerate(bad_cases):
+        zp = _make_zip(tmp_path / fname, entries)
+        with pytest.raises(ProjectError):
+            installer._safe_extract_zip(zp, tmp_path / f"bad-{idx}")
+
+    empty_zip = tmp_path / "empty.zip"
+    with zipfile.ZipFile(empty_zip, "w"):
+        pass
+    with pytest.raises(ProjectError, match="비어"):
+        installer._safe_extract_zip(empty_zip, tmp_path / "bad-empty")
+
+    corrupt_zip = tmp_path / "corrupt.zip"
+    corrupt_zip.write_bytes(b"not-a-zip")
+    with pytest.raises(ProjectError, match="풀지 못했어요"):
+        installer._safe_extract_zip(corrupt_zip, tmp_path / "bad-corrupt")
+
+    bomb_zip = _make_zip(tmp_path / "bomb.zip", [("uv.exe", b"A" * 128, None)])
+    with pytest.raises(ProjectError, match="허용 크기"):
+        installer._safe_extract_zip(bomb_zip, tmp_path / "bad-bomb", max_uncompressed_bytes=64)
+
+    # Spoofed declared file_size=0 in header is rejected safely (CRC/BadZipFile).
+    spoof_zip = _make_zip(tmp_path / "spoof.zip", [("uv.exe", b"B" * 128, None)])
+    orig_infolist = zipfile.ZipFile.infolist
+    def _spoof_infolist(self):
+        items = orig_infolist(self)
+        for it in items:
+            it.file_size = 0
+        return items
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(zipfile.ZipFile, "infolist", _spoof_infolist)
+        with pytest.raises(ProjectError, match="풀지 못했어요"):
+            installer._safe_extract_zip(spoof_zip, tmp_path / "bad-spoof", max_uncompressed_bytes=64)
+
+    # Streamed byte counter catches an entry whose actual read exceeds max_uncompressed_bytes.
+    stream_zip = _make_zip(tmp_path / "stream.zip", [("uv.exe", b"C" * 16, None)])
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(zipfile.ZipFile, "open", lambda self, info, mode="r": io.BytesIO(b"C" * 128))
+        with pytest.raises(ProjectError, match="허용 크기"):
+            installer._safe_extract_zip(stream_zip, tmp_path / "bad-stream", max_uncompressed_bytes=64)
+
+    good_zip = _make_zip(
+        tmp_path / "good.zip",
+        [("uv-x86_64-pc-windows-msvc/uv.exe", b"fake-uv-win-binary", None)],
+    )
+    out = installer._safe_extract_zip(good_zip, tmp_path / "good-out")
+    extracted = out / "uv-x86_64-pc-windows-msvc" / "uv.exe"
+    assert extracted.read_bytes() == b"fake-uv-win-binary"
+
+
+def test_ensure_uv_windows_x64_downloads_verifies_and_reuses_zip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    monkeypatch.delenv("AFTERTAKE_UV", raising=False)
+    monkeypatch.setattr(installer, "_is_macos_arm64", lambda: False)
+    monkeypatch.setattr(installer, "_is_windows_x64", lambda: True)
+    ambient = tmp_path / "ambient" / "uv"
+    ambient.parent.mkdir()
+    ambient.write_text("#!/bin/sh\necho uv 9.9.9\n", encoding="utf-8")
+    ambient.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ambient.parent}{os.pathsep}{os.environ.get('PATH', '')}")
+    tools = runner_root.parent / "tools"
+
+    def _fake_download(url: str, dest: Path, **kw) -> Path:
+        assert url == installer.UV_WIN_X64_URL
+        assert kw["expected_sha256"] == installer.UV_WIN_X64_SHA256
+        assert dest.name == "uv.zip"
+        _make_zip(dest, [("uv-x86_64-pc-windows-msvc/uv.exe", b"uv-0.12.1-win", None)])
+        return dest
+
+    monkeypatch.setattr(installer, "_download_verified", _fake_download)
+    got = installer.ensure_uv(log=lambda _: None)
+    assert got == tools / "uv.exe" and got != ambient
+    assert got.read_bytes() == b"uv-0.12.1-win"
+    meta = json.loads((tools / "uv.json").read_text(encoding="utf-8"))
+    assert meta["version"] == installer.UV_VERSION
+    assert meta["archive_sha256"] == installer.UV_WIN_X64_SHA256
+    assert meta["sha256"] == hashlib.sha256(got.read_bytes()).hexdigest()
+
+    # Reused without re-download while intact.
+    monkeypatch.setattr(installer, "_download_verified", lambda *a, **k: pytest.fail("downloaded again"))
+    assert installer.ensure_uv(log=lambda _: None) == got
+
+    # Tampered binary triggers verified re-download.
+    got.write_bytes(b"tampered")
+    monkeypatch.setattr(installer, "_download_verified", _fake_download)
+    assert installer.ensure_uv(log=lambda _: None) == got
+    assert got.read_bytes() == b"uv-0.12.1-win"
+
+    # Explicit AFTERTAKE_UV still wins.
+    monkeypatch.setenv("AFTERTAKE_UV", str(ambient))
+    assert installer.ensure_uv(log=lambda _: None) == ambient
+
+
+def test_disk_full_recognizes_windows_winerror_and_isolated_uv_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    for code in (112, 39):
+        err = OSError("disk full")
+        err.winerror = code
+        assert installer._is_disk_full(err) is True
+
+    other = OSError("access denied")
+    other.winerror = 5
+    assert installer._is_disk_full(other) is False
+
+    env = installer._clean_installer_env()
+    assert Path(env["UV_CACHE_DIR"]) == runner_root.parent / "tools" / "uv-cache"
+    assert Path(env["UV_PYTHON_INSTALL_DIR"]) == runner_root.parent / "tools" / "python"

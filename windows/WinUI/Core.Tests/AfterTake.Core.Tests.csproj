@@ -29,6 +29,7 @@
     <Compile Include="../Core/AppPreferences.cs" Link="Core/AppPreferences.cs" />
     <Compile Include="../Core/ReleaseNotesCatalog.cs" Link="Core/ReleaseNotesCatalog.cs" />
     <Compile Include="../Core/StemTimeEstimator.cs" Link="Core/StemTimeEstimator.cs" />
+    <Compile Include="../Core/ManagedStemRunners.cs" Link="Core/ManagedStemRunners.cs" />
     <Compile Include="../Core/StemRunnerRecovery.cs" Link="Core/StemRunnerRecovery.cs" />
     <Compile Include="../Core/OnboardingLogic.cs" Link="Core/OnboardingLogic.cs" />
     <Compile Include="../Core/LibraryCatalog.cs" Link="Core/LibraryCatalog.cs" />

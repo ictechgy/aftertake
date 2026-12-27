@@ -19,6 +19,7 @@ internal sealed class EngineJobs
     private readonly object _sync = new();
     private readonly HashSet<long> _liveJobs = [];
     private readonly HashSet<long> _cancelledJobs = [];
+    private readonly Dictionary<long, (Action<string>? OnProgress, Action<JsonObject> OnDone)> _subscribers = new();
     private Action<JsonObject>? _retakeDone;
 
     public event Action<long>? JobCancelled;
@@ -74,6 +75,16 @@ internal sealed class EngineJobs
         }
     }
 
+    /// <summary>Subscribes a background job whose progress and completion stay out of the song footer.</summary>
+    public void SubscribeJob(long jobId, Action<string>? onProgress, Action<JsonObject> onDone)
+    {
+        lock (_sync)
+        {
+            _liveJobs.Add(jobId);
+            _subscribers[jobId] = (onProgress, onDone);
+        }
+    }
+
     /// <summary>The job to follow from here on (null: whichever speaks next).</summary>
     public void Track(long? job)
     {
@@ -98,11 +109,27 @@ internal sealed class EngineJobs
     public bool Progressed(JsonObject ev)
     {
         long? evJob = JobOf(ev);
+        Action<string>? subProgress = null;
+        bool isSubscribed = false;
         bool knownLive;
         lock (_sync)
         {
-            if (evJob is long id && _cancelledJobs.Contains(id)) return false;
+            if (evJob is long id && _subscribers.TryGetValue(id, out var sub))
+            {
+                if (_cancelledJobs.Contains(id)) return false;
+                isSubscribed = true;
+                subProgress = sub.OnProgress;
+            }
+            else if (evJob is long cid && _cancelledJobs.Contains(cid))
+            {
+                return false;
+            }
             knownLive = evJob is long liveId && _liveJobs.Contains(liveId);
+        }
+        if (isSubscribed)
+        {
+            subProgress?.Invoke(ev["line"]?.GetValue<string>() ?? "");
+            return false;
         }
         if (!Busy && Job is null && !knownLive) return false;
         if (Job is long active && evJob != active) return false;
@@ -130,17 +157,34 @@ internal sealed class EngineJobs
     public bool Finished(JsonObject ev, out bool owned)
     {
         long? evJob = JobOf(ev);
+        Action<JsonObject>? subDone = null;
+        bool isSubscribed = false;
         bool inLive = false;
         long? fallbackJob = null;
         lock (_sync)
         {
             if (evJob is long id)
             {
+                if (_subscribers.Remove(id, out var sub))
+                {
+                    isSubscribed = true;
+                    subDone = sub.OnDone;
+                }
                 inLive = _liveJobs.Remove(id);
                 _cancelledJobs.Remove(id);
             }
-            if (_liveJobs.Count > 0)
-                fallbackJob = _liveJobs.Max();
+            if (!isSubscribed)
+            {
+                long[] footerLive = _liveJobs.Where(liveId => !_subscribers.ContainsKey(liveId)).ToArray();
+                if (footerLive.Length > 0)
+                    fallbackJob = footerLive.Max();
+            }
+        }
+        if (isSubscribed)
+        {
+            owned = false;
+            subDone?.Invoke(ev);
+            return false;
         }
         bool followedEnded = Job is long followed ? evJob == followed : Busy;
         owned = inLive || followedEnded;
@@ -170,14 +214,21 @@ internal sealed class EngineJobs
         bool ok = _core.Command(new { type = "CancelEngine", job = jobId })["cancelled"]?.GetValue<bool>() == true;
         if (ok)
         {
+            bool subscribed;
             lock (_sync)
-                _cancelledJobs.Add(jobId);
-            if (Job == jobId)
             {
-                Progress = Strings.T("취소하는 중…");
-                ProgressTracker.Reset(DateTimeOffset.UtcNow);
+                _cancelledJobs.Add(jobId);
+                subscribed = _subscribers.ContainsKey(jobId);
             }
-            JobCancelled?.Invoke(jobId);
+            if (!subscribed || Job == jobId)
+            {
+                if (Job == jobId)
+                {
+                    Progress = Strings.T("취소하는 중…");
+                    ProgressTracker.Reset(DateTimeOffset.UtcNow);
+                }
+                JobCancelled?.Invoke(jobId);
+            }
         }
         return ok;
     }

@@ -264,33 +264,74 @@ internal sealed class StemsDialog
         });
     }
 
-    private sealed record RunnerCardSpec(
+    private enum RunnerDialogMode
+    {
+        Catalog,
+        ConsentInstall,
+        ConfirmUninstall,
+        ConfirmSystemRegister,
+    }
+
+    private sealed record RunnerPresentation(
         string Title,
-        StemEstimateKind Kind,
-        string Variant,
+        string? Variant,
         string Capability,
         string License,
         bool Restricted,
         string Headline,
-        string Footnote,
-        string SizeGb,
-        string RepoUrl,
-        string PresetName,
-        string PresetExe,
-        string[] PresetArgs,
-        string SampleLock,
-        string TermsUrl,
-        string TimeoutSeconds);
+        string? Footnote);
+
+    private static RunnerPresentation PresentationFor(ManagedStemRunnerStatus runner) => runner.Id switch
+    {
+        "deformer-m" => new(
+            "DeFormer-M", T("12스템 · 고품질"), T("최대 10레인"), T("비상업 CC-BY-NC-4.0"), true,
+            T("드럼·베이스·보컬·기타·건반·관악·현악 등 12개 악기로 세밀하게 분리해요."),
+            T("리테이크·음정 편집 미지원 · 상업 발매 불가")),
+        "deformer-s" => new(
+            "DeFormer-S", T("12스템 · 경량"), T("최대 10레인"), T("비상업 CC-BY-NC-4.0"), true,
+            T("DeFormer의 빠른 경량 모델(46M)이에요. DeFormer-M과 가상환경을 함께 써요."),
+            T("리테이크·음정 편집 미지원 · 상업 발매 불가")),
+        "audio-separator" => new(
+            "audio-separator", T("다중 모델 CLI"), "RoFormer · MDX", T("코드 MIT"), false,
+            T("RoFormer·MDX 등 다양한 분리 체크포인트를 골라 실행하는 오픈소스 CLI예요."),
+            T("모델별 가중치 라이선스 개별 확인")),
+        "demucs-cli" => new(
+            "Demucs CLI", T("4·6스템 (htdemucs)"), T("4 · 6스템"), T("연구 전용 #327"), true,
+            T("PyTorch 기반 공식 Demucs CLI로 4스템·6스템 분리를 실행해요."),
+            T("코드는 MIT이나 기본 가중치(#327, MUSDB18)는 연구·비상업 전용 · 상업 발매 불가")),
+        _ => new(
+            runner.Name,
+            null,
+            runner.StemsLabel,
+            runner.CodeLicense.Contains("NC", StringComparison.OrdinalIgnoreCase)
+                ? T("비상업 %@", runner.CodeLicense)
+                : (runner.IsRestricted ? T("연구 전용") : runner.CodeLicense),
+            runner.IsRestricted,
+            runner.Summary,
+            null),
+    };
+
+    private static string FormatSizeGb(int approxSizeMb) =>
+        (approxSizeMb / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string[] PresetArgsFor(ManagedStemRunnerStatus runner) =>
+        runner.KindIsDeFormer
+            ? ["run", "--manifest-path", @"C:\path\to\DeFormer\pixi.toml", "separate", "--ckpt", @"C:\path\to\deformer_m.pt", "{input}", "-o", "{output_dir}"]
+            : (runner.DefaultArgs.Count > 0 ? runner.DefaultArgs.ToArray() : ["--output_dir", "{output_dir}", "{input}"]);
 
     public async Task CustomRunnersAsync(Action<long?, StemEstimateTarget, string, IReadOnlyList<string>?>? onStarted = null)
     {
+        var controller = _host.ManagedRunners;
         var runners = new List<JsonObject>();
         string? currentId = null;
         int activeTab = 0;
+        var mode = RunnerDialogMode.Catalog;
+        ManagedStemRunnerStatus? pendingRunner = null;
         bool updatingList = false;
         bool registryBroken = false;
         bool canResetRegistry = false;
         bool ranFromCard = false;
+        bool wasControllerBusy = controller.IsBusy;
         string? brokenSha256 = null;
         string? runId = null;
         string runName = "";
@@ -299,48 +340,10 @@ internal sealed class StemsDialog
         string runnersPath = StemRunnerRecovery.ResolvePath();
         double? duration = _host.State?["project"]?["duration"]?.GetValue<double>();
         ContentDialog? dialog = null;
+        TextBlock? activeInstallDetailText = null;
+        string? activeInstallDetailRunnerId = null;
 
-        RunnerCardSpec[] recommendedSpecs =
-        [
-            new(
-                "DeFormer-M", StemEstimateKind.DeformerM,
-                T("12스템 · 고품질"), T("최대 10레인"), T("비상업 CC-BY-NC-4.0"), true,
-                T("드럼·베이스·보컬·기타·건반·관악·현악 등 12개 악기로 세밀하게 분리해요."),
-                T("리테이크·음정 편집 미지원 · 상업 발매 불가"),
-                "1.4", "https://github.com/facebookresearch/DeFormer",
-                "DeFormer-M", "pixi",
-                ["run", "--manifest-path", @"C:\path\to\DeFormer\pixi.toml", "separate", "--ckpt", @"C:\path\to\deformer_m.pt", "{input}", "-o", "{output_dir}"],
-                "off", "https://huggingface.co/facebook/DeFormer", "7200"),
-            new(
-                "DeFormer-S", StemEstimateKind.DeformerS,
-                T("12스템 · 경량"), T("최대 10레인"), T("비상업 CC-BY-NC-4.0"), true,
-                T("DeFormer의 빠른 경량 모델(46M)이에요. DeFormer-M과 가상환경을 함께 써요."),
-                T("리테이크·음정 편집 미지원 · 상업 발매 불가"),
-                "0.9", "https://github.com/facebookresearch/DeFormer",
-                "DeFormer-S", "pixi",
-                ["run", "--manifest-path", @"C:\path\to\DeFormer\pixi.toml", "separate", "--ckpt", @"C:\path\to\deformer_s.pt", "{input}", "-o", "{output_dir}"],
-                "off", "https://huggingface.co/facebook/DeFormer", "7200"),
-            new(
-                "audio-separator", StemEstimateKind.AudioSeparator,
-                T("다중 모델 CLI"), "RoFormer · MDX", T("코드 MIT"), false,
-                T("RoFormer·MDX 등 다양한 분리 체크포인트를 골라 실행하는 오픈소스 CLI예요."),
-                T("모델별 가중치 라이선스 개별 확인"),
-                "1.6", "https://github.com/nomadkaraoke/python-audio-separator",
-                "audio-separator", "audio-separator",
-                ["--output_format", "WAV", "--output_dir", "{output_dir}", "{input}"],
-                "auto", "https://github.com/nomadkaraoke/python-audio-separator", "1800"),
-            new(
-                "Demucs CLI", StemEstimateKind.DemucsCli,
-                T("4·6스템 (htdemucs)"), T("4 · 6스템"), T("연구 전용 #327"), true,
-                T("PyTorch 기반 공식 Demucs CLI로 4스템·6스템 분리를 실행해요."),
-                T("코드는 MIT이나 기본 가중치(#327, MUSDB18)는 연구·비상업 전용 · 상업 발매 불가"),
-                "1.6", "https://github.com/facebookresearch/demucs",
-                "Demucs CLI", "demucs",
-                ["-n", "htdemucs", "-o", "{output_dir}", "{input}"],
-                "auto", "https://github.com/facebookresearch/demucs", "1800"),
-        ];
-
-        var easyTabBtn = QuietButton(T("추천 러너"));
+        var easyTabBtn = QuietButton(T("간편 설치"));
         var advTabBtn = QuietButton(T("고급 · 직접 설정"));
         foreach (var tb in new[] { easyTabBtn, advTabBtn })
         {
@@ -350,11 +353,18 @@ internal sealed class StemsDialog
         }
         var tabBar = StudioWell(Row(2, easyTabBtn, advTabBtn), 3);
         var headerRow = Across(10,
-            (Label(T("추가 분리 도구를 골라 실행하거나 직접 등록해 실행해요."), 12, color: "AfterTakeSubBrush"), -1),
+            (Label(T("추가 분리 도구를 격리 폴더에 간편 설치하거나 직접 등록해 실행해요."), 12, color: "AfterTakeSubBrush"), -1),
             (tabBar, 0));
 
         var easyCardsPanel = Column(10);
-        var easyView = easyCardsPanel;
+        var easyStatusText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+        };
+        var easyView = Column(10, easyCardsPanel, easyStatusText);
+        var confirmView = Column(12);
+        confirmView.Visibility = Visibility.Collapsed;
 
         var selector = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(selector, T("등록된 러너"));
@@ -444,20 +454,57 @@ internal sealed class StemsDialog
         {
             selector.IsEnabled = !registryBroken;
             deleteBtn.IsEnabled = !registryBroken && !string.IsNullOrEmpty(currentId);
-            if (dialog is not null)
+            if (dialog is null) return;
+            if (mode == RunnerDialogMode.ConsentInstall && pendingRunner is { } installTarget)
             {
-                if (activeTab == 0)
-                {
-                    dialog.PrimaryButtonText = "";
-                    dialog.SecondaryButtonText = "";
-                }
-                else
-                {
-                    dialog.PrimaryButtonText = T("저장 후 실행");
-                    dialog.SecondaryButtonText = T("저장");
-                    dialog.IsPrimaryButtonEnabled = !registryBroken;
-                    dialog.IsSecondaryButtonEnabled = !registryBroken;
-                }
+                dialog.Title = installTarget.NonCommercialOnly ? T("비상업·연구 전용 외부 러너 설치") : T("외부 러너 설치");
+                dialog.PrimaryButtonText = ManagedRunnerLogic.InstallButtonTitle(installTarget);
+                dialog.SecondaryButtonText = T("취소");
+                dialog.CloseButtonText = "";
+                dialog.IsPrimaryButtonEnabled = true;
+                dialog.IsSecondaryButtonEnabled = true;
+                dialog.DefaultButton = ContentDialogButton.Primary;
+                return;
+            }
+            if (mode == RunnerDialogMode.ConfirmUninstall && pendingRunner is { } removeTarget)
+            {
+                dialog.Title = removeTarget.Installed ? T("외부 러너 제거") : T("남은 설치 파일 정리");
+                dialog.PrimaryButtonText = removeTarget.Installed ? T("제거") : T("정리");
+                dialog.SecondaryButtonText = T("취소");
+                dialog.CloseButtonText = "";
+                dialog.IsPrimaryButtonEnabled = true;
+                dialog.IsSecondaryButtonEnabled = true;
+                dialog.DefaultButton = ContentDialogButton.Secondary;
+                return;
+            }
+            if (mode == RunnerDialogMode.ConfirmSystemRegister && pendingRunner is { } sysTarget)
+            {
+                dialog.Title = T("연구·비상업 전용 러너 등록: %@", sysTarget.Name);
+                dialog.PrimaryButtonText = T("동의하고 등록");
+                dialog.SecondaryButtonText = T("취소");
+                dialog.CloseButtonText = "";
+                dialog.IsPrimaryButtonEnabled = true;
+                dialog.IsSecondaryButtonEnabled = true;
+                dialog.DefaultButton = ContentDialogButton.Secondary;
+                return;
+            }
+
+            dialog.Title = T("외부 스템 러너");
+            dialog.CloseButtonText = T("닫기");
+            dialog.DefaultButton = ContentDialogButton.Close;
+            if (activeTab == 0)
+            {
+                dialog.PrimaryButtonText = "";
+                dialog.SecondaryButtonText = T("새로고침");
+                dialog.IsPrimaryButtonEnabled = false;
+                dialog.IsSecondaryButtonEnabled = !controller.Loading && !controller.IsBusy;
+            }
+            else
+            {
+                dialog.PrimaryButtonText = T("저장 후 실행");
+                dialog.SecondaryButtonText = T("저장");
+                dialog.IsPrimaryButtonEnabled = !registryBroken;
+                dialog.IsSecondaryButtonEnabled = !registryBroken;
             }
         }
 
@@ -466,22 +513,141 @@ internal sealed class StemsDialog
         Action<string?>? reloadFn = null;
         var advancedView = Column(12);
 
+        void SyncVisibility()
+        {
+            bool inCatalog = mode == RunnerDialogMode.Catalog;
+            headerRow.Visibility = inCatalog ? Visibility.Visible : Visibility.Collapsed;
+            confirmView.Visibility = inCatalog ? Visibility.Collapsed : Visibility.Visible;
+            registryErrorCard.Visibility = inCatalog && registryBroken ? Visibility.Visible : Visibility.Collapsed;
+            easyView.Visibility = inCatalog && activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
+            advancedView.Visibility = inCatalog && activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
+            statusText.Visibility = inCatalog && activeTab == 1 && !string.IsNullOrEmpty(statusText.Text) ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         void SetTab(int idx)
         {
             activeTab = idx == 1 ? 1 : 0;
-            easyView.Visibility = activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
-            advancedView.Visibility = activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
             easyTabBtn.Background = Ui.Brush(activeTab == 0 ? "AfterTakeSegOnBrush" : "AfterTakeGlowEdgeBrush");
             easyTabBtn.Foreground = Ui.Brush(activeTab == 0 ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
             easyTabBtn.FontWeight = activeTab == 0 ? FontWeights.SemiBold : FontWeights.Normal;
             advTabBtn.Background = Ui.Brush(activeTab == 1 ? "AfterTakeSegOnBrush" : "AfterTakeGlowEdgeBrush");
             advTabBtn.Foreground = Ui.Brush(activeTab == 1 ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
             advTabBtn.FontWeight = activeTab == 1 ? FontWeights.SemiBold : FontWeights.Normal;
+            SyncVisibility();
             SyncRegistryUi();
         }
         switchTab = SetTab;
         easyTabBtn.Click += (_, _) => SetTab(0);
         advTabBtn.Click += (_, _) => SetTab(1);
+
+        void OpenDetectedInAdvanced(ManagedStemRunnerStatus runner)
+        {
+            string[] args = PresetArgsFor(runner);
+            applyPresetFn?.Invoke(
+                runner.Name,
+                runner.SystemExecutable ?? runner.Entrypoint,
+                args,
+                runner.SampleLocked,
+                runner.TermsUrl,
+                runner.KindIsDeFormer ? "7200" : "1800");
+            mode = RunnerDialogMode.Catalog;
+            pendingRunner = null;
+            SetTab(1);
+        }
+
+        void BuildConfirmView()
+        {
+            confirmView.Children.Clear();
+            if (pendingRunner is not { } target) return;
+            var p = PresentationFor(target);
+            if (mode == RunnerDialogMode.ConsentInstall)
+            {
+                string sizeGb = FormatSizeGb(target.ApproxSizeMb);
+                var headerIcon = new Border
+                {
+                    Width = 36,
+                    Height = 36,
+                    CornerRadius = Ui.Radius("AfterTakeRadiusControl"),
+                    Background = Ui.Brush("AfterTakeLaneBrush"),
+                    BorderBrush = Ui.Brush(target.IsRestricted ? "AfterTakeCautionBrush" : "AfterTakeHairlineBrush"),
+                    BorderThickness = new Thickness(1),
+                    Child = new FontIcon
+                    {
+                        Glyph = target.IsRestricted ? "\uE7BA" : "\uE896",
+                        FontSize = 16,
+                        Foreground = Ui.Brush(target.IsRestricted ? "AfterTakeCautionBrush" : "AfterTakeInkBrush"),
+                    },
+                };
+                confirmView.Children.Add(Across(12,
+                    (headerIcon, 0),
+                    (Column(4,
+                        Row(8, PillBadge(p.License, accent: target.IsRestricted), PillBadge(T("약 %@", $"{sizeGb} GB"))),
+                        Label(target.Name, 12.5, color: "AfterTakeSubBrush")), -1)));
+
+                FrameworkElement DetailRow(string glyph, string label, UIElement detail, string tint = "AfterTakeSubBrush") =>
+                    Across(10,
+                        (new FontIcon { Glyph = glyph, FontSize = 13, Foreground = Ui.Brush(tint), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) }, 0),
+                        (Column(3, Label(label, 11.5, true, "AfterTakeSubBrush"), detail), -1));
+
+                var pathLabel = Label(ManagedRunnerLogic.DisplayRunnersRoot(), 11.5);
+                pathLabel.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas");
+
+                var licenseBody = Column(3,
+                    Label(T("코드: %@ · 가중치: %@", target.CodeLicense, target.WeightsLicense), 12.5, true),
+                    Label(
+                        target.NonCommercialOnly
+                            ? T("비상업·연구 전용 조건이라 상업 발매곡에는 쓸 수 없으며, 결과 스템은 항상 연구용으로 표시돼요.")
+                            : T("결과물의 이용 조건 확인 책임은 사용자에게 있습니다."),
+                        11.5,
+                        color: target.NonCommercialOnly ? "AfterTakeAccentTextBrush" : "AfterTakeSubBrush"));
+
+                confirmView.Children.Add(StudioCard(Column(10,
+                    DetailRow("\uE7B8", T("설치 대상"), Column(2,
+                        Row(6, Label(p.Title, 13, true), PillBadge(T("약 %@", $"{sizeGb} GB"))),
+                        Label(T("공식 출처에서 격리 환경과 모델 파일을 내려받아요."), 11.5, color: "AfterTakeSubBrush"))),
+                    new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") },
+                    DetailRow("\uE8B7", T("설치 경로"), pathLabel),
+                    new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") },
+                    DetailRow(target.NonCommercialOnly ? "\uE7BA" : "\uE73E", T("라이선스 조건"), licenseBody,
+                        target.NonCommercialOnly ? "AfterTakeCautionBrush" : "AfterTakeSubBrush")), 14));
+
+                if (Uri.TryCreate(target.TermsUrl, UriKind.Absolute, out Uri? termsUri))
+                {
+                    confirmView.Children.Add(new HyperlinkButton
+                    {
+                        Content = T("약관·출처 열기"),
+                        NavigateUri = termsUri,
+                        Padding = new Thickness(0),
+                    });
+                }
+            }
+            else if (mode == RunnerDialogMode.ConfirmUninstall)
+            {
+                string body = target.Installed
+                    ? T("‘%@’의 격리 환경·체크포인트와 AfterTake가 만든 등록 정보를 지울까요? 직접 등록하거나 고친 러너 설정과 이미 가져온 곡 스템은 그대로 남아요.", target.Name)
+                    : T("‘%@’ 설치가 끝나지 않아 남은 파일(격리 환경·체크포인트·임시 파일)을 지울까요? 직접 등록한 러너 설정은 그대로 남아요.", target.Name);
+                confirmView.Children.Add(StudioCard(Label(body, 12.5), 14));
+            }
+            else if (mode == RunnerDialogMode.ConfirmSystemRegister)
+            {
+                string sysExe = target.SystemExecutable ?? target.Entrypoint;
+                string body = T(
+                    "이 PC에서 찾은 %1$@를 등록해요. 코드 라이선스는 %2$@이지만 모델 가중치(%3$@)는 연구·비상업 목적 전용이라 상업 발매곡에 쓸 수 없고, 결과 스템은 항상 연구용으로 표시돼요.",
+                    sysExe, target.CodeLicense, target.WeightsLicense);
+                var openAdvBtn = OutlineButton(T("고급 설정에서 열기"), () => OpenDetectedInAdvanced(target));
+                confirmView.Children.Add(StudioCard(Column(10, Label(body, 12.5), openAdvBtn), 14));
+            }
+        }
+
+        void EnterMode(RunnerDialogMode nextMode, ManagedStemRunnerStatus? target)
+        {
+            mode = nextMode;
+            pendingRunner = target;
+            if (nextMode != RunnerDialogMode.Catalog)
+                BuildConfirmView();
+            SyncVisibility();
+            SyncRegistryUi();
+        }
 
         void RunFromCard(JsonObject reg)
         {
@@ -512,6 +678,7 @@ internal sealed class StemsDialog
             {
                 updatingList = false;
             }
+            statusText.Text = "";
             statusText.Visibility = Visibility.Collapsed;
             switchTab?.Invoke(1);
         }
@@ -523,6 +690,7 @@ internal sealed class StemsDialog
             try
             {
                 _core.DeleteStemRunner(id);
+                statusText.Text = "";
                 statusText.Visibility = Visibility.Collapsed;
                 reloadFn?.Invoke(null);
             }
@@ -534,45 +702,99 @@ internal sealed class StemsDialog
             }
         }
 
+        void SyncEasyStatusBanner()
+        {
+            if (!string.IsNullOrWhiteSpace(controller.ErrorMessage))
+            {
+                easyStatusText.Foreground = Ui.Brush("AfterTakeAccentTextBrush");
+                easyStatusText.Text = controller.ErrorMessage;
+                easyStatusText.Visibility = Visibility.Visible;
+            }
+            else if (!string.IsNullOrWhiteSpace(controller.StatusNotice))
+            {
+                easyStatusText.Foreground = Ui.Brush("AfterTakeSubBrush");
+                easyStatusText.Text = controller.StatusNotice;
+                easyStatusText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                easyStatusText.Text = "";
+                easyStatusText.Visibility = Visibility.Collapsed;
+            }
+        }
+
         void RebuildEasyCards()
         {
             easyCardsPanel.Children.Clear();
-            var infoBanner = StudioWell(Across(8,
-                (new FontIcon { Glyph = "\uE8B7", FontSize = 13, Foreground = Ui.Brush("AfterTakeSubBrush"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) }, 0),
-                (Label(T("Windows에서는 각 외부 도구를 공식 안내에 따라 설치한 뒤 여기서 바로 등록·실행할 수 있어요."), 12, color: "AfterTakeSubBrush"), -1)), 10);
-            easyCardsPanel.Children.Add(infoBanner);
+            activeInstallDetailText = null;
+            activeInstallDetailRunnerId = null;
+
+            var infoLines = Column(6,
+                Across(8,
+                    (new FontIcon { Glyph = "\uE8B7", FontSize = 13, Foreground = Ui.Brush("AfterTakeSubBrush"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) }, 0),
+                    (Label(T("공식 출처에서 격리 폴더(%@)에 설치되며 언제든 제거할 수 있어요.", ManagedRunnerLogic.DisplayRunnersRoot()), 12, color: "AfterTakeSubBrush"), -1)));
+            if (!ManagedRunnerLogic.AllowNonCommercialInstall())
+            {
+                infoLines.Children.Add(Label(
+                    T("이 빌드에서는 비상업·연구 전용 외부 러너(DeFormer, Demucs CLI) 설치가 비활성화되어 있어요."),
+                    11.5, color: "AfterTakeAccentTextBrush"));
+            }
+            easyCardsPanel.Children.Add(StudioWell(infoLines, 10));
+
+            if (controller.Loading && controller.Runners.Count == 0)
+            {
+                var ring = new ProgressRing { IsActive = true, Width = 16, Height = 16 };
+                easyCardsPanel.Children.Add(new Border
+                {
+                    Padding = new Thickness(0, 18, 0, 18),
+                    Child = Row(8, ring, Label(T("설치 가능한 외부 러너 목록을 불러오는 중…"), 12.5, color: "AfterTakeSubBrush")),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                });
+            }
+            else if (controller.Runners.Count == 0)
+            {
+                easyCardsPanel.Children.Add(StudioCard(Column(6,
+                    Label(T("러너 목록을 불러오지 못했어요."), 13, true),
+                    Label(T("엔진 상태를 확인한 뒤 ‘새로고침’을 누르거나, ‘고급 · 직접 설정’ 탭에서 수동으로 등록해 주세요."), 12, color: "AfterTakeSubBrush")), 14));
+            }
 
             var matchedIds = new HashSet<string>(StringComparer.Ordinal);
-            foreach (RunnerCardSpec spec in recommendedSpecs)
+            foreach (ManagedStemRunnerStatus runner in controller.Runners)
             {
-                JsonObject? reg = runners.FirstOrDefault(r =>
-                {
-                    string rid = r["id"]?.GetValue<string>() ?? "";
-                    if (string.IsNullOrEmpty(rid) || matchedIds.Contains(rid)) return false;
-                    string rname = r["name"]?.GetValue<string>() ?? "";
-                    string rexe = r["executable"]?.GetValue<string>() ?? "";
-                    string[] rargs = (r["args"] as JsonArray)?.Select(n => n?.GetValue<string>() ?? "").ToArray() ?? [];
-                    return StemEstimateTarget.FromCustomRunner(rid, rname, rexe, rargs).Kind == spec.Kind;
-                });
-                if (reg?["id"]?.GetValue<string>() is { Length: > 0 } matchedId)
-                    matchedIds.Add(matchedId);
+                var p = PresentationFor(runner);
+                bool isInstalling = string.Equals(controller.InstallingRunnerId, runner.Id, StringComparison.Ordinal);
+                bool isUninstalling = string.Equals(controller.UninstallingRunnerId, runner.Id, StringComparison.Ordinal);
+                bool otherBusy = controller.IsBusy && !isInstalling && !isUninstalling;
+                JsonObject? reg = ManagedRunnerLogic.ManagedRegistration(runner, runners);
+                if (reg?["id"]?.GetValue<string>() is { Length: > 0 } regId)
+                    matchedIds.Add(regId);
 
                 string[] estArgs = reg is not null
-                    ? ((reg["args"] as JsonArray)?.Select(n => n?.GetValue<string>() ?? "").ToArray() ?? spec.PresetArgs)
-                    : spec.PresetArgs;
-                var estimate = StemTimeEstimator.Estimate(new StemEstimateTarget(spec.Kind), duration, "fast", estArgs);
+                    ? ((reg["args"] as JsonArray)?.Select(n => n?.GetValue<string>() ?? "").ToArray() ?? runner.DefaultArgs.ToArray())
+                    : runner.DefaultArgs.ToArray();
+                bool isManaged = reg is null
+                    ? true
+                    : StemTimeEstimator.IsManagedDeFormerExecutable(reg["executable"]?.GetValue<string>());
+                var estimate = StemTimeEstimator.Estimate(
+                    StemEstimateTarget.FromCustomRunner(runner.Id, runner.Name, runner.Executable ?? runner.Entrypoint, estArgs),
+                    duration, "fast", estArgs, isManagedRunner: isManaged);
 
-                var cardHeader = Across(8,
-                    (Row(6, Label(spec.Title, 14, true), Label(spec.Variant, 12, color: "AfterTakeSubBrush")), -1),
-                    (Row(6, PillBadge(spec.Capability), PillBadge(spec.License, accent: spec.Restricted)), 0));
+                var headerBadges = Row(6);
+                if (!string.IsNullOrEmpty(p.Capability))
+                    headerBadges.Children.Add(PillBadge(p.Capability));
+                headerBadges.Children.Add(PillBadge(p.License, accent: p.Restricted));
 
-                var cardBody = Column(4,
-                    Label(spec.Headline, 12.5),
-                    Label(spec.Footnote, 11.5, color: "AfterTakeSubBrush"),
-                    Row(5,
-                        new FontIcon { Glyph = "\uE916", FontSize = 11, Foreground = Ui.Brush("AfterTakeSubBrush") },
-                        Label(estimate.RunnerCardText, 11.5, color: "AfterTakeSubBrush")));
+                var titleRow = Row(6, Label(p.Title, 14, true));
+                if (!string.IsNullOrEmpty(p.Variant))
+                    titleRow.Children.Add(Label(p.Variant, 12, color: "AfterTakeSubBrush"));
+                var cardHeader = Across(8, (titleRow, -1), (headerBadges, 0));
 
+                var cardBody = Column(4, Label(p.Headline, 12.5));
+                if (!string.IsNullOrEmpty(p.Footnote))
+                    cardBody.Children.Add(Label(p.Footnote, 11.5, color: "AfterTakeSubBrush"));
+                cardBody.Children.Add(Row(5,
+                    new FontIcon { Glyph = "\uE916", FontSize = 11, Foreground = Ui.Brush("AfterTakeSubBrush") },
+                    Label(estimate.RunnerCardText, 11.5, color: "AfterTakeSubBrush")));
                 if (reg is not null)
                 {
                     int regTimeout = (int)(reg["timeout_seconds"]?.GetValue<long>() ?? 1800);
@@ -580,44 +802,134 @@ internal sealed class StemsDialog
                         cardBody.Children.Add(Label(timeoutWarn, 11.5, color: "AfterTakeAccentTextBrush"));
                 }
 
-                var repoLink = new HyperlinkButton
+                FrameworkElement footer;
+                if (isInstalling)
                 {
-                    Content = T("공식 저장소 ↗"),
-                    NavigateUri = new Uri(spec.RepoUrl),
-                    Padding = new Thickness(4, 0, 4, 0),
-                    FontSize = 11.5,
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                FrameworkElement statusLeft = reg is not null
-                    ? Row(6, PillBadge(T("등록됨")), repoLink)
-                    : Row(6, PillBadge(T("미등록")), Label(T("약 %@ GB", spec.SizeGb), 11.5, color: "AfterTakeSubBrush"), repoLink);
-
-                FrameworkElement actionRight;
-                if (reg is not null)
+                    var detailText = new TextBlock
+                    {
+                        Text = string.IsNullOrWhiteSpace(controller.InstallDetail) ? T("설치 중…") : controller.InstallDetail,
+                        FontSize = 11.5,
+                        FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
+                        Foreground = Ui.Brush("AfterTakeSubBrush"),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    activeInstallDetailText = detailText;
+                    activeInstallDetailRunnerId = runner.Id;
+                    var cancelBtn = OutlineButton(T("취소"), controller.CancelInstall);
+                    footer = Across(8,
+                        (new ProgressRing { IsActive = true, Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center }, 0),
+                        (detailText, -1),
+                        (cancelBtn, 0));
+                }
+                else if (isUninstalling)
                 {
-                    var captured = reg;
-                    var delBtn = OutlineButton(T("삭제"), () => DeleteFromCard(captured));
-                    delBtn.IsEnabled = !registryBroken;
-                    var editBtn = OutlineButton(T("설정 편집"), () => EditFromCard(captured));
-                    editBtn.IsEnabled = !registryBroken;
-                    var runBtn = PrimaryButton(T("바로 실행"), () => RunFromCard(captured));
-                    runBtn.MinHeight = 30;
-                    runBtn.IsEnabled = _host.HasProject && !_host.IsBusy && !registryBroken;
-                    actionRight = Row(6, delBtn, editBtn, runBtn);
+                    string removeMsg = runner.Partial && !runner.Installed
+                        ? T("남은 설치 파일을 정리하는 중…")
+                        : T("외부 러너를 제거하는 중…");
+                    footer = Row(8,
+                        new ProgressRing { IsActive = true, Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center },
+                        Label(removeMsg, 11.5, color: "AfterTakeSubBrush"));
+                }
+                else if (runner.Partial && !runner.Installed)
+                {
+                    var captured = runner;
+                    var cleanBtn = OutlineButton(T("잔여 파일 정리…"), () => EnterMode(RunnerDialogMode.ConfirmUninstall, captured));
+                    cleanBtn.IsEnabled = !otherBusy;
+                    var repairBtn = PrimaryButton(T("복구·재설치…"), () => EnterMode(RunnerDialogMode.ConsentInstall, captured));
+                    repairBtn.MinHeight = 30;
+                    repairBtn.IsEnabled = !otherBusy;
+                    footer = Across(8,
+                        (Across(6,
+                            (new FontIcon { Glyph = "\uE7BA", FontSize = 12, Foreground = Ui.Brush("AfterTakeAccentTextBrush") }, 0),
+                            (Label(T("설치가 끝나지 않았거나 일부 파일이 손상됐어요."), 11.5, color: "AfterTakeAccentTextBrush"), -1)), -1),
+                        (Row(6, cleanBtn, repairBtn), 0));
                 }
                 else
                 {
-                    var capturedSpec = spec;
-                    var setupBtn = OutlineButton(T("직접 설정…"), () =>
+                    var statusLeft = Row(6);
+                    if (runner.Installed)
                     {
-                        applyPresetFn?.Invoke(capturedSpec.PresetName, capturedSpec.PresetExe, capturedSpec.PresetArgs, capturedSpec.SampleLock, capturedSpec.TermsUrl, capturedSpec.TimeoutSeconds);
-                        switchTab?.Invoke(1);
-                    });
-                    setupBtn.IsEnabled = !registryBroken;
-                    actionRight = setupBtn;
+                        string badge = runner.InstalledSizeMb > 0
+                            ? T("설치됨 · %lld MB", runner.InstalledSizeMb)
+                            : T("설치됨");
+                        statusLeft.Children.Add(PillBadge(badge));
+                    }
+                    else if (!string.IsNullOrEmpty(runner.SystemExecutable))
+                    {
+                        statusLeft.Children.Add(PillBadge(T("시스템에 있음")));
+                    }
+                    else
+                    {
+                        statusLeft.Children.Add(PillBadge(T("미설치")));
+                    }
+                    if (!runner.Installed)
+                        statusLeft.Children.Add(Label(T("약 %@ GB", FormatSizeGb(runner.ApproxSizeMb)), 11.5, color: "AfterTakeSubBrush"));
+                    if (Uri.TryCreate(runner.SourceUrl, UriKind.Absolute, out Uri? sourceUri))
+                    {
+                        statusLeft.Children.Add(new HyperlinkButton
+                        {
+                            Content = T("공식 저장소 ↗"),
+                            NavigateUri = sourceUri,
+                            Padding = new Thickness(4, 0, 4, 0),
+                            FontSize = 11.5,
+                            VerticalAlignment = VerticalAlignment.Center,
+                        });
+                    }
+
+                    var actionRight = Row(6);
+                    var capturedRunner = runner;
+                    if (runner.Installed && reg is not null)
+                    {
+                        var capturedReg = reg;
+                        var removeBtn = OutlineButton(T("제거…"), () => EnterMode(RunnerDialogMode.ConfirmUninstall, capturedRunner));
+                        removeBtn.IsEnabled = !otherBusy;
+                        var editBtn = OutlineButton(T("설정 편집"), () => EditFromCard(capturedReg));
+                        editBtn.IsEnabled = !registryBroken;
+                        var runBtn = PrimaryButton(T("바로 실행"), () => RunFromCard(capturedReg));
+                        runBtn.MinHeight = 30;
+                        runBtn.IsEnabled = _host.HasProject && !_host.IsBusy && !registryBroken && !otherBusy;
+                        actionRight.Children.Add(removeBtn);
+                        actionRight.Children.Add(editBtn);
+                        actionRight.Children.Add(runBtn);
+                    }
+                    else
+                    {
+                        if (!string.IsNullOrEmpty(runner.SystemExecutable))
+                        {
+                            var sysBtn = OutlineButton(ManagedRunnerLogic.SystemRunnerButtonTitle(runner), () =>
+                            {
+                                switch (ManagedRunnerLogic.RouteForSystemRunner(capturedRunner))
+                                {
+                                    case SystemRunnerRoute.Advanced:
+                                        OpenDetectedInAdvanced(capturedRunner);
+                                        break;
+                                    case SystemRunnerRoute.Consent:
+                                        EnterMode(RunnerDialogMode.ConfirmSystemRegister, capturedRunner);
+                                        break;
+                                    case SystemRunnerRoute.Register:
+                                        if (controller.RegisterDetectedSystemRunner(capturedRunner, runners, consented: false))
+                                            reloadFn?.Invoke(null);
+                                        break;
+                                }
+                            });
+                            sysBtn.IsEnabled = !otherBusy && !registryBroken;
+                            ToolTipService.SetToolTip(sysBtn, runner.SystemExecutable);
+                            actionRight.Children.Add(sysBtn);
+                        }
+                        if (runner.Installed)
+                        {
+                            var removeBtn = OutlineButton(T("제거…"), () => EnterMode(RunnerDialogMode.ConfirmUninstall, capturedRunner));
+                            removeBtn.IsEnabled = !otherBusy;
+                            actionRight.Children.Add(removeBtn);
+                        }
+                        var installBtn = OutlineButton(T("설치…"), () => EnterMode(RunnerDialogMode.ConsentInstall, capturedRunner));
+                        installBtn.IsEnabled = !otherBusy;
+                        actionRight.Children.Add(installBtn);
+                    }
+                    footer = Across(8, (statusLeft, -1), (actionRight, 0));
                 }
 
-                var footer = Across(8, (statusLeft, -1), (actionRight, 0));
                 easyCardsPanel.Children.Add(StudioCard(Column(8,
                     cardHeader,
                     cardBody,
@@ -646,6 +958,7 @@ internal sealed class StemsDialog
                         (Row(6, delBtn, editBtn, runBtn), 0)), 12));
                 }
             }
+            SyncEasyStatusBanner();
         }
 
         void ReloadRunners(string? selectId = null)
@@ -715,6 +1028,7 @@ internal sealed class StemsDialog
             {
                 updatingList = false;
                 RebuildEasyCards();
+                SyncVisibility();
                 SyncRegistryUi();
             }
         }
@@ -933,6 +1247,7 @@ internal sealed class StemsDialog
                         registryErrorCard,
                         easyView,
                         advancedView,
+                        confirmView,
                         statusText),
                 }),
             CloseButtonText = T("닫기"),
@@ -940,13 +1255,81 @@ internal sealed class StemsDialog
         SetTab(0);
         static StackPanel Part(string name, UIElement control) => Column(5, Label(name), control);
 
+        void OnControllerChanged(bool detailOnly)
+        {
+            if (detailOnly
+                && mode == RunnerDialogMode.Catalog
+                && activeTab == 0
+                && activeInstallDetailText is not null
+                && string.Equals(activeInstallDetailRunnerId, controller.InstallingRunnerId, StringComparison.Ordinal))
+            {
+                activeInstallDetailText.Text = string.IsNullOrWhiteSpace(controller.InstallDetail)
+                    ? T("설치 중…")
+                    : controller.InstallDetail;
+                return;
+            }
+            bool nowBusy = controller.IsBusy;
+            if (wasControllerBusy && !nowBusy)
+            {
+                wasControllerBusy = false;
+                ReloadRunners(null);
+            }
+            else
+            {
+                wasControllerBusy = nowBusy;
+                RebuildEasyCards();
+                SyncRegistryUi();
+            }
+        }
+
+        controller.ClearNotice();
+        controller.Changed += OnControllerChanged;
+        controller.Refresh();
+
         dialog.SecondaryButtonClick += (_, args) =>
         {
             args.Cancel = true;
+            if (mode != RunnerDialogMode.Catalog)
+            {
+                EnterMode(RunnerDialogMode.Catalog, null);
+                return;
+            }
+            if (activeTab == 0)
+            {
+                if (!controller.Loading && !controller.IsBusy)
+                {
+                    controller.ClearNotice();
+                    ReloadRunners(null);
+                    controller.Refresh();
+                }
+                return;
+            }
             if (!registryBroken && activeTab == 1) SaveCurrent(showSavedNote: true);
         };
         dialog.PrimaryButtonClick += (_, args) =>
         {
+            if (mode == RunnerDialogMode.ConsentInstall && pendingRunner is { } toInstall)
+            {
+                args.Cancel = true;
+                EnterMode(RunnerDialogMode.Catalog, null);
+                controller.Install(toInstall, acceptNonCommercial: toInstall.NonCommercialOnly);
+                return;
+            }
+            if (mode == RunnerDialogMode.ConfirmUninstall && pendingRunner is { } toUninstall)
+            {
+                args.Cancel = true;
+                EnterMode(RunnerDialogMode.Catalog, null);
+                controller.Uninstall(toUninstall);
+                return;
+            }
+            if (mode == RunnerDialogMode.ConfirmSystemRegister && pendingRunner is { } toRegister)
+            {
+                args.Cancel = true;
+                EnterMode(RunnerDialogMode.Catalog, null);
+                if (controller.RegisterDetectedSystemRunner(toRegister, runners, consented: true))
+                    ReloadRunners(null);
+                return;
+            }
             if (registryBroken || activeTab != 1)
             {
                 args.Cancel = true;
@@ -964,7 +1347,15 @@ internal sealed class StemsDialog
             runArgs = Typed(argsBox).Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
         };
 
-        ContentDialogResult dlgRes = await _host.ShowDialogAsync(dialog);
+        ContentDialogResult dlgRes;
+        try
+        {
+            dlgRes = await _host.ShowDialogAsync(dialog);
+        }
+        finally
+        {
+            controller.Changed -= OnControllerChanged;
+        }
         if ((!ranFromCard && dlgRes != ContentDialogResult.Primary) || string.IsNullOrEmpty(runId)) return;
         await _host.Safe(async () =>
         {

@@ -112,6 +112,22 @@ public static class StemTimeEstimator
         return root.EndsWith('/') || root.EndsWith('\\') ? root : root + sep;
     }
 
+    public static bool IsManagedDeFormerExecutable(string? executable, Func<string, string?>? getEnv = null)
+    {
+        if (string.IsNullOrWhiteSpace(executable)) return false;
+        try
+        {
+            string deformerDir = Path.GetFullPath(Path.Combine(ManagedRunnerLogic.RunnersRoot(getEnv), "_venvs", "deformer"));
+            string fullExe = Path.GetFullPath(executable.Trim());
+            string prefix = deformerDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            return fullExe.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+        catch (ArgumentException) { return false; }
+        catch (NotSupportedException) { return false; }
+        catch (PathTooLongException) { return false; }
+    }
+
     private static string ExpandHome(string path)
     {
         if (path == "~")

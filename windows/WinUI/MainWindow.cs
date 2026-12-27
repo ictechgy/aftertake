@@ -49,6 +49,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private UpdateInfo? _availableUpdate;
     private UpdateCheckResult? _lastUpdateResult;
     private EngineJobs _jobs;
+    private readonly ManagedRunnerController _managedRunners;
     private readonly TimelineCanvas _timeline;
     private EventPump _pump;
     private JsonObject? _state;
@@ -185,6 +186,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _core = core;
         _jobs = new EngineJobs(core);
         _jobs.JobCancelled += OnJobCancelled;
+        _managedRunners = new ManagedRunnerController(() => _core, () => _jobs, OnManagedRunnerInstallFinished);
         _timeline = new TimelineCanvas(this);
         _pump = new EventPump(core, DispatcherQueue, this);
         Title = "AfterTake";
@@ -502,6 +504,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     AfterTakeCoreClient IWorkbench.Core => _core;
     EngineJobs IWorkbench.Jobs => _jobs;
+    ManagedRunnerController IWorkbench.ManagedRunners => _managedRunners;
     FrameworkElement IWorkbench.Root => _root;
     DispatcherQueue IWorkbench.Dispatcher => DispatcherQueue;
     IntPtr IWorkbench.WindowHandle => WindowNative.GetWindowHandle(this);
@@ -609,6 +612,17 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private Task ImportExternalStemsAsync() => new StemsDialog(this).ImportAsync();
 
     private Task ShowCustomStemRunnersAsync() => new StemsDialog(this).CustomRunnersAsync();
+
+    private void OnManagedRunnerInstallFinished(bool ok, bool cancelled, string runnerName, string? errorMessage)
+    {
+        if (_disposed || _dialogs.Busy) return;
+        if (cancelled)
+            Notify(Strings.T("외부 러너 설치를 취소했어요"), severity: InfoBarSeverity.Informational);
+        else if (ok)
+            Notify(Strings.T("외부 러너 설치 완료: %@", runnerName), severity: InfoBarSeverity.Success);
+        else if (!string.IsNullOrWhiteSpace(errorMessage))
+            Notify(errorMessage, Strings.T("외부 러너를 설치하지 못했어요"));
+    }
 
     private void TrackStemsJob(long? jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs)
     {

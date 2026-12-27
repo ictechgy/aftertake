@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Nodes;
 using AfterTake.Core;
 
 namespace AfterTake.Core.Tests;
@@ -216,6 +217,135 @@ internal static partial class Program
                 catch (InvalidOperationException) { refused = true; }
                 Check(refused, "StemRunnerRecovery refuses symlinked stem_runners.json");
             }
+
+            // ManagedStemRunners parsing, consent gates, ownership matching, IDs, and path helpers.
+            const string sampleCatalogJson = """
+                {
+                  "runners": [
+                    {
+                      "id": "deformer-m",
+                      "name": "DeFormer-M 12스템 (비상업·연구용)",
+                      "stems_label": "12스템 → 최대 10레인 · 고품질",
+                      "code_license": "CC-BY-NC-4.0",
+                      "weights_license": "CC-BY-NC-4.0",
+                      "license_tier": "author_restricted",
+                      "non_commercial_only": true,
+                      "approx_size_mb": 1350,
+                      "venv_group": "deformer",
+                      "entrypoint": "deformer-separate",
+                      "terms_url": "https://huggingface.co/facebook/DeFormer",
+                      "source_url": "https://github.com/facebookresearch/DeFormer",
+                      "summary": "12개 소리",
+                      "sample_locked": "off",
+                      "installed": true,
+                      "partial": false,
+                      "registered": true,
+                      "registered_id": "managed-deformer-m",
+                      "executable": "C:\\runners\\_venvs\\deformer\\Scripts\\deformer-separate.exe",
+                      "checkpoint_path": "C:\\runners\\checkpoints\\deformer_m.pt",
+                      "default_args": ["--ckpt", "C:\\runners\\checkpoints\\deformer_m.pt", "{input}", "-o", "{output_dir}"],
+                      "installed_bytes": 104857600,
+                      "installed_at": "2026-12-27T00:00:00Z",
+                      "system_executable": "C:\\tools\\deformer-separate.exe"
+                    },
+                    {
+                      "id": "audio-separator",
+                      "name": "audio-separator (MIT · 다중 모델)",
+                      "stems_label": "2~6+ 스템 · RoFormer/MDX",
+                      "code_license": "MIT",
+                      "weights_license": "모델별 상이",
+                      "license_tier": "unverified",
+                      "non_commercial_only": false,
+                      "approx_size_mb": 1600,
+                      "venv_group": "audio-separator",
+                      "entrypoint": "audio-separator",
+                      "terms_url": "https://github.com/nomadkaraoke/python-audio-separator",
+                      "source_url": "https://github.com/nomadkaraoke/python-audio-separator",
+                      "summary": "MIT CLI",
+                      "sample_locked": "auto",
+                      "installed": false,
+                      "partial": true,
+                      "registered": false,
+                      "registered_id": null,
+                      "executable": null,
+                      "checkpoint_path": null,
+                      "default_args": ["--output_format", "WAV", "--output_dir", "{output_dir}", "{input}"],
+                      "installed_bytes": 0,
+                      "installed_at": null,
+                      "system_executable": "C:\\tools\\audio-separator.exe"
+                    },
+                    {
+                      "id": "demucs-cli",
+                      "name": "Demucs CLI (연구용 가중치 · 비상업)",
+                      "stems_label": "4·6스템 · htdemucs",
+                      "code_license": "MIT",
+                      "weights_license": "Research / MUSDB18 (#327)",
+                      "license_tier": "author_restricted",
+                      "non_commercial_only": true,
+                      "approx_size_mb": 1600,
+                      "venv_group": "demucs-cli",
+                      "entrypoint": "demucs",
+                      "terms_url": "https://github.com/facebookresearch/demucs",
+                      "source_url": "https://github.com/adefossez/demucs",
+                      "summary": "Demucs CLI",
+                      "sample_locked": "auto",
+                      "installed": false,
+                      "partial": false,
+                      "registered": false,
+                      "registered_id": null,
+                      "executable": null,
+                      "checkpoint_path": null,
+                      "default_args": ["-n", "htdemucs", "-o", "{output_dir}", "{input}"],
+                      "installed_bytes": 0,
+                      "installed_at": null,
+                      "system_executable": "C:\\tools\\demucs.exe"
+                    }
+                  ]
+                }
+                """;
+            var catalog = ManagedRunnerLogic.ParseRunnerList(sampleCatalogJson);
+            Check(catalog.Count == 3 && catalog[0].InstalledSizeMb == 100 && catalog[0].KindIsDeFormer && catalog[0].IsRestricted, "ManagedRunnerLogic parses runner catalog");
+            Check(ManagedRunnerLogic.ParseRunnerList("").Count == 0 && ManagedRunnerLogic.ParseRunnerList("{}").Count == 0, "ManagedRunnerLogic handles empty catalog JSON");
+
+            var deformerM = catalog[0];
+            var audioSep = catalog[1];
+            var demucsCli = catalog[2];
+            var ncInstallArgs = ManagedRunnerLogic.BuildInstallArgs(demucsCli, acceptNonCommercial: true, _ => null);
+            Check(ncInstallArgs.SequenceEqual(["stems-runner-install", "demucs-cli", "--accept-terms", "--accept-noncommercial"]), "BuildInstallArgs omits --json and passes noncommercial flag");
+            var mitInstallArgs = ManagedRunnerLogic.BuildInstallArgs(audioSep, acceptNonCommercial: false, _ => "1");
+            Check(mitInstallArgs.SequenceEqual(["stems-runner-install", "audio-separator", "--accept-terms"]), "BuildInstallArgs allows MIT runner when NC disabled");
+            bool ncConsentRefused = false;
+            try { ManagedRunnerLogic.BuildInstallArgs(demucsCli, acceptNonCommercial: false, _ => null); }
+            catch (InvalidOperationException) { ncConsentRefused = true; }
+            bool ncDisabledRefused = false;
+            try { ManagedRunnerLogic.BuildInstallArgs(demucsCli, acceptNonCommercial: true, k => k == "AFTERTAKE_DISABLE_NC_RUNNER_INSTALL" ? "1" : null); }
+            catch (InvalidOperationException) { ncDisabledRefused = true; }
+            Check(ncConsentRefused && ncDisabledRefused, "BuildInstallArgs enforces consent and NC disable flag");
+            Check(ManagedRunnerLogic.BuildListArgs().SequenceEqual(["stems-runner-list", "--json"]), "BuildListArgs uses --json");
+            Check(ManagedRunnerLogic.BuildUninstallArgs("demucs-cli").SequenceEqual(["stems-runner-uninstall", "demucs-cli", "--json"]), "BuildUninstallArgs uses --json");
+
+            Check(ManagedRunnerLogic.RouteForSystemRunner(deformerM) == SystemRunnerRoute.Advanced, "DeFormer system route is Advanced");
+            Check(ManagedRunnerLogic.RouteForSystemRunner(demucsCli) == SystemRunnerRoute.Consent, "Demucs system route is Consent");
+            Check(ManagedRunnerLogic.RouteForSystemRunner(audioSep) == SystemRunnerRoute.Register, "audio-separator system route is Register");
+            Check(ManagedRunnerLogic.DisplayRunnersRoot(_ => null) == @"%APPDATA%\AfterTake\runners\", "DisplayRunnersRoot defaults to Roaming AppData");
+            string customRunnersRoot = Path.Combine(root, "custom-runners");
+            Check(ManagedRunnerLogic.DisplayRunnersRoot(k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null) == customRunnersRoot + '\\', "DisplayRunnersRoot respects AFTERTAKE_RUNNER_ROOT");
+
+            var matchEntry = new JsonObject { ["id"] = "managed-deformer-m", ["executable"] = deformerM.Executable };
+            var editedEntry = new JsonObject { ["id"] = "managed-deformer-m", ["executable"] = "C:\\other\\tool.exe" };
+            Check(ManagedRunnerLogic.ManagedRegistration(deformerM, [matchEntry]) == matchEntry, "ManagedRegistration returns owned matching entry");
+            Check(ManagedRunnerLogic.ManagedRegistration(deformerM, [editedEntry]) is null, "ManagedRegistration rejects entry repointed by user");
+            Check(ManagedRunnerLogic.ManagedRegistration(audioSep, [matchEntry]) is null, "ManagedRegistration rejects uninstalled runner");
+
+            Check(ManagedRunnerLogic.PickSystemRunnerId("demucs-cli", []) == "demucs-cli", "PickSystemRunnerId keeps free ID");
+            Check(ManagedRunnerLogic.PickSystemRunnerId("demucs-cli", ["demucs-cli"]) == "system-demucs-cli", "PickSystemRunnerId avoids collision");
+            Check(ManagedRunnerLogic.PickSystemRunnerId("demucs-cli", ["demucs-cli", "system-demucs-cli", "system-demucs-cli-2"]) == "system-demucs-cli-3", "PickSystemRunnerId increments suffix");
+            Check(ManagedRunnerLogic.IsLibraryWarningLine("foo.py:1: UserWarning: noisy") && !ManagedRunnerLogic.IsLibraryWarningLine("패키지 내려받는 중…"), "IsLibraryWarningLine filters warnings only");
+
+            string managedDeformerExe = Path.Combine(customRunnersRoot, "_venvs", "deformer", "Scripts", "deformer-separate.exe");
+            string customDeformerExe = Path.Combine(root, "elsewhere", "deformer-separate.exe");
+            Check(StemTimeEstimator.IsManagedDeFormerExecutable(managedDeformerExe, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "IsManagedDeFormerExecutable matches managed venv");
+            Check(!StemTimeEstimator.IsManagedDeFormerExecutable(customDeformerExe, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "IsManagedDeFormerExecutable rejects external path");
         }
         finally { Directory.Delete(root, true); }
     }

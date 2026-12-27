@@ -33,6 +33,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable
@@ -45,6 +46,9 @@ from .stems_local import StemsCancelled
 UV_VERSION = "0.12.1"
 UV_MAC_ARM64_URL = f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/uv-aarch64-apple-darwin.tar.gz"
 UV_MAC_ARM64_SHA256 = "77d2906988e8074fd43f2f329ec452ebbf9b0c257ba1c66451c71de70a6baf42"
+UV_WIN_X64_URL = f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/uv-x86_64-pc-windows-msvc.zip"
+UV_WIN_X64_SHA256 = "8fcb0cb46e1229065e344758980924e569bef5882ef45f46fada8fb24e06b74a"
+_MAX_UV_EXTRACT_BYTES = 200 * 1024 * 1024
 
 # The bundled engine's CPython (scripts/bundle-mac-engine.py takes uv's 3.12, 3.12.13 for 0.1.0): runners get
 # the same interpreter, uv-managed only, so an install resolves the same wheels on every Mac.
@@ -344,6 +348,11 @@ def _detect_system_executable(entrypoint: str) -> str | None:
     if found:
         return found
     home = Path.home()
+    if os.name == "nt":
+        cand = home / ".local" / "bin" / f"{entrypoint}.exe"
+        if not _os.is_link(cand) and cand.is_file():
+            return str(cand)
+        return None
     for base in (home / ".local" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
         cand = base / entrypoint
         if not _os.is_link(cand) and cand.is_file() and os.access(cand, os.X_OK):
@@ -353,6 +362,23 @@ def _detect_system_executable(entrypoint: str) -> str | None:
 
 def _is_macos_arm64() -> bool:
     return os.name == "posix" and os.uname().sysname == "Darwin" and platform.machine().lower() in ("arm64", "aarch64")
+
+
+def _is_windows_x64() -> bool:
+    return os.name == "nt" and platform.machine().lower() in ("amd64", "x86_64")
+
+
+def _pinned_uv_spec() -> tuple[str, str, str, str] | None:
+    if _is_macos_arm64():
+        return (UV_MAC_ARM64_URL, UV_MAC_ARM64_SHA256, "tar", "uv")
+    if _is_windows_x64():
+        return (UV_WIN_X64_URL, UV_WIN_X64_SHA256, "zip", "uv.exe")
+    return None
+
+
+def _remove_file(path: Path) -> None:
+    if not _os.unlink(path, tries=20, wait=0.05):
+        path.unlink()
 
 
 def _check_cancel(cancel_check: Callable[[], bool] | None) -> None:
@@ -382,8 +408,8 @@ def _sweep_stale_tmps(folder: Path, prefix: str) -> int:
             continue
         if _os.is_link(entry) or entry.is_file():
             try:
-                entry.unlink()
-                removed += 1
+                if _os.unlink(entry):
+                    removed += 1
             except OSError:
                 pass
     return removed
@@ -431,7 +457,11 @@ def _iter_causes(exc: BaseException):
 
 
 def _is_disk_full(exc: BaseException) -> bool:
-    return any(isinstance(e, OSError) and getattr(e, "errno", None) == errno.ENOSPC for e in _iter_causes(exc))
+    return any(
+        isinstance(e, OSError)
+        and (getattr(e, "errno", None) == errno.ENOSPC or getattr(e, "winerror", None) in (112, 39))
+        for e in _iter_causes(exc)
+    )
 
 
 def _is_ssl_cert_error(exc: BaseException) -> bool:
@@ -898,6 +928,78 @@ def _safe_extract_tar(archive_path: Path, dest_dir: Path) -> Path:
     return dest_dir
 
 
+def _safe_extract_zip(
+    archive_path: Path,
+    dest_dir: Path,
+    *,
+    max_uncompressed_bytes: int = _MAX_UV_EXTRACT_BYTES,
+) -> Path:
+    """Safely extract a zip archive, rejecting absolute paths, drive letters, traversal, links, and zip bombs."""
+    _ensure_no_symlink(archive_path)
+    _ensure_no_symlink(dest_dir)
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_resolved = dest_dir.resolve()
+        with zipfile.ZipFile(archive_path, mode="r") as zf:
+            members = zf.infolist()
+            if not members:
+                raise ProjectError(tr("압축 파일이 비어 있어요: {name}", name=archive_path.name))
+            declared_total = 0
+            for info in members:
+                unix_mode = (info.external_attr >> 16) & 0xFFFF
+                if unix_mode and (
+                    stat.S_ISLNK(unix_mode)
+                    or stat.S_ISCHR(unix_mode)
+                    or stat.S_ISBLK(unix_mode)
+                    or stat.S_ISFIFO(unix_mode)
+                    or stat.S_ISSOCK(unix_mode)
+                ):
+                    raise ProjectError(tr("압축 파일에 허용되지 않는 항목이 있어요: {name}", name=info.filename))
+                name = info.filename
+                if not name or name.startswith("/") or "\\" in name or ":" in name:
+                    raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=name))
+                parts = Path(name).parts
+                if ".." in parts:
+                    raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=name))
+                target = (dest_dir / name).resolve()
+                if target != dest_resolved and not target.is_relative_to(dest_resolved):
+                    raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=name))
+                if not info.is_dir():
+                    declared_total += max(0, int(info.file_size))
+                    if declared_total > max_uncompressed_bytes:
+                        raise ProjectError(tr("내려받은 파일이 허용 크기를 넘었어요: {name}", name=archive_path.name))
+            written_bytes = 0
+            for info in members:
+                target = dest_dir / info.filename
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info, "r") as src, open(target, "wb") as out:
+                        while chunk := src.read(_CHUNK_BYTES):
+                            written_bytes += len(chunk)
+                            if written_bytes > max_uncompressed_bytes:
+                                raise ProjectError(
+                                    tr("내려받은 파일이 허용 크기를 넘었어요: {name}", name=archive_path.name)
+                                )
+                            out.write(chunk)
+                    unix_mode = (info.external_attr >> 16) & 0xFFFF
+                    mode = 0o755 if (target.suffix.lower() == ".exe" or (unix_mode & 0o111)) else 0o644
+                    _os.publish_mode(target, mode)
+    except ProjectError:
+        raise
+    except OSError as exc:
+        if _is_disk_full(exc):
+            raise ProjectError(
+                tr("저장 공간이 부족해 압축 파일을 풀지 못했어요 ({name}). 디스크 여유 공간을 확보한 뒤 다시 시도해 주세요.",
+                   name=archive_path.name)
+            ) from exc
+        raise ProjectError(tr("압축 파일을 풀지 못했어요 ({name}). 다시 시도해 주세요.", name=archive_path.name)) from exc
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, RuntimeError) as exc:
+        raise ProjectError(tr("압축 파일을 풀지 못했어요 ({name}). 다시 시도해 주세요.", name=archive_path.name)) from exc
+    return dest_dir
+
+
 def _run_streaming(
     argv: list[str],
     *,
@@ -1018,7 +1120,7 @@ def _clean_installer_env() -> dict[str, str]:
         env.pop(key, None)
     tdir = tools_root()
     py_dir = tdir / "python"
-    cache_dir = _os.user_cache_dir() / "uv-cache"
+    cache_dir = (tdir / "uv-cache") if os.environ.get("AFTERTAKE_RUNNER_ROOT", "").strip() else (_os.user_cache_dir() / "uv-cache")
     _ensure_no_symlink(py_dir)
     _ensure_no_symlink(cache_dir)
     env["UV_PYTHON_INSTALL_DIR"] = str(py_dir)
@@ -1035,9 +1137,9 @@ def _clean_installer_env() -> dict[str, str]:
     return env
 
 
-def _managed_uv_ok(local_tool: Path) -> bool:
-    """`tools/uv` is the pinned release this installer put there: the version and the binary's SHA-256 recorded
-    beside it when it was unpacked from the checked archive still match."""
+def _managed_uv_ok(local_tool: Path, *, expected_archive_sha256: str | None = None) -> bool:
+    """`tools/uv` (or `tools/uv.exe`) is the pinned release this installer put there: the version, archive hash,
+    and binary SHA-256 recorded beside it when it was unpacked from the checked archive still match."""
     meta_path = local_tool.with_name(_UV_META)
     if _os.is_link(local_tool) or _os.is_link(meta_path) or not local_tool.is_file() or not meta_path.is_file():
         return False
@@ -1047,6 +1149,8 @@ def _managed_uv_ok(local_tool: Path) -> bool:
         return False
     if not isinstance(meta, dict) or meta.get("version") != UV_VERSION or not os.access(local_tool, os.X_OK):
         return False
+    if expected_archive_sha256 is not None and meta.get("archive_sha256") and meta.get("archive_sha256") != expected_archive_sha256:
+        return False
     try:
         return _sha256_file(local_tool) == str(meta.get("sha256") or "")
     except OSError:
@@ -1054,9 +1158,9 @@ def _managed_uv_ok(local_tool: Path) -> bool:
 
 
 def ensure_uv(*, log: Callable[[str], None] = print, cancel_check: Callable[[], bool] | None = None) -> Path:
-    """The `uv` that installs runners. `AFTERTAKE_UV` when set; on Apple silicon always the pinned release in
-    `tools_root()` (downloaded and SHA-256 checked when missing or changed), never an ambient PATH / Homebrew uv
-    of another version; elsewhere (no pinned build) the uv found on PATH."""
+    """The `uv` that installs runners. `AFTERTAKE_UV` when set; on Apple silicon and Windows x64 always the pinned
+    release in `tools_root()` (downloaded and SHA-256 checked when missing or changed), never an ambient PATH /
+    Homebrew uv of another version; elsewhere (no pinned build) the uv found on PATH."""
     env_uv = os.environ.get("AFTERTAKE_UV", "").strip()
     if env_uv:
         cand = Path(env_uv).expanduser()
@@ -1064,39 +1168,47 @@ def ensure_uv(*, log: Callable[[str], None] = print, cancel_check: Callable[[], 
             return cand
         raise ProjectError(tr("AFTERTAKE_UV가 가리키는 uv 실행 파일이 없어요: {path}", path=cand))
     tdir = tools_root()
-    local_tool = tdir / "uv"
-    _ensure_no_symlink(local_tool)
-    if not _is_macos_arm64():
+    pinned = _pinned_uv_spec()
+    if pinned is None:
+        uv_name = "uv.exe" if os.name == "nt" else "uv"
+        local_tool = tdir / uv_name
+        _ensure_no_symlink(local_tool)
         found = shutil.which("uv")
         if found:
             return Path(found)
         home = Path.home()
-        for cand in (home / ".local" / "bin" / "uv", local_tool):
+        for cand in (home / ".local" / "bin" / uv_name, local_tool):
             if not _os.is_link(cand) and cand.is_file() and os.access(cand, os.X_OK):
                 return cand
         raise ProjectError(tr("uv를 찾지 못했어요. 먼저 uv를 설치한 뒤 다시 시도해 주세요."))
-    if _managed_uv_ok(local_tool):
+    url, archive_sha, archive_kind, bin_name = pinned
+    local_tool = tdir / bin_name
+    _ensure_no_symlink(local_tool)
+    if _managed_uv_ok(local_tool, expected_archive_sha256=archive_sha):
         return local_tool
     log(tr("uv {version} 도구를 내려받는 중…", version=UV_VERSION))
     tdir.mkdir(parents=True, exist_ok=True)
-    _sweep_stale_tmps(tdir, ".uv.")
+    _sweep_stale_tmps(tdir, f".{bin_name}.")
     with tempfile.TemporaryDirectory(prefix="aftertake-uv-", ignore_cleanup_errors=True) as tmp_s:
         tmp_dir = Path(tmp_s)
-        tarball = tmp_dir / "uv.tar.gz"
+        archive = tmp_dir / ("uv.zip" if archive_kind == "zip" else "uv.tar.gz")
         _download_verified(
-            UV_MAC_ARM64_URL,
-            tarball,
-            expected_sha256=UV_MAC_ARM64_SHA256,
+            url,
+            archive,
+            expected_sha256=archive_sha,
             max_bytes=_MAX_UV_BYTES,
             log=log,
             cancel_check=cancel_check,
         )
-        extracted = _safe_extract_tar(tarball, tmp_dir / "extract")
-        hits = list(extracted.rglob("uv"))
-        uv_bin = next((p for p in hits if p.is_file() and not _os.is_link(p)), None)
+        extract_dir = tmp_dir / "extract"
+        extracted = _safe_extract_zip(archive, extract_dir) if archive_kind == "zip" else _safe_extract_tar(archive, extract_dir)
+        uv_bin = next(
+            (p for p in extracted.rglob("*") if p.name.lower() == bin_name.lower() and p.is_file() and not _os.is_link(p)),
+            None,
+        )
         if uv_bin is None:
             raise ProjectError(tr("내려받은 uv 압축 파일에서 실행 파일을 찾지 못했어요."))
-        tmp_dst = local_tool.with_name(f".uv.{os.getpid()}.tmp")
+        tmp_dst = local_tool.with_name(f".{bin_name}.{os.getpid()}.tmp")
         _ensure_no_symlink(tmp_dst)
         try:
             shutil.copy2(uv_bin, tmp_dst)
@@ -1105,11 +1217,11 @@ def ensure_uv(*, log: Callable[[str], None] = print, cancel_check: Callable[[], 
                 _os.replace(tmp_dst, local_tool)
                 write_json(local_tool.with_name(_UV_META), {
                     "version": UV_VERSION,
-                    "archive_sha256": UV_MAC_ARM64_SHA256,
+                    "archive_sha256": archive_sha,
                     "sha256": _sha256_file(local_tool),
                 })
         except BaseException:
-            tmp_dst.unlink(missing_ok=True)
+            _os.unlink(tmp_dst)
             raise
     return local_tool
 
@@ -1301,7 +1413,7 @@ def install_managed_runner(
             log(tr("격리 가상환경 만드는 중… ({group})", group=spec["venv_group"]))
             venv_dir.parent.mkdir(parents=True, exist_ok=True)
             if venv_dir.is_dir():
-                shutil.rmtree(venv_dir)
+                _os.remove_tree(venv_dir)
             _run_streaming(
                 [str(uv), "venv", "--clear", "--python", RUNNER_PYTHON, "--python-preference", "only-managed",
                  str(venv_dir)],
@@ -1344,7 +1456,7 @@ def install_managed_runner(
             _ensure_no_symlink(ckpt_path)
             if ckpt_path.is_file() and _sha256_file(ckpt_path, cancel_check) != ckpt_sha:
                 log(tr("체크포인트 무결성이 맞지 않아 다시 내려받아요: {name}", name=ckpt_name))
-                ckpt_path.unlink()
+                _remove_file(ckpt_path)
             if not ckpt_path.is_file():
                 url = f"https://huggingface.co/{DEFORMER_HF_REPO}/resolve/{DEFORMER_HF_REV}/{ckpt_name}"
                 log(tr("DeFormer 체크포인트 내려받는 중… ({name})", name=ckpt_name))
@@ -1464,7 +1576,7 @@ def uninstall_managed_runner(runner_id: str, *, log: Callable[[str], None] = pri
             log(tr("직접 고친 러너 ‘{id}’ 등록은 그대로 남겨요.", id=kept_registration))
 
         if receipt_p.exists() or _os.is_link(receipt_p):
-            receipt_p.unlink()
+            _remove_file(receipt_p)
         removed_ckpt = False
         removed_tmp = 0
         if spec["kind"] == "deformer":
@@ -1472,9 +1584,9 @@ def uninstall_managed_runner(runner_id: str, *, log: Callable[[str], None] = pri
             ckpt_dir = _checkpoints_dir()
             ckpt_p = ckpt_dir / ckpt_name
             if _os.is_link(ckpt_p):
-                ckpt_p.unlink()
+                _remove_file(ckpt_p)
             elif ckpt_p.is_file():
-                ckpt_p.unlink()
+                _remove_file(ckpt_p)
                 removed_ckpt = True
             removed_tmp += _sweep_stale_tmps(ckpt_dir, f".{ckpt_name}.")
 
@@ -1483,7 +1595,7 @@ def uninstall_managed_runner(runner_id: str, *, log: Callable[[str], None] = pri
         removed_venv = False
         if not still_used and not unsure:
             if venv_dir.is_dir():
-                shutil.rmtree(venv_dir)
+                _os.remove_tree(venv_dir)
                 removed_venv = True
         log(tr("제거 완료: {name}", name=shown_name))
         return {

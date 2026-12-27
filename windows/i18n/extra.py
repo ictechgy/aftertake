@@ -578,10 +578,25 @@ T: "dict[str, tuple[str, str, str]]" = {
         "追加の分離ツールを選んで実行するか、直接登録して実行できます。",
         "选择外部分离工具或自行注册 CLI 后运行。",
     ),
-    "Windows에서는 각 외부 도구를 공식 안내에 따라 설치한 뒤 여기서 바로 등록·실행할 수 있어요.": (
-        "On Windows, install each external tool from its official guide, then register and run it right here.",
-        "Windows では各外部ツールを公式ガイドに沿ってインストールした後、ここから登録・実行できます。",
-        "在 Windows 上，请按官方指南安装外部分离工具，然后直接在此注册并运行。",
+    "공식 출처에서 격리 폴더(%@)에 설치되며 언제든 제거할 수 있어요.": (
+        "Installs from official sources into an isolated folder (%@) and can be removed anytime.",
+        "公式ソースから隔離フォルダ（%@）にインストールされ、いつでも削除できます。",
+        "会从官方源安装到隔离文件夹（%@），可随时卸载。",
+    ),
+    "이 PC에서 찾은 %1$@를 등록해요. 코드 라이선스는 %2$@이지만 모델 가중치(%3$@)는 연구·비상업 목적 전용이라 상업 발매곡에 쓸 수 없고, 결과 스템은 항상 연구용으로 표시돼요.": (
+        "Registers %1$@ found on this PC. The code license is %2$@, but the model weights (%3$@) are for research and non-commercial use only, cannot be used in commercial releases, and resulting stems are always marked as research-only.",
+        "この PC で見つかった %1$@ を登録します。コードライセンスは %2$@ ですが、モデル重み（%3$@）は研究・非商用目的専用のため商用リリースには使用できず、生成されたステムは常に研究用として表示されます。",
+        "将注册在此 PC 上找到的 %1$@。代码许可为 %2$@，但模型权重（%3$@）仅限研究和非商业用途，不可用于商业发行，生成的分轨将始终标记为仅限研究。",
+    ),
+    "외부 러너를 제거하는 중…": (
+        "Removing external runner…",
+        "外部ランナーを削除中…",
+        "正在卸载外部运行器…",
+    ),
+    "남은 설치 파일을 정리하는 중…": (
+        "Cleaning up leftover install files…",
+        "残りのインストールファイルを整理中…",
+        "正在清理残留安装文件…",
     ),
     "약 %@ GB": (
         "About %@ GB",

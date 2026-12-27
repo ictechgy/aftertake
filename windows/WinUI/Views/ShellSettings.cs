@@ -162,6 +162,7 @@ public sealed partial class MainWindow
             _core = App.CreateSession();
             _jobs = new EngineJobs(_core);
             _jobs.JobCancelled += OnJobCancelled;
+            _managedRunners.OnSessionRenewed();
         }
         finally
         {
