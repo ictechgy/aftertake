@@ -2696,17 +2696,17 @@ fn rejected_delete_after_marks_repair_spawns_recovered_render_and_unblocks_maste
 #[test]
 fn discarding_failed_delete_preserves_committed_queued_render() {
     let Some(py) = python() else { return };
-    let mut cases: Vec<(&str, bool, bool)> = vec![
+    let cases: &[(&str, bool, bool)] = &[
         ("redo-close-corrupt", false, false),
         ("direct-switch-corrupt", true, false),
+        #[cfg(unix)]
+        ("redo-close-ro", false, true),
+        #[cfg(unix)]
+        ("redo-switch-ro", true, true),
+        #[cfg(unix)]
+        ("direct-close-ro", false, true),
     ];
-    #[cfg(unix)]
-    {
-        cases.push(("redo-close-ro", false, true));
-        cases.push(("redo-switch-ro", true, true));
-        cases.push(("direct-close-ro", false, true));
-    }
-    for (label, do_switch, use_ro_dir) in cases {
+    for &(label, do_switch, use_ro_dir) in cases {
         let use_direct = label.starts_with("direct-");
         let dir = TempDir::new(&format!("r9-p1-02-{label}"));
         let root = &dir.0;
@@ -2727,16 +2727,6 @@ fn discarding_failed_delete_preserves_committed_queued_render() {
         let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
         let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
         let c = ok(h, json!({"type":"MarkRange","start":1.0,"end":1.1}))["mark_id"].as_str().unwrap().to_string();
-        let rev_b = ok(h, json!({"type":"GetAppState"}))["marks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["id"] == b)
-            .unwrap()["revision"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let _ = rev_b;
         ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.55,"render":true}));
         ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.80,"render":true}));
         let rev_b_after_card = ok(h, json!({"type":"GetAppState"}))["marks"]
@@ -2864,10 +2854,12 @@ fn discarding_failed_delete_preserves_committed_queued_render() {
 #[test]
 fn discarding_dirty_rerender_of_active_mark_does_not_repeat_active_render() {
     let Some(py) = python() else { return };
-    let mut modes = vec![false];
-    #[cfg(unix)]
-    modes.push(true);
-    for use_ro_dir in modes {
+    let modes: &[bool] = &[
+        false,
+        #[cfg(unix)]
+        true,
+    ];
+    for &use_ro_dir in modes {
         let dir = TempDir::new(&format!("r9-p2-01-dirty-active-{use_ro_dir}"));
         let root = &dir.0;
         make_project(root);
