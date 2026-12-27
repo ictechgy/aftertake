@@ -1537,3 +1537,77 @@ def test_empty_chain_matches_rust_all_off_semantics(project):
     assert cli.main(["render", str(project.root), "me", "--expect-mark", json.dumps(empty_mark)]) == 0
     assert not wav_path.exists()
     assert project.candidates == []
+
+
+def test_render_expect_mark_validates_whole_file_and_whole_numbers(project, monkeypatch):
+    from aftertake_engine import chain as chain_mod
+    from aftertake_engine import cli
+    from aftertake_engine.project import write_json
+
+    base = {
+        "id": "mb",
+        "start": 0.5,
+        "end": 0.9,
+        "kind": "noise",
+        "note": "",
+        "status": "open",
+        "amount": "normal",
+        "keep": ["melody", "timing"],
+        "created": "2026-12-27T00:00:00.000+00:00",
+        "updated": "2026-12-27T00:00:00.000+00:00",
+        "chain": [{"kind": "denoise", "on": True, "amount": 0.5}],
+    }
+    all_off = dict(base, chain=[{"kind": "denoise", "on": False, "amount": 0.5}])
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [base]})
+    created_item = chain_mod.render(project, "mb", expected_mark=base)
+    orig_wav = project.root / created_item["file"]
+    orig_bytes = orig_wav.read_bytes()
+    orig_cands = (project.root / "candidates.json").read_bytes()
+
+    real_remove = chain_mod.remove_candidate
+    unreadable_docs = [
+        ("sibling-null", {"schema_version": 1, "marks": [all_off, None]}),
+        ("bad-taken-ai-marks", {"schema_version": 1, "marks": [all_off], "taken_ai_marks": {"x": 1}}),
+        (
+            "anchor-line-i64-overflow",
+            {
+                "schema_version": 1,
+                "marks": [
+                    dict(
+                        all_off,
+                        anchor={"line": 9223372036854775808, "word": 0, "text": "w", "word_start": 0.5, "offset": 0.0, "est": False},
+                    )
+                ],
+            },
+        ),
+    ]
+    for label, bad_doc in unreadable_docs:
+        def mutate_before_remove(proj, cid, _doc=bad_doc, **kw):
+            write_json(proj.root / "marks.json", _doc)
+            return real_remove(proj, cid, **kw)
+
+        write_json(project.root / "marks.json", {"schema_version": 1, "marks": [all_off]})
+        monkeypatch.setattr(chain_mod, "remove_candidate", mutate_before_remove)
+        rc = cli.main(["render", str(project.root), "mb", "--expect-mark", json.dumps(all_off)])
+        monkeypatch.setattr(chain_mod, "remove_candidate", real_remove)
+        assert rc == 1, label
+        assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes, label
+        assert (project.root / "candidates.json").read_bytes() == orig_cands, label
+
+    # Whole-number JSON floats (1.0, 62.0) and lenient sibling cards/unknown keys match Rust decoding.
+    whole_mark = dict(
+        base,
+        pitch=62.0,
+        anchor={"line": 1.0, "word": 0.0, "text": "w", "word_start": 0.5, "offset": 0.0, "est": False, "extra_a": 1},
+        extra_m=True,
+    )
+    sibling = dict(
+        base,
+        id="sib",
+        start=1.1,
+        end=1.2,
+        chain=[{"kind": "future_card", "on": True, "amount": 0.5, "cents": "low", "formant": "yes"}],
+    )
+    write_json(project.root / "marks.json", {"schema_version": 1.0, "marks": [whole_mark, sibling]})
+    exp_int = dict(base, pitch=62)
+    assert cli.main(["render", str(project.root), "mb", "--expect-mark", json.dumps(exp_int)]) == 0

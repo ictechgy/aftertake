@@ -280,6 +280,18 @@ pub struct CardChange {
     pub formant: Option<bool>,
 }
 
+pub(crate) struct PreparedLinkArchive {
+    pub(crate) rejections: BTreeMap<String, &'static str>,
+    pub(crate) write_bytes: Option<super::file_tx::WriteBytes>,
+    pub(crate) settings: Option<crate::model::AppSettingsFile>,
+    pub(crate) added: Vec<String>,
+    pub(crate) issued_tokens: BTreeMap<String, Option<String>>,
+    pub(crate) accepted_cids: Vec<String>,
+    pub(crate) skipped_chosen: bool,
+    pub(crate) pre_tokens: BTreeMap<String, Option<String>>,
+    pub(crate) post_tokens: BTreeMap<String, Option<String>>,
+}
+
 impl SongApp {
     // MARK: reading the list
 
@@ -925,6 +937,7 @@ impl SongApp {
                 self.committed_renders.remove(id);
                 self.requested_renders.remove(id);
                 self.queued_archive_tokens.remove(id);
+                self.undispatched_link_renders.remove(id);
             }
         }
         self.push_mark_to_deck(deck);
@@ -1536,7 +1549,15 @@ impl SongApp {
 
     /// 보관: put tried fixes away. They fold under the list, keep their numbers (and number keys) and still play
     /// from their rows. A chosen one is never put away.
-    pub fn try_archive(&mut self, ids: &[String]) -> crate::error::Result<bool> {
+    pub(crate) fn try_archive(&mut self, ids: &[String]) -> crate::error::Result<bool> {
+        self.try_archive_checked(ids, None)
+    }
+
+    pub(crate) fn try_archive_checked(
+        &mut self,
+        ids: &[String],
+        expected_tokens: Option<&BTreeMap<String, Option<String>>>,
+    ) -> crate::error::Result<bool> {
         let has_files = self.files.is_some();
         if has_files {
             self.reconcile_marks_from_disk();
@@ -1562,17 +1583,29 @@ impl SongApp {
         let root_for_check = has_files.then(|| self.root.clone()).flatten();
         let mut added: Vec<String> = Vec::new();
         let mut to_bump: Vec<String> = Vec::new();
+        let mut issued_tokens: BTreeMap<String, Option<String>> = BTreeMap::new();
         let mut skipped_chosen = false;
         let wrote = match self.mutate_settings_checked(|disk| {
             added.clear();
             to_bump.clear();
+            issued_tokens.clear();
             skipped_chosen = false;
             let disk_marks = match root_for_check.as_deref() {
                 Some(root) => super::file_tx::read_marks_file_under_lock(root)?,
                 None => None,
             };
+            let eligible: Vec<String> = candidates
+                .iter()
+                .filter(|id| match expected_tokens {
+                    None => true,
+                    Some(expected) => expected
+                        .get(*id)
+                        .is_some_and(|exp_tok| super::file_tx::archive_token_of(disk, id) == *exp_tok),
+                })
+                .cloned()
+                .collect();
             let list = disk.archived_candidates.get_or_insert_with(Vec::new);
-            for id in &candidates {
+            for id in &eligible {
                 if disk_marks
                     .as_ref()
                     .is_some_and(|mf| mf.marks.iter().any(|m| m.chosen_candidate_id.as_deref() == Some(id.as_str())))
@@ -1591,7 +1624,8 @@ impl SongApp {
             }
             let mut token_bumped = false;
             for id in &to_bump {
-                super::file_tx::set_archive_token(disk, id);
+                let tok = super::file_tx::set_archive_token(disk, id);
+                issued_tokens.insert(id.clone(), Some(tok));
                 token_bumped = true;
             }
             Ok(!added.is_empty() || token_bumped)
@@ -1604,12 +1638,28 @@ impl SongApp {
                 return Err(e);
             }
         };
+        for (id, tok) in retired {
+            if !to_bump.iter().any(|x| x == &id) {
+                self.pending_unarchive.insert(id, tok);
+            }
+        }
         if skipped_chosen {
             self.reconcile_marks_from_disk();
         }
         if wrote && !added.is_empty() {
+            let step_tokens: BTreeMap<String, Option<String>> = added
+                .iter()
+                .map(|id| (id.clone(), issued_tokens.get(id).cloned().flatten()))
+                .collect();
             self.say_key("보관함으로 옮겼어요");
-            self.register_field_undo("보관", Step::Archive { ids: added, archive: false });
+            self.register_field_undo(
+                "보관",
+                Step::Archive {
+                    ids: added,
+                    archive: false,
+                    expected_tokens: step_tokens,
+                },
+            );
             self.after_selection_changed();
             return Ok(true);
         }
@@ -1620,47 +1670,78 @@ impl SongApp {
         let _ = self.try_archive(ids);
     }
 
-    /// Commits staged Link archive ops after `marks.json` is flushed, checking authoritative disk marks
-    /// under `.app-write.lock` so a newly chosen candidate is never archived.
-    pub(crate) fn try_archive_link_batch(
-        &mut self,
+    /// Prepares staged Link archive ops while the caller already holds `.app-write.lock`,
+    /// without publishing `app.json` or mutating `self` until commit succeeds.
+    pub(crate) fn prepare_archive_link_batch_under_lock(
+        &self,
+        dir: &std::path::Path,
         candidate_ids: &[String],
-    ) -> std::result::Result<(BTreeMap<String, &'static str>, Option<super::file_tx::WriteBytes>), &'static str> {
+        render_mark_ids: &[String],
+        marks_already_checked: bool,
+    ) -> std::result::Result<PreparedLinkArchive, &'static str> {
         let mut unique: Vec<String> = Vec::new();
         for cid in candidate_ids {
             if !unique.iter().any(|x| x == cid) {
                 unique.push(cid.clone());
             }
         }
-        let mut rejections: BTreeMap<String, &'static str> = BTreeMap::new();
-        if unique.is_empty() {
-            return Ok((rejections, None));
+        let app_path = dir.join("app.json");
+        let app_before = match super::file_tx::read_raw_optional(&app_path) {
+            Ok(b) => b,
+            Err(_) if !unique.is_empty() => return Err("settings_write_failed"),
+            Err(_) => None,
+        };
+        let mut disk = match app_before.as_deref() {
+            None => crate::model::AppSettingsFile::default(),
+            Some(bytes) => {
+                if super::file_tx::check_schema_version_bytes("app.json", bytes).is_err() {
+                    if !unique.is_empty() {
+                        return Err("settings_write_failed");
+                    }
+                    self.settings.clone()
+                } else {
+                    match serde_json::from_slice::<crate::model::AppSettingsFile>(bytes) {
+                        Ok(d) => d,
+                        Err(_) if !unique.is_empty() => return Err("settings_write_failed"),
+                        Err(_) => self.settings.clone(),
+                    }
+                }
+            }
+        };
+        let mut pre_tokens: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for mid in render_mark_ids {
+            let cid = format!("cards-{mid}");
+            pre_tokens.insert(mid.clone(), super::file_tx::archive_token_of(&disk, &cid));
         }
-        let has_files = self.files.is_some();
-        let root_for_check = has_files.then(|| self.root.clone()).flatten();
-        let mem_marks = self.marks.clone();
-        let retired: Vec<(String, Option<String>)> = unique
-            .iter()
-            .filter_map(|cid| self.pending_unarchive.remove_entry(cid.as_str()))
-            .collect();
+        let mut rejections: BTreeMap<String, &'static str> = BTreeMap::new();
         let mut added: Vec<String> = Vec::new();
-        let mut to_bump: Vec<String> = Vec::new();
+        let mut accepted_cids: Vec<String> = Vec::new();
+        let mut issued_tokens: BTreeMap<String, Option<String>> = BTreeMap::new();
         let mut skipped_chosen = false;
-        let (wrote, wb) = match self.mutate_settings_checked_capturing(|disk| {
-            added.clear();
-            to_bump.clear();
-            rejections.clear();
-            skipped_chosen = false;
-            let disk_marks = match root_for_check.as_deref() {
-                Some(root) => super::file_tx::read_marks_file_under_lock(root)?,
-                None => None,
+        let mut write_bytes: Option<super::file_tx::WriteBytes> = None;
+        let mut settings: Option<crate::model::AppSettingsFile> = None;
+        if !unique.is_empty() {
+            let disk_marks = if !marks_already_checked && self.files.is_some() {
+                match super::file_tx::read_marks_file_under_lock(dir) {
+                    Ok(dm) => dm,
+                    Err(crate::error::CoreError::Decode { ref file, .. }
+                        | crate::error::CoreError::UnsupportedSchemaVersion { ref file, .. })
+                        if file == "marks.json" =>
+                    {
+                        return Err("marks_unreadable");
+                    }
+                    Err(_) => return Err("settings_write_failed"),
+                }
+            } else {
+                None
             };
             let list = disk.archived_candidates.get_or_insert_with(Vec::new);
             for cid in &unique {
                 let chosen_on_disk = disk_marks
                     .as_ref()
                     .is_some_and(|mf| mf.marks.iter().any(|m| m.chosen_candidate_id.as_deref() == Some(cid.as_str())));
-                let chosen_in_mem = mem_marks
+                let chosen_in_mem = self
+                    .marks
                     .iter()
                     .any(|m| m.chosen_candidate_id.as_deref() == Some(cid.as_str()));
                 if chosen_on_disk || chosen_in_mem {
@@ -1674,50 +1755,81 @@ impl SongApp {
                     list.push(cid.clone());
                     added.push(cid.clone());
                 }
-                to_bump.push(cid.clone());
+                accepted_cids.push(cid.clone());
             }
             if list.is_empty() {
                 disk.archived_candidates = None;
             }
-            for cid in &to_bump {
-                super::file_tx::set_archive_token(disk, cid);
+            for cid in &accepted_cids {
+                let tok = super::file_tx::set_archive_token(&mut disk, cid);
+                issued_tokens.insert(cid.clone(), Some(tok));
             }
-            Ok(!added.is_empty() || !to_bump.is_empty())
-        }) {
-            Ok(res) => res,
-            Err(crate::error::CoreError::Decode { ref file, .. }
-                | crate::error::CoreError::UnsupportedSchemaVersion { ref file, .. })
-                if file == "marks.json" =>
-            {
-                for (cid, tok) in retired {
-                    self.pending_unarchive.insert(cid, tok);
-                }
-                return Err("marks_unreadable");
-            }
-            Err(_) => {
-                for (cid, tok) in retired {
-                    self.pending_unarchive.insert(cid, tok);
-                }
-                return Err("settings_write_failed");
-            }
-        };
-        if skipped_chosen {
-            self.reconcile_marks_from_disk();
-        }
-        for (cid, tok) in retired {
-            if rejections.contains_key(&cid) {
-                self.pending_unarchive.insert(cid, tok);
+            if !accepted_cids.is_empty() {
+                let text = crate::files::atomic::to_json_text("app.json", &disk)
+                    .map_err(|_| "settings_write_failed")?;
+                write_bytes = Some(super::file_tx::WriteBytes {
+                    before: app_before,
+                    published: text.into_bytes(),
+                });
+                settings = Some(disk.clone());
             }
         }
-        if wrote && !added.is_empty() {
+        let mut post_tokens: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for mid in render_mark_ids {
+            let cid = format!("cards-{mid}");
+            post_tokens.insert(mid.clone(), super::file_tx::archive_token_of(&disk, &cid));
+        }
+        Ok(PreparedLinkArchive {
+            rejections,
+            write_bytes,
+            settings,
+            added,
+            issued_tokens,
+            accepted_cids,
+            skipped_chosen,
+            pre_tokens,
+            post_tokens,
+        })
+    }
+
+    pub(crate) fn finish_prepared_link_archive(&mut self, prepared: PreparedLinkArchive) {
+        for cid in &prepared.accepted_cids {
+            self.pending_unarchive.remove(cid);
+        }
+        if let Some(disk) = prepared.settings {
+            if let Some(files_mut) = self.files.as_mut() {
+                files_mut.mark_seen("app.json");
+            }
+            self.apply_loaded_settings(disk, false);
+        }
+        if !prepared.added.is_empty() {
+            let step_tokens: BTreeMap<String, Option<String>> = prepared
+                .added
+                .iter()
+                .map(|id| (id.clone(), prepared.issued_tokens.get(id).cloned().flatten()))
+                .collect();
             self.say_key("보관함으로 옮겼어요");
-            self.register_field_undo("보관", Step::Archive { ids: added, archive: false });
+            self.register_field_undo(
+                "보관",
+                Step::Archive {
+                    ids: prepared.added,
+                    archive: false,
+                    expected_tokens: step_tokens,
+                },
+            );
             self.after_selection_changed();
         }
-        Ok((rejections, wb))
     }
 
     pub fn try_unarchive(&mut self, ids: &[String]) -> crate::error::Result<bool> {
+        self.try_unarchive_checked(ids, None)
+    }
+
+    pub(crate) fn try_unarchive_checked(
+        &mut self,
+        ids: &[String],
+        expected_tokens: Option<&BTreeMap<String, Option<String>>>,
+    ) -> crate::error::Result<bool> {
         if ids.is_empty() {
             return Ok(false);
         }
@@ -1727,12 +1839,24 @@ impl SongApp {
             .filter_map(|id| self.pending_unarchive.remove_entry(id.as_str()))
             .collect();
         let mut removed: Vec<String> = Vec::new();
+        let mut issued_tokens: BTreeMap<String, Option<String>> = BTreeMap::new();
         let wrote = match self.mutate_settings(|disk| {
             removed.clear();
+            issued_tokens.clear();
+            let eligible: Vec<String> = candidates
+                .iter()
+                .filter(|id| match expected_tokens {
+                    None => true,
+                    Some(expected) => expected
+                        .get(*id)
+                        .is_some_and(|exp_tok| super::file_tx::archive_token_of(disk, id) == *exp_tok),
+                })
+                .cloned()
+                .collect();
             let Some(list) = disk.archived_candidates.as_mut() else {
                 return false;
             };
-            for id in &candidates {
+            for id in &eligible {
                 if list.contains(id) {
                     list.retain(|x| x != id);
                     removed.push(id.clone());
@@ -1742,7 +1866,8 @@ impl SongApp {
                 disk.archived_candidates = None;
             }
             for id in &removed {
-                super::file_tx::set_archive_token(disk, id);
+                let tok = super::file_tx::set_archive_token(disk, id);
+                issued_tokens.insert(id.clone(), Some(tok));
             }
             !removed.is_empty()
         }) {
@@ -1754,9 +1879,25 @@ impl SongApp {
                 return Err(e);
             }
         };
+        for (id, tok) in retired {
+            if !removed.iter().any(|x| x == &id) {
+                self.pending_unarchive.insert(id, tok);
+            }
+        }
         if wrote && !removed.is_empty() {
+            let step_tokens: BTreeMap<String, Option<String>> = removed
+                .iter()
+                .map(|id| (id.clone(), issued_tokens.get(id).cloned().flatten()))
+                .collect();
             self.say_key("보관함에서 꺼냈어요");
-            self.register_field_undo("보관", Step::Archive { ids: removed, archive: true });
+            self.register_field_undo(
+                "보관",
+                Step::Archive {
+                    ids: removed,
+                    archive: true,
+                    expected_tokens: step_tokens,
+                },
+            );
             self.after_selection_changed();
             return Ok(true);
         }
@@ -1950,14 +2091,14 @@ impl SongApp {
             self.scheduled_renders.push(mark_id.to_string());
         }
         self.requested_renders.insert(mark_id.to_string(), self.mark(mark_id).cloned());
-        self.queued_archive_tokens.insert(mark_id.to_string(), archive_token);
+        self.queued_archive_tokens.insert(mark_id.to_string(), archive_token.clone());
         if !self.marks_unreadable && id_counts(&self.marks_on_disk).get(mark_id) == Some(&1) {
             if let (Some(m), Some(d)) = (
                 self.mark(mark_id),
                 self.marks_on_disk.iter().find(|d| d.id == mark_id),
             ) {
                 if same_render_input(d, m) {
-                    self.committed_renders.insert(mark_id.to_string(), Some(d.clone()));
+                    self.committed_renders.insert(mark_id.to_string(), (Some(d.clone()), archive_token));
                 }
             }
         }
@@ -1970,17 +2111,20 @@ impl SongApp {
         if capture_fresh || !self.requested_renders.contains_key(mark_id) {
             self.requested_renders.insert(mark_id.to_string(), self.mark(mark_id).cloned());
         }
-        if capture_fresh || !self.queued_archive_tokens.contains_key(mark_id) {
-            let tok = self.current_archive_token(&format!("cards-{mark_id}"));
-            self.queued_archive_tokens.insert(mark_id.to_string(), tok);
-        }
+        let tok = if capture_fresh || !self.queued_archive_tokens.contains_key(mark_id) {
+            let t = self.current_archive_token(&format!("cards-{mark_id}"));
+            self.queued_archive_tokens.insert(mark_id.to_string(), t.clone());
+            t
+        } else {
+            self.queued_archive_tokens.get(mark_id).cloned().flatten()
+        };
         if !self.marks_unreadable && id_counts(&self.marks_on_disk).get(mark_id) == Some(&1) {
             if let (Some(m), Some(d)) = (
                 self.mark(mark_id),
                 self.marks_on_disk.iter().find(|d| d.id == mark_id),
             ) {
                 if same_render_input(d, m) {
-                    self.committed_renders.insert(mark_id.to_string(), Some(d.clone()));
+                    self.committed_renders.insert(mark_id.to_string(), (Some(d.clone()), tok));
                 }
             }
         }
@@ -2000,6 +2144,7 @@ impl SongApp {
         self.committed_renders.remove(mark_id);
         self.requested_renders.remove(mark_id);
         self.queued_archive_tokens.remove(mark_id);
+        self.undispatched_link_renders.remove(mark_id);
     }
 
     fn start_render(&mut self, mark_id: &str) {
@@ -2018,7 +2163,7 @@ impl SongApp {
             .get(mark_id)
             .cloned()
             .flatten()
-            .or_else(|| self.committed_renders.get(mark_id).cloned().flatten());
+            .or_else(|| self.committed_renders.get(mark_id).and_then(|(m, _)| m.clone()));
         if id_counts(&self.marks).get(mark_id) != Some(&1) {
             self.drop_render_tracking(mark_id);
             return;
@@ -2048,6 +2193,7 @@ impl SongApp {
             .queued_archive_tokens
             .get(mark_id)
             .cloned()
+            .or_else(|| self.committed_renders.get(mark_id).map(|(_, t)| t.clone()))
             .unwrap_or_else(|| self.current_archive_token(&format!("cards-{mark_id}")));
         self.starting_render_id = Some(mark_id.to_string());
         self.queued_archive_tokens.insert(mark_id.to_string(), captured_tok.clone());
@@ -2075,6 +2221,7 @@ impl SongApp {
         self.committed_renders.remove(mark_id);
         self.requested_renders.remove(mark_id);
         self.queued_archive_tokens.remove(mark_id);
+        self.undispatched_link_renders.remove(mark_id);
         self.rendering_archive_token = Some(captured_tok);
         self.rendering_mark_id = Some(mark_id.to_string());
         self.rendering_generation = Some(self.render_generation.get(mark_id).copied().unwrap_or(0));
@@ -2139,7 +2286,13 @@ impl SongApp {
                         .and_then(Option::as_ref)
                         .is_none_or(|req| same_render_input(d, req));
                     if same_render_input(d, m) && matches_req {
-                        self.committed_renders.insert(id.clone(), Some(d.clone()));
+                        let tok = self
+                            .queued_archive_tokens
+                            .get(id)
+                            .cloned()
+                            .or_else(|| self.committed_renders.get(id).map(|(_, t)| t.clone()))
+                            .unwrap_or_else(|| self.current_archive_token(&format!("cards-{id}")));
+                        self.committed_renders.insert(id.clone(), (Some(d.clone()), tok));
                     }
                 }
             }
@@ -2208,24 +2361,25 @@ impl SongApp {
             .map(|id| {
                 let snap = committed
                     .get(&id)
-                    .cloned()
-                    .flatten()
+                    .and_then(|(m, _)| m.clone())
                     .or_else(|| requested.get(&id).cloned().flatten())
                     .or_else(|| self.marks_on_disk.iter().find(|d| d.id == id).cloned());
                 let tok = tokens
                     .remove(&id)
+                    .or_else(|| committed.get(&id).map(|(_, t)| t.clone()))
                     .unwrap_or_else(|| self.current_archive_token(&format!("cards-{id}")));
                 (id, snap, tok)
             })
             .collect()
     }
 
-    /// Takes queued/scheduled/deferred renders that have an already-committed disk snapshot (or remain unresolved while corrupt).
+    /// Takes queued/scheduled/deferred renders that have an already-committed disk snapshot (or remain unresolved while corrupt),
+    /// using only each committed snapshot's paired archive token so discarded drafts never transfer tokens.
     pub(crate) fn take_committed_pending_render_queue(&mut self) -> Vec<(String, Option<Mark>, Option<String>)> {
         let ids = self.drain_queued_render_ids();
-        let committed = std::mem::take(&mut self.committed_renders);
+        let mut committed = std::mem::take(&mut self.committed_renders);
         self.requested_renders.clear();
-        let mut tokens = std::mem::take(&mut self.queued_archive_tokens);
+        self.queued_archive_tokens.clear();
         let is_committed = |id: &str, snap: &Option<Mark>| match snap {
             None => self.marks_unreadable,
             Some(s) => self
@@ -2235,20 +2389,14 @@ impl SongApp {
         };
         let mut out: Vec<(String, Option<Mark>, Option<String>)> = Vec::new();
         for id in ids {
-            if let Some(snap) = committed.get(&id) {
-                if is_committed(&id, snap) && !out.iter().any(|(x, _, _)| x == &id) {
-                    let tok = tokens
-                        .remove(&id)
-                        .unwrap_or_else(|| self.current_archive_token(&format!("cards-{id}")));
-                    out.push((id, snap.clone(), tok));
+            if let Some((snap, tok)) = committed.remove(&id) {
+                if is_committed(&id, &snap) && !out.iter().any(|(x, _, _)| x == &id) {
+                    out.push((id, snap, tok));
                 }
             }
         }
-        for (id, snap) in committed {
+        for (id, (snap, tok)) in committed {
             if is_committed(&id, &snap) && !out.iter().any(|(x, _, _)| x == &id) {
-                let tok = tokens
-                    .remove(&id)
-                    .unwrap_or_else(|| self.current_archive_token(&format!("cards-{id}")));
                 out.push((id, snap, tok));
             }
         }
@@ -2269,7 +2417,7 @@ impl SongApp {
             if self.marks_unreadable {
                 let snap = expected_snap.or_else(|| self.marks_on_disk.iter().find(|d| d.id == id).cloned());
                 self.requested_renders.insert(id.clone(), snap.clone());
-                self.committed_renders.insert(id.clone(), snap);
+                self.committed_renders.insert(id.clone(), (snap, tok.clone()));
                 self.queued_archive_tokens.insert(id.clone(), tok);
                 self.render_after_stop.insert(id);
                 continue;
@@ -2284,10 +2432,10 @@ impl SongApp {
                 continue;
             }
             self.requested_renders.insert(id.clone(), Some(cur.clone()));
-            self.queued_archive_tokens.insert(id.clone(), tok);
+            self.queued_archive_tokens.insert(id.clone(), tok.clone());
             if let Some(d) = self.marks_on_disk.iter().find(|d| d.id == id) {
                 if same_render_input(d, &cur) {
-                    self.committed_renders.insert(id.clone(), Some(d.clone()));
+                    self.committed_renders.insert(id.clone(), (Some(d.clone()), tok));
                 }
             }
             if self.rendering_mark_id.is_some() {
@@ -2690,11 +2838,11 @@ impl SongApp {
             }
             Step::RemoveAIMarks { snapshots } => self.remove_ai_marks_checked(&snapshots, deck),
             Step::PutBackAIMarks { marks } => self.put_back_ai_marks(marks, deck),
-            Step::Archive { ids, archive } => {
+            Step::Archive { ids, archive, expected_tokens } => {
                 if archive {
-                    self.try_archive(&ids)?;
+                    self.try_archive_checked(&ids, Some(&expected_tokens))?;
                 } else {
-                    self.try_unarchive(&ids)?;
+                    self.try_unarchive_checked(&ids, Some(&expected_tokens))?;
                 }
             }
             Step::EasyMark {

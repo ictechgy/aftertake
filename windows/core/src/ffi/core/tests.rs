@@ -106,6 +106,46 @@ fn the_recovery_copy_holds_the_edits_a_stopped_marks_file_cannot_take() {
 }
 
 #[test]
+fn drop_revokes_undispatched_link_master_and_render_triggers() {
+    for kind in ["master", "render"] {
+        let project = make_project(&format!("drop-revoke-{kind}"));
+        let dir = project.path().to_path_buf();
+        let slug = crate::link::project::slug_of(&dir);
+        let op_id = format!("trig-{kind}");
+        let op = if kind == "master" {
+            json!({"op_id": op_id, "type": "trigger_master"})
+        } else {
+            json!({"op_id": op_id, "type": "trigger_render", "mark_id": "m1"})
+        };
+        let req: crate::model::link::LinkOpBatchRequest =
+            serde_json::from_value(json!({"client_id": "phone", "ops": [op]})).unwrap();
+        {
+            let core = Core::new(r#"{"output":"headless","poll_ms":0}"#).unwrap();
+            core.open_project(&dir).unwrap();
+            if kind == "render" {
+                let marks = crate::model::MarksFile::new(vec![crate::app::marks::blank_mark("m1", 0.1, 0.2, crate::model::MarkKind::Noise)]);
+                let mut m = marks;
+                m.marks[0].chain = Some(vec![crate::model::ChainCard::new("denoise", true, 0.5)]);
+                crate::files::ProjectFiles::new(&dir).write("marks.json", &m).unwrap();
+                core.with_session(|s| {
+                    s.app.poll_files(&mut s.transport);
+                    Ok(())
+                }).unwrap();
+            }
+            let host = core.build_link_host(&crate::files::Host::current());
+            let resp = host.apply_ops(&slug, &req).unwrap().unwrap();
+            assert_eq!(resp.receipts[0].status, "applied", "{kind}: {resp:?}");
+            // Drop Core WITHOUT calling poll_events so neither trigger is dispatched.
+        }
+        let core2 = Core::new(r#"{"output":"headless","poll_ms":0}"#).unwrap();
+        core2.open_project(&dir).unwrap();
+        let host2 = core2.build_link_host(&crate::files::Host::current());
+        let retry = host2.apply_ops(&slug, &req).unwrap().unwrap();
+        assert_eq!(retry.receipts[0].status, "applied", "{kind}: drop must revoke undispatched receipt");
+    }
+}
+
+#[test]
 fn finish_engine_jobs_reserves_follow_up_render_before_returning() {
     let project = make_project("reserve-follow-up");
     let core = Core::new(r#"{"output":"headless","poll_ms":0}"#).unwrap();

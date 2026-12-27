@@ -28,7 +28,7 @@ pub(super) struct StartLink {
 }
 
 impl Core {
-    fn build_link_host(&self, host: &Host) -> Arc<dyn LinkHost> {
+    pub(in crate::ffi::core) fn build_link_host(&self, host: &Host) -> Arc<dyn LinkHost> {
         Arc::new(CoreLinkHost {
             project_access: self.project_access.clone(),
             inner: self.inner.clone(),

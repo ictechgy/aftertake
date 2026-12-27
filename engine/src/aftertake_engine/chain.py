@@ -34,7 +34,9 @@ from .ai_marks import find_mark
 from .bands import check_band, mark_band, split_band
 from .candidates import add_candidate, measure_lag, remove_candidate
 from .messages import lang, t as tr
-from .project import MARK_KINDS, Project, ProjectError, decode, encode, file_lock, ffmpeg, read_json
+from .project import INT_MAX, MARK_KINDS, Project, ProjectError, decode, encode, file_lock, ffmpeg, json_int, read_json
+
+INT_MIN = -(2 ** 63)
 
 CARDS = ("declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq", "dyneq", "warmth", "pitch")
 NAMES = {"declick": "클릭", "tonal": "고정음", "attenuate": "기준만큼", "denoise": "광대역 잡음", "deess": "치찰음",
@@ -1202,11 +1204,103 @@ def _opt_float_eq(a, b, tol: float = 1e-6) -> bool:
 
 
 def _is_finite_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
-def _is_exact_int(value) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+def _json_i64(value) -> int | None:
+    return json_int(value, INT_MIN, INT_MAX)
+
+
+def _validate_anchor_shape(anchor: object) -> bool:
+    if anchor is None:
+        return True
+    if not isinstance(anchor, dict):
+        return False
+    return (
+        _json_i64(anchor.get("line")) is not None
+        and _json_i64(anchor.get("word")) is not None
+        and isinstance(anchor.get("text"), str)
+        and _is_finite_number(anchor.get("word_start"))
+        and _is_finite_number(anchor.get("offset"))
+        and isinstance(anchor.get("est"), bool)
+    )
+
+
+def validate_disk_mark_shape(obj: object) -> bool:
+    """Validate a disk mark strictly against Rust's Mark/Anchor/ChainCard Deserialize contract."""
+    if not isinstance(obj, dict):
+        return False
+    if not isinstance(obj.get("id"), str):
+        return False
+    if not (_is_finite_number(obj.get("start")) and _is_finite_number(obj.get("end"))):
+        return False
+    if not isinstance(obj.get("kind"), str) or obj["kind"] not in MARK_KINDS:
+        return False
+    if not isinstance(obj.get("amount"), str) or obj["amount"] not in AMOUNT:
+        return False
+    keep = obj.get("keep")
+    if not isinstance(keep, list) or not all(isinstance(item, str) for item in keep):
+        return False
+    for req in ("note", "status", "created", "updated"):
+        if not isinstance(obj.get(req), str):
+            return False
+    if not _validate_anchor_shape(obj.get("anchor")):
+        return False
+    for opt_str in ("requested", "source", "chosen_candidate_id", "harmonics", "stem", "pitch_part"):
+        val = obj.get(opt_str)
+        if val is not None and not isinstance(val, str):
+            return False
+    for opt_num in ("fmin", "fmax"):
+        val = obj.get(opt_num)
+        if val is not None and not _is_finite_number(val):
+            return False
+    pitch = obj.get("pitch")
+    if pitch is not None and _json_i64(pitch) is None:
+        return False
+    chain = obj.get("chain")
+    if chain is not None:
+        if not isinstance(chain, list):
+            return False
+        for card in chain:
+            if not isinstance(card, dict):
+                return False
+            if not isinstance(card.get("kind"), str):
+                return False
+            if not isinstance(card.get("on"), bool):
+                return False
+            if not _is_finite_number(card.get("amount")):
+                return False
+            ref = card.get("ref")
+            if ref is not None and not isinstance(ref, str):
+                return False
+            offset = card.get("offset")
+            if offset is not None and not _is_finite_number(offset):
+                return False
+    return True
+
+
+def validate_marks_file_shape(data: object) -> bool:
+    """Validate the whole marks.json document against Rust's MarksFile schema."""
+    if not isinstance(data, dict):
+        return False
+    sv = _json_i64(data.get("schema_version"))
+    if sv is None or sv > 1:
+        return False
+    marks = data.get("marks")
+    if not isinstance(marks, list) or not all(validate_disk_mark_shape(m) for m in marks):
+        return False
+    taken = data.get("taken_ai_marks")
+    if taken is not None and (
+        not isinstance(taken, dict)
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in taken.items())
+    ):
+        return False
+    return True
 
 
 def validate_expected_mark_shape(obj: object, *, require_disk_fields: bool = False) -> bool:
@@ -1230,19 +1324,8 @@ def validate_expected_mark_shape(obj: object, *, require_disk_fields: bool = Fal
         for req in ("note", "status", "updated"):
             if not isinstance(obj.get(req), str):
                 return False
-        anchor = obj.get("anchor")
-        if anchor is not None:
-            if not isinstance(anchor, dict):
-                return False
-            if not (
-                _is_exact_int(anchor.get("line"))
-                and _is_exact_int(anchor.get("word"))
-                and isinstance(anchor.get("text"), str)
-                and _is_finite_number(anchor.get("word_start"))
-                and _is_finite_number(anchor.get("offset"))
-                and isinstance(anchor.get("est"), bool)
-            ):
-                return False
+        if not _validate_anchor_shape(obj.get("anchor")):
+            return False
         for opt in ("requested", "source", "chosen_candidate_id"):
             val = obj.get(opt)
             if val is not None and not isinstance(val, str):
@@ -1256,7 +1339,7 @@ def validate_expected_mark_shape(obj: object, *, require_disk_fields: bool = Fal
         if val is not None and not isinstance(val, str):
             return False
     pitch = obj.get("pitch")
-    if pitch is not None and not _is_exact_int(pitch):
+    if pitch is not None and _json_i64(pitch) is None:
         return False
     chain = obj.get("chain")
     if chain is not None:
@@ -1319,7 +1402,7 @@ def _mark_matches_expected(mark: dict, expected: dict) -> bool:
             return False
         if mark.get("stem") != expected.get("stem"):
             return False
-        if type(mark.get("pitch")) is not type(expected.get("pitch")) or mark.get("pitch") != expected.get("pitch"):
+        if _json_i64(mark.get("pitch")) != _json_i64(expected.get("pitch")):
             return False
         if mark.get("pitch_part") != expected.get("pitch_part"):
             return False
@@ -1344,7 +1427,7 @@ def _validate_expected_mark(project: Project, mark_id: str, expected_mark: dict)
         data = read_json(project.root / "marks.json", None)
     except (json.JSONDecodeError, OSError, ValueError) as exc:
         raise ProjectError(msg) from exc
-    if not isinstance(data, dict) or not _is_exact_int(data.get("schema_version")) or data["schema_version"] > 1 or not isinstance(data.get("marks"), list):
+    if not validate_marks_file_shape(data):
         raise ProjectError(msg)
     matches = [m for m in data["marks"] if isinstance(m, dict) and m.get("id") == mark_id]
     if len(matches) != 1 or not _mark_matches_expected(matches[0], expected_mark):

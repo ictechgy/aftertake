@@ -148,6 +148,13 @@ pub enum EngineRequest {
     StemsImport { args: Vec<String> },
 }
 
+pub(crate) enum PreparedMarksWrite {
+    NoChange,
+    Ready(file_tx::WriteBytes),
+    DecodeError,
+    WriteError,
+}
+
 /// A fix whose audio is being read, to be switched to once it is in (when nothing else was chosen meanwhile).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AutoListen {
@@ -287,12 +294,14 @@ pub struct SongApp {
     pub(crate) pending_vanished_marks: BTreeSet<String>,
     pub(crate) pending_vanished_open_id: Option<String>,
     pub(crate) pending_unarchive: BTreeMap<String, Option<String>>,
-    /// Committed disk snapshot for each pending render (`None` when adopted while `marks.json` was unreadable).
-    pub(crate) committed_renders: BTreeMap<String, Option<Mark>>,
+    /// Committed disk snapshot and its paired archive token for each pending render (`None` mark when adopted while `marks.json` was unreadable).
+    pub(crate) committed_renders: BTreeMap<String, (Option<Mark>, Option<String>)>,
     /// Requested mark snapshot captured when each pending render was scheduled.
     pub(crate) requested_renders: BTreeMap<String, Option<Mark>>,
     /// Archive token of `cards-<id>` captured when each pending render was scheduled.
     pub(crate) queued_archive_tokens: BTreeMap<String, Option<String>>,
+    /// Accepted Link `trigger_render` ops queued on this screen but not yet handed off via `take_engine_requests`.
+    pub(crate) undispatched_link_renders: BTreeMap<String, Vec<(String, String)>>,
     /// Archive token captured for the render request currently being handed to `Core`.
     pub(crate) rendering_archive_token: Option<Option<String>>,
     /// Mark currently mid-dequeue in `start_render` while `marks_written()` runs.
@@ -406,6 +415,7 @@ impl SongApp {
             committed_renders: BTreeMap::new(),
             requested_renders: BTreeMap::new(),
             queued_archive_tokens: BTreeMap::new(),
+            undispatched_link_renders: BTreeMap::new(),
             rendering_archive_token: None,
             starting_render_id: None,
             ai_marks_waiting: false,
@@ -530,6 +540,7 @@ impl SongApp {
         let meta: ProjectMeta = f.read_checked("project.json")?.ok_or_else(|| {
             CoreError::io(f.path("project.json"), std::io::Error::new(std::io::ErrorKind::NotFound, "no project.json: not a song folder"))
         })?;
+        crate::link::ops::recover_pending_link_commit(dir)?;
         if let Some(files) = self.files.as_ref() {
             let path = files.path("marks.json");
             if !force {
@@ -576,7 +587,6 @@ impl SongApp {
         } else {
             self.load_source(0, &audio, None);
         }
-        let _ = crate::link::ops::recover_pending_link_commit(dir);
         self.reload_lyrics();
         if same_root {
             self.marks = if force { prev_on_disk.clone() } else { prev_marks };
@@ -673,6 +683,7 @@ impl SongApp {
         self.committed_renders.clear();
         self.requested_renders.clear();
         self.queued_archive_tokens.clear();
+        self.undispatched_link_renders.clear();
         self.rendering_archive_token = None;
         self.starting_render_id = None;
         self.ai_marks_waiting = false;
@@ -1332,14 +1343,14 @@ impl SongApp {
             }
             let absent_in_mem = !self.marks_unreadable && self.marks.iter().all(|m| m.id != id);
             match self.committed_renders.get(&id).cloned() {
-                Some(Some(s)) => {
+                Some((Some(s), tok)) => {
                     let disk_matches_committed = disk_counts.get(id.as_str()) == Some(&1)
                         && self
                             .marks_on_disk
                             .iter()
                             .any(|d| d.id == id && marks::same_render_input(d, &s));
                     if disk_matches_committed {
-                        next_committed.insert(id.clone(), Some(s));
+                        next_committed.insert(id.clone(), (Some(s), tok));
                         if absent_in_mem {
                             suppress_live.insert(id);
                         }
@@ -1360,7 +1371,7 @@ impl SongApp {
                         }
                     }
                 }
-                Some(None) => {
+                Some((None, tok)) => {
                     if disk_counts.get(id.as_str()) == Some(&1) {
                         if let Some(d) = self.marks_on_disk.iter().find(|d| d.id == id).cloned() {
                             if !absent_in_mem
@@ -1368,7 +1379,7 @@ impl SongApp {
                             {
                                 self.requested_renders.insert(id.clone(), Some(d.clone()));
                             }
-                            next_committed.insert(id.clone(), Some(d));
+                            next_committed.insert(id.clone(), (Some(d), tok));
                             if absent_in_mem {
                                 suppress_live.insert(id);
                             }
@@ -1412,7 +1423,7 @@ impl SongApp {
         }
     }
 
-    fn reload_marks(&mut self) {
+    pub(crate) fn reload_marks(&mut self) {
         self.reload_marks_inner(false);
     }
 
@@ -1597,6 +1608,107 @@ impl SongApp {
     /// Writes marks.json now. False when nothing was written (saving stopped: the file there does not read).
     pub(crate) fn write_marks(&mut self) -> bool {
         self.write_marks_capturing().is_ok()
+    }
+
+    pub(crate) fn record_undispatched_link_render(&mut self, mark_id: &str, client_id: &str, op_id: &str) {
+        self.undispatched_link_renders
+            .entry(mark_id.to_string())
+            .or_default()
+            .push((client_id.to_string(), op_id.to_string()));
+    }
+
+    pub(crate) fn take_undispatched_link_renders(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.undispatched_link_renders)
+            .into_values()
+            .flatten()
+            .collect()
+    }
+
+    /// Prepares `marks.json` bytes while the caller already holds `.app-write.lock`, without publishing yet.
+    pub(crate) fn prepare_marks_write_under_lock(&mut self, force_write: bool) -> PreparedMarksWrite {
+        let Some(files) = self.files.as_ref() else {
+            return PreparedMarksWrite::WriteError;
+        };
+        if self.marks_unreadable {
+            return PreparedMarksWrite::DecodeError;
+        }
+        let marks_path = files.path("marks.json");
+        let before = match file_tx::read_raw_optional(&marks_path) {
+            Ok(b) => b,
+            Err(_) => return PreparedMarksWrite::DecodeError,
+        };
+        let before_marks = self.marks.clone();
+        let mut extra = Default::default();
+        match before.as_deref() {
+            Some(bytes) => {
+                if file_tx::check_schema_version_bytes("marks.json", bytes).is_err() {
+                    return PreparedMarksWrite::WriteError;
+                }
+                let disk = match serde_json::from_slice::<MarksFile>(bytes) {
+                    Ok(file) => file,
+                    Err(_) => return PreparedMarksWrite::DecodeError,
+                };
+                if disk.marks != self.marks_on_disk {
+                    self.note_external_mark_changes(&disk.marks);
+                    self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
+                    self.marks_on_disk = disk.marks;
+                    self.prune_externally_changed_renders(&BTreeSet::new());
+                    self.note_vanished_marks(&before_marks);
+                    if self.marks != before_marks {
+                        self.deck_needs_sync = true;
+                        self.link_revision += 1;
+                    }
+                    self.after_marks_changed();
+                }
+                let disk_taken = disk.taken_ai_marks.unwrap_or_default();
+                self.taken_ai_marks = merge_taken_ai_marks(&self.taken_ai_marks_on_disk, &self.taken_ai_marks, &disk_taken);
+                self.taken_ai_marks_on_disk = disk_taken;
+                extra = disk.extra;
+                if !force_write && self.marks == self.marks_on_disk && self.taken_ai_marks == self.taken_ai_marks_on_disk {
+                    return PreparedMarksWrite::NoChange;
+                }
+            }
+            None => {
+                if !self.marks_on_disk.is_empty() {
+                    self.note_external_mark_changes(&[]);
+                    self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
+                    self.marks_on_disk.clear();
+                    self.prune_externally_changed_renders(&BTreeSet::new());
+                    self.note_vanished_marks(&before_marks);
+                    if self.marks != before_marks {
+                        self.deck_needs_sync = true;
+                        self.link_revision += 1;
+                    }
+                    self.after_marks_changed();
+                }
+                self.taken_ai_marks_on_disk.clear();
+                if !force_write && self.marks.is_empty() && self.taken_ai_marks.is_empty() {
+                    return PreparedMarksWrite::NoChange;
+                }
+            }
+        }
+        let mut file = self.marks_file();
+        file.extra = extra;
+        let text = match crate::files::atomic::to_json_text("marks.json", &file) {
+            Ok(t) => t,
+            Err(_) => return PreparedMarksWrite::WriteError,
+        };
+        PreparedMarksWrite::Ready(file_tx::WriteBytes {
+            before,
+            published: text.into_bytes(),
+        })
+    }
+
+    pub(crate) fn finish_prepared_marks_write(&mut self) {
+        self.marks_on_disk = self.marks.clone();
+        self.taken_ai_marks_on_disk = self.taken_ai_marks.clone();
+        self.marks_dirty = false;
+        self.link_revision += 1;
+        if let Some(f) = self.files.as_mut() {
+            f.mark_seen("marks.json");
+        }
+        self.record_committed_pending_renders();
+        self.render_waiting();
     }
 
     /// Writes marks.json now, returning the exact before/published bytes when a publish occurred.

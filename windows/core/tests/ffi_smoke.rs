@@ -3670,3 +3670,161 @@ fn live_queued_render_preserves_newer_closed_link_rearchive() {
     assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"], json!(0));
     unsafe { aftertake_core_destroy(h) };
 }
+
+#[test]
+fn discarded_draft_never_transfers_archive_token_to_committed_render() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("r13-p2-4-discarded-draft-token");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(
+        json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","180","--render-write-candidate"],"poll_ms":0})
+            .to_string(),
+    )
+    .unwrap();
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let cand_b = format!("cards-{b}");
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.52,"render":true}));
+    let deadline1 = Instant::now() + Duration::from_secs(15);
+    let mut init_done = false;
+    while !init_done && Instant::now() < deadline1 {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == b {
+                init_done = true;
+            }
+        }
+        if !init_done {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert!(init_done);
+    ok(h, json!({"type":"Archive","ids":[cand_b]}));
+    ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.57,"render":true}));
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.83,"render":true}));
+    let saved_marks = std::fs::read(root.join("marks.json")).unwrap();
+
+    // Rearchive B via closed Link, break marks.json, create an uncommitted draft render on B, then force-close and repair.
+    let req = serde_json::from_value(json!({
+        "client_id": "phone",
+        "ops": [{"op_id": "rearch-b", "type": "archive_candidate", "mark_id": b, "candidate_id": cand_b}]
+    }))
+    .unwrap();
+    let resp = aftertake_core::link::ops::apply_closed(root, &req).unwrap().unwrap();
+    assert_eq!(resp.receipts[0].status, "applied");
+    std::fs::write(root.join("marks.json"), b"{broken").unwrap();
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.90,"render":true}));
+    ok(h, json!({"type":"CloseProject","force":true}));
+    std::fs::write(root.join("marks.json"), &saved_marks).unwrap();
+
+    let mut done = Vec::new();
+    let deadline2 = Instant::now() + Duration::from_secs(15);
+    while done.len() < 2 && Instant::now() < deadline2 {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" {
+                assert_eq!(ev["ok"], true, "{ev}");
+                done.push(ev["mark_id"].as_str().unwrap().to_string());
+            }
+        }
+        if done.len() < 2 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    assert_eq!(done, vec![a, b]);
+    let app_json: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+    assert_eq!(app_json["archived_candidates"], json!([cand_b]), "discarded draft token must not leak to committed render B");
+    assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"], json!(0));
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn archive_undo_skips_externally_rearchived_candidate_and_undoes_unaffected() {
+    let dir = TempDir::new("r13-p2-5-archive-undo-token");
+    let root = &dir.0;
+    make_project(root);
+    let config = CString::new(json!({"output":"headless","poll_ms":0}).to_string()).unwrap();
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let ca = format!("cards-{a}");
+    let cb = format!("cards-{b}");
+    std::fs::create_dir_all(root.join("candidates")).unwrap();
+    std::fs::write(root.join("candidates").join(format!("{ca}.wav")), b"wav").unwrap();
+    std::fs::write(root.join("candidates").join(format!("{cb}.wav")), b"wav").unwrap();
+    std::fs::write(
+        root.join("candidates.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "candidates": [
+                {"id": ca, "mark_id": a, "file": format!("candidates/{ca}.wav"), "label": "Fix A", "created": "2026-12-27T00:00:00Z"},
+                {"id": cb, "mark_id": b, "file": format!("candidates/{cb}.wav"), "label": "Fix B", "created": "2026-12-27T00:00:00Z"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    ok(h, json!({"type":"CloseProject"}));
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    ok(h, json!({"type":"Archive","ids":[ca, cb]}));
+
+    // Closed Link re-archives only ca, advancing its token while cb keeps the original token.
+    let req = serde_json::from_value(json!({
+        "client_id": "phone",
+        "ops": [{"op_id": "rearch-ca", "type": "archive_candidate", "mark_id": a, "candidate_id": ca}]
+    }))
+    .unwrap();
+    assert_eq!(aftertake_core::link::ops::apply_closed(root, &req).unwrap().unwrap().receipts[0].status, "applied");
+
+    ok(h, json!({"type":"Undo"}));
+    let app_json: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+    assert_eq!(app_json["archived_candidates"], json!([ca]), "rearchived ca stays archived while unaffected cb is undone");
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn runner_schema_whole_number_forms_match_contract() {
+    let dir = TempDir::new("r13-p2-7-runner-whole-schema");
+    let runners = dir.0.join("stem_runners.json");
+    let config = CString::new(json!({"output":"headless","poll_ms":0,"stem_runners_path":runners}).to_string()).unwrap();
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+
+    for future in [r#"{"schema_version":2.0,"runners":[]}"#, r#"{"schema_version":2e0,"runners":[]}"#] {
+        std::fs::write(&runners, future).unwrap();
+        let list = command(h, json!({"type":"ListStemRunners"}));
+        assert_eq!(list["ok"], false, "{future}: {list}");
+        assert_eq!(list["error"]["code"], "unsupported_schema_version", "{future}: {list}");
+        let reset = command(h, json!({"type":"ResetStemRunners"}));
+        assert_eq!(reset["ok"], false, "{future}: {reset}");
+        assert_eq!(reset["error"]["code"], "unsupported_schema_version", "{future}: {reset}");
+        assert_eq!(std::fs::read_to_string(&runners).unwrap(), future);
+    }
+
+    for valid in [r#"{"schema_version":1.0,"runners":[]}"#, r#"{"schema_version":1e0,"runners":[]}"#] {
+        std::fs::write(&runners, valid).unwrap();
+        let list = ok(h, json!({"type":"ListStemRunners"}));
+        assert_eq!(list["runners"], json!([]));
+        let reset = command(h, json!({"type":"ResetStemRunners"}));
+        assert_eq!(reset["ok"], false, "{valid}: {reset}");
+        assert!(
+            reset["error"]["message"].as_str().unwrap_or("").contains("stem_runners_repaired"),
+            "{valid}: {reset}"
+        );
+        assert_eq!(std::fs::read_to_string(&runners).unwrap(), valid);
+    }
+
+    for corrupt in [r#"{"schema_version":1.5,"runners":[]}"#, "{not-json"] {
+        std::fs::write(&runners, corrupt).unwrap();
+        let list = command(h, json!({"type":"ListStemRunners"}));
+        assert_eq!(list["ok"], false, "{corrupt}: {list}");
+        assert_eq!(list["error"]["code"], "decode", "{corrupt}: {list}");
+        let reset = ok(h, json!({"type":"ResetStemRunners"}));
+        let backup = reset["backup"].as_str().unwrap();
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), corrupt);
+        assert!(!runners.exists());
+    }
+    unsafe { aftertake_core_destroy(h) };
+}

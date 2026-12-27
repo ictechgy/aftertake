@@ -59,6 +59,7 @@ impl Core {
         // From the first read until the previous screen finishes saving, Link cannot
         // decide this directory is closed and start a competing read-modify-write.
         let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
+        crate::link::ops::recover_pending_link_commit(dir)?;
         // the song screen reads its files (markers, fixes, the 완성본); the audio it asks for is read below.
         // It is the same screen as before: the same song opened again keeps its undo, as on the Mac.
         let (mut app, saved_old_renders) = {
@@ -284,6 +285,30 @@ impl Core {
             drop(beat);
         }
         if let Some(mut s) = old {
+            let pending_master = {
+                let mut master = self.link_master.lock().unwrap_or_else(|e| e.into_inner());
+                if master.as_ref().is_some_and(|(dir, _)| dir == &s.root) {
+                    master.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((dir, Some((client_id, op_id)))) = pending_master {
+                let _ = crate::link::ops::revoke_undispatched_link_triggers(&dir, &client_id, &[op_id.as_str()]);
+            }
+            if !detach_renders {
+                let undispatched = s.app.take_undispatched_link_renders();
+                if !undispatched.is_empty() {
+                    let mut by_client: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+                    for (client_id, op_id) in undispatched {
+                        by_client.entry(client_id).or_default().push(op_id);
+                    }
+                    for (client_id, op_ids) in by_client {
+                        let refs: Vec<&str> = op_ids.iter().map(String::as_str).collect();
+                        let _ = crate::link::ops::revoke_undispatched_link_triggers(&s.root, &client_id, &refs);
+                    }
+                }
+            }
             let _ = s.app.close_project(&mut s.transport, true);
             s.transport.stop();
             if let Some(server) = self.link_server() {

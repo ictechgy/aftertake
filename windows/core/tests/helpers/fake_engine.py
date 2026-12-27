@@ -167,8 +167,108 @@ def main(argv):
             except Exception as exc:
                 print(f"marks.json read failed: {exc}", file=sys.stderr, flush=True)
                 return 2
-            sv = marks_doc.get("schema_version") if isinstance(marks_doc, dict) else None
-            if not isinstance(sv, int) or isinstance(sv, bool) or sv > 1 or not isinstance(marks_doc.get("marks"), list):
+            _INT_MIN = -(2 ** 63)
+            _INT_MAX = 2 ** 63 - 1
+            _CARDS = ("declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq", "dyneq", "warmth", "pitch")
+            _REFS = ("near", "repeat")
+            _KINDS = ("noise", "beat", "melody", "ending", "other")
+            _AMOUNTS = ("soft", "normal", "hard")
+
+            def _is_fin(v):
+                if not isinstance(v, (int, float)) or isinstance(v, bool):
+                    return False
+                try:
+                    return math.isfinite(float(v))
+                except OverflowError:
+                    return False
+
+            def _json_i64(v):
+                if type(v) is float and v.is_integer():
+                    v = int(v)
+                return v if type(v) is int and _INT_MIN <= v <= _INT_MAX else None
+
+            def _valid_anchor(anchor):
+                if anchor is None:
+                    return True
+                return (
+                    isinstance(anchor, dict)
+                    and _json_i64(anchor.get("line")) is not None
+                    and _json_i64(anchor.get("word")) is not None
+                    and isinstance(anchor.get("text"), str)
+                    and _is_fin(anchor.get("word_start"))
+                    and _is_fin(anchor.get("offset"))
+                    and isinstance(anchor.get("est"), bool)
+                )
+
+            def _valid_disk_mark(obj):
+                if not isinstance(obj, dict):
+                    return False
+                if not isinstance(obj.get("id"), str):
+                    return False
+                if not (_is_fin(obj.get("start")) and _is_fin(obj.get("end"))):
+                    return False
+                if not isinstance(obj.get("kind"), str) or obj["kind"] not in _KINDS:
+                    return False
+                if not isinstance(obj.get("amount"), str) or obj["amount"] not in _AMOUNTS:
+                    return False
+                keep = obj.get("keep")
+                if not isinstance(keep, list) or not all(isinstance(x, str) for x in keep):
+                    return False
+                for req in ("note", "status", "created", "updated"):
+                    if not isinstance(obj.get(req), str):
+                        return False
+                if not _valid_anchor(obj.get("anchor")):
+                    return False
+                for opt_str in ("requested", "source", "chosen_candidate_id", "harmonics", "stem", "pitch_part"):
+                    val = obj.get(opt_str)
+                    if val is not None and not isinstance(val, str):
+                        return False
+                for opt_num in ("fmin", "fmax"):
+                    val = obj.get(opt_num)
+                    if val is not None and not _is_fin(val):
+                        return False
+                pitch = obj.get("pitch")
+                if pitch is not None and _json_i64(pitch) is None:
+                    return False
+                chain = obj.get("chain")
+                if chain is not None:
+                    if not isinstance(chain, list):
+                        return False
+                    for card in chain:
+                        if not isinstance(card, dict):
+                            return False
+                        if not isinstance(card.get("kind"), str):
+                            return False
+                        if not isinstance(card.get("on"), bool):
+                            return False
+                        if not _is_fin(card.get("amount")):
+                            return False
+                        ref = card.get("ref")
+                        if ref is not None and not isinstance(ref, str):
+                            return False
+                        offset = card.get("offset")
+                        if offset is not None and not _is_fin(offset):
+                            return False
+                return True
+
+            def _valid_marks_file(doc):
+                if not isinstance(doc, dict):
+                    return False
+                sv = _json_i64(doc.get("schema_version"))
+                if sv is None or sv > 1:
+                    return False
+                marks = doc.get("marks")
+                if not isinstance(marks, list) or not all(_valid_disk_mark(m) for m in marks):
+                    return False
+                taken = doc.get("taken_ai_marks")
+                if taken is not None and (
+                    not isinstance(taken, dict)
+                    or not all(isinstance(k, str) and isinstance(v, str) for k, v in taken.items())
+                ):
+                    return False
+                return True
+
+            if not _valid_marks_file(marks_doc):
                 print("marks.json invalid schema_version or marks", file=sys.stderr, flush=True)
                 return 2
             matches = [m for m in marks_doc["marks"] if isinstance(m, dict) and m.get("id") == mark_id]
@@ -177,17 +277,6 @@ def main(argv):
                 return 2
             mark = matches[0]
             if expected_mark is not None:
-                _CARDS = ("declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq", "dyneq", "warmth", "pitch")
-                _REFS = ("near", "repeat")
-                _KINDS = ("noise", "beat", "melody", "ending", "other")
-                _AMOUNTS = ("soft", "normal", "hard")
-
-                def _is_fin(v):
-                    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
-
-                def _is_int(v):
-                    return isinstance(v, int) and not isinstance(v, bool)
-
                 def _valid_mark(obj, req_disk):
                     if not isinstance(obj, dict):
                         return False
@@ -208,19 +297,8 @@ def main(argv):
                         for req in ("note", "status", "updated"):
                             if not isinstance(obj.get(req), str):
                                 return False
-                        anchor = obj.get("anchor")
-                        if anchor is not None:
-                            if not isinstance(anchor, dict):
-                                return False
-                            if not (
-                                _is_int(anchor.get("line"))
-                                and _is_int(anchor.get("word"))
-                                and isinstance(anchor.get("text"), str)
-                                and _is_fin(anchor.get("word_start"))
-                                and _is_fin(anchor.get("offset"))
-                                and isinstance(anchor.get("est"), bool)
-                            ):
-                                return False
+                        if not _valid_anchor(obj.get("anchor")):
+                            return False
                         for opt in ("requested", "source", "chosen_candidate_id"):
                             val = obj.get(opt)
                             if val is not None and not isinstance(val, str):
@@ -234,7 +312,7 @@ def main(argv):
                         if val is not None and not isinstance(val, str):
                             return False
                     pitch = obj.get("pitch")
-                    if pitch is not None and not _is_int(pitch):
+                    if pitch is not None and _json_i64(pitch) is None:
                         return False
                     chain = obj.get("chain")
                     if chain is not None:
@@ -306,8 +384,7 @@ def main(argv):
                         and _opt_eq(mark.get("fmax"), expected_mark.get("fmax"))
                         and mark.get("harmonics") == expected_mark.get("harmonics")
                         and mark.get("stem") == expected_mark.get("stem")
-                        and type(mark.get("pitch")) is type(expected_mark.get("pitch"))
-                        and mark.get("pitch") == expected_mark.get("pitch")
+                        and _json_i64(mark.get("pitch")) == _json_i64(expected_mark.get("pitch"))
                         and mark.get("pitch_part") == expected_mark.get("pitch_part")
                         and (mark.get("chain") is None) == (expected_mark.get("chain") is None)
                         and _norm_chain(mark.get("chain")) == _norm_chain(expected_mark.get("chain"))

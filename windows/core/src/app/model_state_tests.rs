@@ -2755,18 +2755,20 @@ fn failed_settings_undo_and_redo_preserve_history_stack() {
     model.open(&d);
     let valid = br#"{"schema_version":1,"lyrics_offset":0.0}"#;
 
-    // 1. Archive undo/redo failure keeps entry on stack.
+    // 1. Archive undo/redo failure keeps entry on stack (preserving archive_tokens on restore).
     std::fs::write(d.path().join("app.json"), valid).unwrap();
     model.app.try_archive(&["c1".into()]).unwrap();
+    let archived_app_bytes = std::fs::read(d.path().join("app.json")).unwrap();
     std::fs::write(d.path().join("app.json"), b"{broken").unwrap();
     assert!(model.app.try_undo_step(&mut model.deck).is_err());
     assert_eq!(model.app.undo_name(), Some("보관"));
-    std::fs::write(d.path().join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0,"archived_candidates":["c1"]}"#).unwrap();
+    std::fs::write(d.path().join("app.json"), &archived_app_bytes).unwrap();
     assert!(model.app.try_undo_step(&mut model.deck).unwrap());
+    let unarchived_app_bytes = std::fs::read(d.path().join("app.json")).unwrap();
     std::fs::write(d.path().join("app.json"), b"{broken").unwrap();
     assert!(model.app.try_redo_step(&mut model.deck).is_err());
     assert_eq!(model.app.redo_name(), Some("보관"));
-    std::fs::write(d.path().join("app.json"), valid).unwrap();
+    std::fs::write(d.path().join("app.json"), &unarchived_app_bytes).unwrap();
     assert!(model.app.try_redo_step(&mut model.deck).unwrap());
 
     // 2. DismissFinding undo/redo failure keeps entry on stack.

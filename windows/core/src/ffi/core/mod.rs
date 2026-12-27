@@ -116,7 +116,7 @@ pub struct Core {
     /// where the paired phones were kept by the last `StartLink` (None: the app's own `link.json`)
     link_store: Mutex<Option<PathBuf>>,
     /// a 완성본 the phone asked for, of this project, started at the next `poll_events`
-    link_master: Arc<Mutex<Option<PathBuf>>>,
+    link_master: Arc<Mutex<Option<(PathBuf, Option<(String, String)>)>>>,
     started: Instant,
     last_file_poll_us: AtomicU64,
     shutting_down: AtomicBool,
@@ -275,7 +275,10 @@ impl Drop for Core {
             let _ = thread.join();
         }
         self.discard_retake_jobs();
-        *self.link_master.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let undispatched_master = self.link_master.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((dir, Some((client_id, op_id)))) = undispatched_master {
+            let _ = crate::link::ops::revoke_undispatched_link_triggers(&dir, &client_id, &[op_id.as_str()]);
+        }
         {
             let mut inner = self.lock();
             inner.detached_renders.clear();

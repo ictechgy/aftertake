@@ -26,7 +26,7 @@ pub(super) struct CoreLinkHost {
     pub(super) inner: Arc<Mutex<Inner>>,
     pub(super) shared: Arc<Shared>,
     pub(super) projects_dir: Option<PathBuf>,
-    pub(super) master: Arc<Mutex<Option<PathBuf>>>,
+    pub(super) master: Arc<Mutex<Option<(PathBuf, Option<(String, String)>)>>>,
 }
 
 impl CoreLinkHost {
@@ -105,7 +105,7 @@ impl LinkHost for CoreLinkHost {
                 s.absorb_own_writes();
                 let outcome = outcome?;
                 if outcome.master_requested {
-                    *master = Some(dir.clone());
+                    *master = Some((dir.clone(), outcome.master_trigger_op.clone()));
                 }
                 drop(master);
                 drop(inner);
@@ -158,8 +158,13 @@ impl Core {
 
     /// The 완성본 the phone asked for (`buildMaster`), when its project is still the open one.
     pub(super) fn start_link_master(&self) {
-        let Some(asked) = self.link_master.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let Some((asked, trigger_op)) = self.link_master.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
         if let Err(err) = self.start_master(Some(&asked), false, None, None, None) {
+            if matches!(err, crate::error::CoreError::NoProject) {
+                if let Some((client_id, op_id)) = trigger_op {
+                    let _ = crate::link::ops::revoke_undispatched_link_triggers(&asked, &client_id, &[op_id.as_str()]);
+                }
+            }
             self.shared.push(json!({"type": "link_master_failed", "dir": asked.to_string_lossy(), "error": err.to_string()}));
         }
     }

@@ -1017,3 +1017,38 @@ def test_allowed_stale_marks_json_approves_only_listed_pairs(song, tmp_path, cap
     assert "candidate_file" in capsys.readouterr().err
 
     assert cli.main(["master", "p", "--allow-stale", "--allowed-stale-marks-json", _json.dumps(both)]) == 0
+
+
+def test_expected_settings_rejects_malformed_app_json_and_allows_absent_or_lenient(song, tmp_path):
+    approved = dict(M.DEFAULTS)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    app_path = song.root / "app.json"
+
+    for label, raw_text in [
+        ("array", "[]"),
+        ("bad-target", '{"schema_version":1,"lyrics_offset":0,"master":{"target":"bad"}}'),
+        ("future-schema", '{"schema_version":2,"lyrics_offset":0}'),
+        ("broken-json", "{bad"),
+    ]:
+        app_path.write_text(raw_text, encoding="utf-8")
+        with pytest.raises(ProjectError, match="app_json_unreadable"):
+            M.build(song, expected_settings=approved)
+        with pytest.raises(ProjectError, match="app_json_unreadable"):
+            M.export(song, dest, expected_settings=approved)
+        assert list(dest.iterdir()) == [], label
+
+    # Absent app.json is valid and resolves to defaults.
+    app_path.unlink()
+    assert M.build(song, expected_settings=approved)["inputs"]["settings"]["target"] == -14.0
+
+    # Whole-number schema_version and lenient master fields match Rust AppSettingsFile/MasterSettings.
+    write_json(
+        app_path,
+        {
+            "schema_version": 1.0,
+            "lyrics_offset": 0,
+            "master": {"loudness_mode": 123, "lra": "11.0", "extra_k": True},
+        },
+    )
+    assert M.build(song, expected_settings=approved)["inputs"]["settings"]["lra"] == 11.0

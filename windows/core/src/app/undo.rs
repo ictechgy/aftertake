@@ -8,7 +8,7 @@
 //! One step goes beyond the Mac app: 보관 and 꺼내기 (the Mac app puts fixes away and takes them out without
 //! an undo step; the Windows port was asked for one).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::text::Text;
 use crate::model::{ChainCard, Mark, MarkAmount, MarkKind};
@@ -104,8 +104,12 @@ pub enum Step {
     RemoveAIMarks { snapshots: Vec<(Mark, u64)> },
     /// AI marks taken back come in again
     PutBackAIMarks { marks: Vec<Mark> },
-    /// fixes put away (`archive` true) or taken out
-    Archive { ids: Vec<String>, archive: bool },
+    /// fixes put away (`archive` true) or taken out, with the archive token issued when this step was recorded
+    Archive {
+        ids: Vec<String>,
+        archive: bool,
+        expected_tokens: BTreeMap<String, Option<String>>,
+    },
     /// Easy preset/strength snapshot restored in one undo/redo step
     EasyMark {
         id: String,

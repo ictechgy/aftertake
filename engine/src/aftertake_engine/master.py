@@ -37,8 +37,12 @@ from .checks import master_diagnostics, melody_check, seam_check
 from .limiter import true_peak_limit
 from .messages import t as tr
 from .project import (
-    Project, ProjectError, decode, encode, ffmpeg, file_lock, now_iso, read_json, safe_project_path, write_json,
+    INT_MAX, Project, ProjectError, decode, encode, ffmpeg, file_lock, json_int, now_iso, read_json,
+    safe_project_path, write_json,
 )
+
+INT_MIN = -(2 ** 63)
+_MISSING = object()
 
 SCHEMA_VERSION = 1
 DEFAULTS = {"denoise": False, "soften": False, "polish": False, "loudness": True, "target": -14.0, "ceiling": -1.0,
@@ -83,19 +87,77 @@ def _source_audio_sha256(project: Project) -> str | None:
 
 
 # -- settings and what goes in --------------------------------------------------------------------
+def _is_finite_number(value: object) -> bool:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _validate_app_settings_file(raw: object) -> bool:
+    """Validate app.json against Rust's AppSettingsFile and MasterSettings Deserialize contracts."""
+    if not isinstance(raw, dict):
+        return False
+    sv = json_int(raw.get("schema_version"), INT_MIN, INT_MAX)
+    if sv is None or sv > SCHEMA_VERSION:
+        return False
+    if not _is_finite_number(raw.get("lyrics_offset")):
+        return False
+    linked_beat = raw.get("linked_beat")
+    if linked_beat is not None and not isinstance(linked_beat, str):
+        return False
+    for list_key in ("dismissed_suggestions", "dismissed_findings", "archived_candidates"):
+        val = raw.get(list_key)
+        if val is not None and (not isinstance(val, list) or not all(isinstance(item, str) for item in val)):
+            return False
+    master = raw.get("master")
+    if master is not None:
+        if not isinstance(master, dict):
+            return False
+        for bool_key in ("denoise", "soften", "polish", "loudness"):
+            val = master.get(bool_key)
+            if val is not None and not isinstance(val, bool):
+                return False
+        for num_key in ("target", "ceiling"):
+            val = master.get(num_key)
+            if val is not None and not _is_finite_number(val):
+                return False
+    return True
+
+
 class _Frozen:
     """The project's files read once, so a build sees one state while the app keeps writing marks.json and
     app.json (a choice changed halfway would otherwise go into the audio but not into the recorded inputs)."""
 
-    def __init__(self, p: Project):
+    def __init__(self, p: Project, *, capture_app_error: bool = False):
         self.root = p.root
         self.meta = p.meta
         self.audio_path = p.audio_path
         self.marks = p.marks
         self.candidates = p.candidates
-        self.app_settings = p.app_settings
+        self._app_json_present = False
+        self._app_json_raw = _MISSING
+        self._app_json_error = False
+        try:
+            raw_app = read_json(p.root / "app.json", _MISSING)
+        except (json.JSONDecodeError, OSError, ValueError):
+            if not capture_app_error:
+                raise
+            self._app_json_present = True
+            self._app_json_error = True
+            raw_app = {}
+        else:
+            if raw_app is not _MISSING:
+                self._app_json_present = True
+                self._app_json_raw = raw_app
+            else:
+                raw_app = {}
+        self.app_settings = raw_app if isinstance(raw_app, dict) else {}
         self.lyrics = p.lyrics
-        self.lyrics_offset = float(self.app_settings.get("lyrics_offset", 0.0)) if isinstance(self.app_settings, dict) else 0.0
+        raw_offset = self.app_settings.get("lyrics_offset", 0.0)
+        self.lyrics_offset = float(raw_offset) if _is_finite_number(raw_offset) else 0.0
 
 
 def _require_expected_settings(frozen: _Frozen, expected_settings: dict | None) -> None:
@@ -103,7 +165,7 @@ def _require_expected_settings(frozen: _Frozen, expected_settings: dict | None) 
         return
     if not isinstance(expected_settings, dict):
         raise ProjectError("master_settings_changed")
-    if not isinstance(frozen.app_settings, dict):
+    if frozen._app_json_error or (frozen._app_json_present and not _validate_app_settings_file(frozen._app_json_raw)):
         raise ProjectError("app_json_unreadable")
     if settings(frozen) != _settings(expected_settings):
         raise ProjectError("master_settings_changed")
@@ -765,7 +827,7 @@ def build(project: Project, allow_stale: bool = False, expected_settings: dict |
     since it was made (stale_chosen_marks) is refused unless `allow_stale` (the user chose to keep the old fix
     as made; the 완성본 then notes it as `stale`)."""
     with _building(project):
-        frozen = _Frozen(project)
+        frozen = _Frozen(project, capture_app_error=(expected_settings is not None))
         _require_expected_settings(frozen, expected_settings)
         require_chosen_files(chosen(frozen))
         refuse_stale(frozen, allow_stale, allowed_stale_marks=allowed_stale_marks)
@@ -1247,7 +1309,7 @@ def export(project: Project, dest: str | Path, export_daw: str | None = None,
     if not base.is_dir():
         raise ProjectError(tr("폴더가 없어요: {path}", path=base))
     with _building(project):
-        frozen = _Frozen(project)
+        frozen = _Frozen(project, capture_app_error=(expected_settings is not None))
         _require_expected_settings(frozen, expected_settings)
         require_chosen_files(chosen(frozen))
         refuse_stale(frozen, allow_stale, allowed_stale_marks=allowed_stale_marks)
