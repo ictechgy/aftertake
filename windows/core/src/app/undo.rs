@@ -42,6 +42,7 @@ impl DeletedMark {
 
 /// What a step does when it is undone (or redone): the state it brings back.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Step {
     /// a marker's start and end
     Timing {

@@ -367,7 +367,7 @@ impl SongApp {
         None
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub(crate) fn apply_easy_snapshot(
         &mut self,
         mark_id: &str,

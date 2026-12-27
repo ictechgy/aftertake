@@ -81,18 +81,21 @@ const MAX_COMMITTED_TXS: usize = 512;
 pub(crate) const LINK_PENDING: &str = ".link-pending.json";
 
 #[cfg(test)]
+type TestPathHookMap = std::cell::RefCell<HashMap<std::path::PathBuf, Box<dyn FnOnce(&Path)>>>;
+
+#[cfg(test)]
 thread_local! {
     static TEST_FAIL_BEFORE_RECEIPTS: std::cell::RefCell<std::collections::HashSet<std::path::PathBuf>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
     static TEST_FAIL_JOURNAL_UNLINK: std::cell::RefCell<std::collections::HashSet<std::path::PathBuf>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
-    static TEST_AFTER_JOURNAL_HOOK: std::cell::RefCell<HashMap<std::path::PathBuf, Box<dyn FnOnce(&Path)>>> =
+    static TEST_AFTER_JOURNAL_HOOK: TestPathHookMap =
         std::cell::RefCell::new(HashMap::new());
-    static TEST_BETWEEN_MARKS_AND_APP_HOOK: std::cell::RefCell<HashMap<std::path::PathBuf, Box<dyn FnOnce(&Path)>>> =
+    static TEST_BETWEEN_MARKS_AND_APP_HOOK: TestPathHookMap =
         std::cell::RefCell::new(HashMap::new());
-    static TEST_AFTER_MARKS_HOOK: std::cell::RefCell<HashMap<std::path::PathBuf, Box<dyn FnOnce(&Path)>>> =
+    static TEST_AFTER_MARKS_HOOK: TestPathHookMap =
         std::cell::RefCell::new(HashMap::new());
-    static TEST_AFTER_RECEIPTS_HOOK: std::cell::RefCell<HashMap<std::path::PathBuf, Box<dyn FnOnce(&Path)>>> =
+    static TEST_AFTER_RECEIPTS_HOOK: TestPathHookMap =
         std::cell::RefCell::new(HashMap::new());
 }
 
@@ -500,6 +503,7 @@ enum CommitOutcome {
     },
 }
 
+#[allow(clippy::too_many_arguments)]
 fn commit_prepared_link_batch_under_app_lock(
     dir: &Path,
     client_id: &str,
@@ -795,7 +799,7 @@ fn meta_is_add_or_legacy(meta_val: Option<&Value>) -> bool {
         Some(v) => v
             .get("op_type")
             .and_then(Value::as_str)
-            .map_or(true, |s| s == "add_mark"),
+            .is_none_or(|s| s == "add_mark"),
     }
 }
 
@@ -1469,7 +1473,7 @@ fn apply_closed_inner(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option
             let coalesced_to_other = raw_op.op_type == LinkOpType::AddMark
                 && prov_occupied
                 && raw_op.mark_id.as_deref() != r.mark_id.as_deref();
-            let prov_created = coalesced_to_other.then(|| prov_occupant_created).flatten();
+            let prov_created = coalesced_to_other.then_some(prov_occupant_created).flatten();
             let prov_gen = coalesced_to_other
                 .then(|| raw_op.mark_id.as_deref().map(|pid| current_gen(pid, &in_batch_gens)))
                 .flatten();
@@ -2067,7 +2071,7 @@ fn apply_open_inner(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request:
             let coalesced_to_other = raw_op.op_type == LinkOpType::AddMark
                 && prov_occupied
                 && raw_op.mark_id.as_deref() != r.mark_id.as_deref();
-            let prov_created = coalesced_to_other.then(|| prov_occupant_created).flatten();
+            let prov_created = coalesced_to_other.then_some(prov_occupant_created).flatten();
             let prov_gen = coalesced_to_other
                 .then(|| raw_op.mark_id.as_deref().map(|pid| current_gen(pid, &in_batch_gens)))
                 .flatten();
@@ -2110,6 +2114,7 @@ fn apply_open_inner(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request:
         out.push(r);
     }
     app.defer_mark_saves = false;
+    #[allow(clippy::type_complexity)]
     let restore_rollback = |app: &mut SongApp,
                             rollback: (
         Vec<Mark>,
@@ -2208,6 +2213,7 @@ fn apply_open_inner(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request:
     if app.marks_unreadable && (needs_flush || !staged_renders.is_empty() || staged_master.is_some()) {
         app.reload_marks();
     }
+    #[allow(clippy::large_enum_variant)]
     enum OpenCommitPhase {
         MarksFlushFailed,
         NoOps {
@@ -2565,6 +2571,7 @@ fn add_mark_from_mobile(app: &mut SongApp, m: Mark) -> (String, bool) {
     (id, true)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_open_op(
     app: &mut SongApp,
     op: &LinkOp,

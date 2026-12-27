@@ -1675,6 +1675,18 @@ fn reopening_or_switching_project_mid_render_preserves_queued_renders() {
 
 #[test]
 fn checked_delete_and_settings_never_lose_concurrent_external_writes() {
+    fn rename_retry(src: &Path, dst: &Path) {
+        for attempt in 0..40 {
+            match std::fs::rename(src, dst) {
+                Ok(()) => return,
+                Err(e) if attempt + 1 < 40 && (e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(5 | 32))) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("rename {} -> {} failed: {e}", src.display(), dst.display()),
+            }
+        }
+    }
+
     // 1. Checked DeleteMarks with concurrent replacement on marks.json (with padding to widen publish window).
     for trial in 0..8 {
         let dir = TempDir::new(&format!("atomic-del-{trial}"));
@@ -1706,7 +1718,7 @@ fn checked_delete_and_settings_never_lose_concurrent_external_writes() {
         let dst_path = root.join("marks.json");
         let writer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis((trial % 4) as u64 * 2));
-            std::fs::rename(&ext_path, &dst_path).unwrap();
+            rename_retry(&ext_path, &dst_path);
         });
 
         let reply = command(h, json!({"type":"DeleteMarks","ids":[a,b],"expected_revisions":{a.clone():rev_a,b.clone():rev_b}}));
@@ -1751,7 +1763,7 @@ fn checked_delete_and_settings_never_lose_concurrent_external_writes() {
         let dst_path = root.join("app.json");
         let writer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis((trial % 4) as u64 * 2));
-            std::fs::rename(&ext_path, &dst_path).unwrap();
+            rename_retry(&ext_path, &dst_path);
         });
 
         let _ = command(h, json!({"type":"SetMasterSettings","settings":edited,"expected_settings":initial}));

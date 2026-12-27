@@ -99,6 +99,9 @@ fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::InvalidArgument { message: message.into() }
 }
 
+pub(super) type ReservedBatch = (u64, Vec<(u64, Vec<String>)>);
+pub(super) type LinkMasterRequest = (PathBuf, Option<(String, String)>);
+
 pub struct Core {
     config: Config,
     project_access: Arc<ProjectAccess>,
@@ -116,7 +119,7 @@ pub struct Core {
     /// where the paired phones were kept by the last `StartLink` (None: the app's own `link.json`)
     link_store: Mutex<Option<PathBuf>>,
     /// a 완성본 the phone asked for, of this project, started at the next `poll_events`
-    link_master: Arc<Mutex<Option<(PathBuf, Option<(String, String)>)>>>,
+    link_master: Arc<Mutex<Option<LinkMasterRequest>>>,
     started: Instant,
     last_file_poll_us: AtomicU64,
     shutting_down: AtomicBool,

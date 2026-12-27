@@ -1110,6 +1110,7 @@ impl SongApp {
             return Ok(());
         };
         let app_path = self.files.as_ref().expect("checked").path("app.json");
+        #[allow(clippy::large_enum_variant)]
         enum SettingsTx {
             Published(AppSettingsFile),
             Conflict,
@@ -1648,6 +1649,7 @@ impl SongApp {
         !self.marks_conflict_marks.is_empty() || !self.marks_conflict_taken_ai.is_empty()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_merge_conflicts(
         &mut self,
         base: &[Mark],

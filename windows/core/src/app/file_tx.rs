@@ -507,6 +507,7 @@ fn recovery_backup_err(path: &Path, bak: &Path, detail: impl std::fmt::Display) 
     CoreError::io(path, io::Error::other(format!("{detail}; competing copy preserved at {}", bak.display())))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn publish_replace_with_ops(
     path: &Path,
     tmp: &Path,

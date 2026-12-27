@@ -26,7 +26,7 @@ pub(super) struct CoreLinkHost {
     pub(super) inner: Arc<Mutex<Inner>>,
     pub(super) shared: Arc<Shared>,
     pub(super) projects_dir: Option<PathBuf>,
-    pub(super) master: Arc<Mutex<Option<(PathBuf, Option<(String, String)>)>>>,
+    pub(super) master: Arc<Mutex<Option<super::LinkMasterRequest>>>,
 }
 
 impl CoreLinkHost {

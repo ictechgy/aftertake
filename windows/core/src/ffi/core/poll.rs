@@ -79,7 +79,7 @@ impl Core {
     /// engine's 완성본) and the `engine_done` of a command it asked for; the caller then reads `GetAppState`.
     pub fn poll_events(&self) -> Vec<Value> {
         let interval = self.config.poll_ms.unwrap_or(500);
-        let mut polled_reserved: Option<(u64, Vec<(u64, Vec<String>)>)> = None;
+        let mut polled_reserved: Option<super::ReservedBatch> = None;
         if interval > 0 && self.file_poll_due(interval) {
             let now_us = self.elapsed_us();
             let mut inner = self.lock();

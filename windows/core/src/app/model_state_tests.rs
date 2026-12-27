@@ -2740,7 +2740,7 @@ fn explicit_archive_retires_stale_pending_unarchive_retry() {
 
     // Repair settings empty and explicitly archive cards-b before any poll.
     std::fs::write(d.path().join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0}"#).unwrap();
-    assert!(model.app.try_archive(&[cand.clone()]).unwrap());
+    assert!(model.app.try_archive(std::slice::from_ref(&cand)).unwrap());
     assert!(!model.app.pending_unarchive.contains_key(&cand));
 
     let s: crate::model::AppSettingsFile =

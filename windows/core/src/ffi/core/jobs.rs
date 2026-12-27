@@ -399,7 +399,7 @@ impl Core {
     /// song screen it came from when that song is still open (otherwise only its staged WAV is removed and
     /// the event says what it was), then the screen takes each result. Any follow-up engine requests
     /// queued by completion handlers are reserved inside the same lock section before returning.
-    pub(super) fn finish_engine_jobs(&self, events: &mut [Value]) -> Option<(u64, Vec<(u64, Vec<String>)>)> {
+    pub(super) fn finish_engine_jobs(&self, events: &mut [Value]) -> Option<super::ReservedBatch> {
         if !events.iter().any(|e| e["type"] == "engine_done") {
             return None;
         }
