@@ -1,7 +1,6 @@
 //! Transactional file helpers inside `app/` so checked saves and deletes serialize
 //! participating writers and refuse to overwrite an intervening external change.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -39,11 +38,14 @@ impl Drop for LockGuard {
     }
 }
 
-/// Runs `op` while holding the project-local exclusive `.app-write.lock` file.
-/// Callers must never invoke `reload_marks` / `reload_settings` inside `op` (they may re-enter writes).
-pub(crate) fn with_project_write_lock<T>(root: &Path, op: impl FnOnce() -> Result<T>) -> Result<T> {
+/// Runs `op` while holding a project-local exclusive lock file without following symlinks.
+pub(crate) fn with_named_project_lock<T>(
+    root: &Path,
+    lock_name: &str,
+    op: impl FnOnce() -> Result<T>,
+) -> Result<T> {
     fs::create_dir_all(root).map_err(|e| CoreError::io(root, e))?;
-    let lock_path = root.join(".app-write.lock");
+    let lock_path = root.join(lock_name);
     match fs::symlink_metadata(&lock_path) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(CoreError::InvalidArgument {
@@ -71,6 +73,18 @@ pub(crate) fn with_project_write_lock<T>(root: &Path, op: impl FnOnce() -> Resul
     file.lock().map_err(|e| CoreError::io(&lock_path, e))?;
     let _guard = LockGuard { file };
     op()
+}
+
+/// Runs `op` while holding the project-local exclusive `.app-write.lock` file.
+/// Callers must never invoke `reload_marks` / `reload_settings` inside `op` (they may re-enter writes).
+pub(crate) fn with_project_write_lock<T>(root: &Path, op: impl FnOnce() -> Result<T>) -> Result<T> {
+    with_named_project_lock(root, ".app-write.lock", op)
+}
+
+/// Runs `op` while holding the project-local exclusive `.link-batch.lock` file.
+/// Strict lock order: `.link-batch.lock` -> `.engine.lock` -> `.app-write.lock`.
+pub(crate) fn with_link_batch_lock<T>(root: &Path, op: impl FnOnce() -> Result<T>) -> Result<T> {
+    with_named_project_lock(root, ".link-batch.lock", op)
 }
 
 pub(crate) fn read_raw_optional_io(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -185,15 +199,6 @@ pub(crate) fn archive_token_of(settings: &AppSettingsFile, candidate_id: &str) -
         .map(str::to_string)
 }
 
-pub(crate) fn archive_tokens_map(settings: &AppSettingsFile) -> BTreeMap<String, String> {
-    let Some(map) = settings.extra.get(ARCHIVE_TOKENS_KEY).and_then(Value::as_object) else {
-        return BTreeMap::new();
-    };
-    map.iter()
-        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-        .collect()
-}
-
 pub(crate) fn set_archive_token(settings: &mut AppSettingsFile, candidate_id: &str) -> String {
     let tok = crate::files::atomic::token();
     let entry = settings
@@ -282,6 +287,7 @@ pub(crate) fn update_app_settings_on_disk(
 
 /// Removes `candidate_id` from `archived_candidates` in `app.json` if present,
 /// preserving all other fields on disk. Returns `Some(updated)` only when a write occurred.
+#[cfg(test)]
 pub(crate) fn unarchive_candidate_on_disk(root: &Path, candidate_id: &str) -> Result<Option<AppSettingsFile>> {
     if !root.join("app.json").exists() {
         return Ok(None);

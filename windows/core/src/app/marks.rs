@@ -227,7 +227,10 @@ pub(crate) fn same_mark_content(a: &Mark, b: &Mark) -> bool {
 
 pub(crate) fn same_render_input(a: &Mark, b: &Mark) -> bool {
     a.id == b.id
+        && a.created == b.created
         && a.kind == b.kind
+        && a.amount == b.amount
+        && a.keep == b.keep
         && (a.start - b.start).abs() <= 1e-9
         && (a.end - b.end).abs() <= 1e-9
         && a.fmin == b.fmin
@@ -237,6 +240,26 @@ pub(crate) fn same_render_input(a: &Mark, b: &Mark) -> bool {
         && a.stem == b.stem
         && a.pitch == b.pitch
         && a.pitch_part == b.pitch_part
+}
+
+pub(crate) fn render_expectation_json(m: &Mark) -> String {
+    serde_json::json!({
+        "id": m.id,
+        "created": m.created,
+        "start": m.start,
+        "end": m.end,
+        "kind": m.kind,
+        "amount": m.amount,
+        "keep": m.keep,
+        "fmin": m.fmin,
+        "fmax": m.fmax,
+        "chain": m.chain,
+        "harmonics": m.harmonics,
+        "stem": m.stem,
+        "pitch": m.pitch,
+        "pitch_part": m.pitch_part,
+    })
+    .to_string()
 }
 
 pub(crate) fn id_counts(marks: &[Mark]) -> std::collections::HashMap<&str, usize> {
@@ -900,6 +923,8 @@ impl SongApp {
             self.render_after_stop.remove(id);
             if !self.marks_unreadable && !self.marks_on_disk.iter().any(|d| d.id == *id) {
                 self.committed_renders.remove(id);
+                self.requested_renders.remove(id);
+                self.queued_archive_tokens.remove(id);
             }
         }
         self.push_mark_to_deck(deck);
@@ -1189,13 +1214,18 @@ impl SongApp {
             Ok(DeleteTx::Published { disk_marks, new_marks, deleted, merged_taken }) => {
                 let before_marks = std::mem::take(&mut self.marks);
                 let was_open_any = self.selected_mark_id.clone();
-                if disk_marks != self.marks_on_disk {
-                    self.note_external_mark_changes(&disk_marks);
-                }
                 let deleted_ids: BTreeSet<String> = deleted.iter().map(|(_, m)| m.id.clone()).collect();
                 let was_open_deleted = was_open_any.clone().filter(|id| deleted_ids.contains(id));
-                self.marks = new_marks;
-                self.marks_on_disk = self.marks.clone();
+                if disk_marks != self.marks_on_disk {
+                    self.note_external_mark_changes(&disk_marks);
+                    self.marks = new_marks;
+                    self.marks_on_disk = disk_marks;
+                    self.prune_externally_changed_renders(&deleted_ids);
+                    self.marks_on_disk = self.marks.clone();
+                } else {
+                    self.marks = new_marks;
+                    self.marks_on_disk = self.marks.clone();
+                }
                 self.taken_ai_marks = merged_taken.clone();
                 self.taken_ai_marks_on_disk = merged_taken;
                 self.marks_dirty = false;
@@ -1912,10 +1942,21 @@ impl SongApp {
     /// A card render is asked for (the Mac app waits 0.3 s for more changes; here the caller takes it with
     /// `take_engine_requests`, which starts what is waiting).
     pub fn schedule_render(&mut self, mark_id: &str) {
+        self.schedule_render_inner(mark_id, true);
+    }
+
+    fn schedule_render_inner(&mut self, mark_id: &str, capture_fresh: bool) {
         if !self.scheduled_renders.iter().any(|m| m == mark_id) {
             self.scheduled_renders.push(mark_id.to_string());
         }
-        if !self.marks_unreadable {
+        if capture_fresh || !self.requested_renders.contains_key(mark_id) {
+            self.requested_renders.insert(mark_id.to_string(), self.mark(mark_id).cloned());
+        }
+        if capture_fresh || !self.queued_archive_tokens.contains_key(mark_id) {
+            let tok = self.current_archive_token(&format!("cards-{mark_id}"));
+            self.queued_archive_tokens.insert(mark_id.to_string(), tok);
+        }
+        if !self.marks_unreadable && id_counts(&self.marks_on_disk).get(mark_id) == Some(&1) {
             if let (Some(m), Some(d)) = (
                 self.mark(mark_id),
                 self.marks_on_disk.iter().find(|d| d.id == mark_id),
@@ -1928,7 +1969,7 @@ impl SongApp {
     }
 
     /// Starts every render asked for that can start (one at a time) and returns the engine commands to run:
-    /// `render <project> <mark>` and `checkup <project>`.
+    /// `render <project> <mark> --expect-mark <json>` and `checkup <project>`.
     pub fn take_engine_requests(&mut self) -> Vec<EngineRequest> {
         while !self.scheduled_renders.is_empty() {
             let id = self.scheduled_renders.remove(0);
@@ -1937,23 +1978,37 @@ impl SongApp {
         std::mem::take(&mut self.engine_requests)
     }
 
+    fn drop_render_tracking(&mut self, mark_id: &str) {
+        self.committed_renders.remove(mark_id);
+        self.requested_renders.remove(mark_id);
+        self.queued_archive_tokens.remove(mark_id);
+    }
+
     fn start_render(&mut self, mark_id: &str) {
-        let Some(m) = self.mark(mark_id).cloned() else { return };
+        let Some(m) = self.mark(mark_id).cloned() else {
+            self.drop_render_tracking(mark_id);
+            return;
+        };
         if self.rendering_mark_id.is_some() {
             if !self.render_again.iter().any(|x| x == mark_id) {
                 self.render_again.push(mark_id.to_string());
             }
             return;
         }
-        let expected_snap = self.committed_renders.get(mark_id).cloned().flatten();
+        let expected_snap = self
+            .requested_renders
+            .get(mark_id)
+            .cloned()
+            .flatten()
+            .or_else(|| self.committed_renders.get(mark_id).cloned().flatten());
         if id_counts(&self.marks).get(mark_id) != Some(&1) {
-            self.committed_renders.remove(mark_id);
+            self.drop_render_tracking(mark_id);
             return;
         }
         if !self.has_unsaved_marks()
             && expected_snap.as_ref().is_some_and(|exp| !same_render_input(&m, exp))
         {
-            self.committed_renders.remove(mark_id);
+            self.drop_render_tracking(mark_id);
             return;
         }
         // with every card off the engine removes the card sound (nothing to make)
@@ -1965,7 +2020,7 @@ impl SongApp {
                     .find(|d| d.id == mark_id)
                     .is_none_or(|d| same_render_input(d, &m))
             {
-                self.committed_renders.remove(mark_id);
+                self.drop_render_tracking(mark_id);
             }
             self.say_key("켜진 이펙트가 없어요");
             return;
@@ -1976,34 +2031,45 @@ impl SongApp {
             return;
         }
         let Some(m_now) = self.mark(mark_id).cloned() else {
-            self.committed_renders.remove(mark_id);
+            self.drop_render_tracking(mark_id);
             return;
         };
         if id_counts(&self.marks).get(mark_id) != Some(&1) || !same_render_input(&m_now, &m) {
-            self.committed_renders.remove(mark_id);
+            self.drop_render_tracking(mark_id);
             return;
         }
         if !cards_for(&m_now).iter().any(ChainCard::is_active) && self.card_candidate(mark_id).is_none() {
-            self.committed_renders.remove(mark_id);
+            self.drop_render_tracking(mark_id);
             self.say_key("켜진 이펙트가 없어요");
             return;
         }
         let Some(root) = self.root.clone() else { return };
         self.committed_renders.remove(mark_id);
+        self.requested_renders.remove(mark_id);
+        let tok = self
+            .queued_archive_tokens
+            .remove(mark_id)
+            .unwrap_or_else(|| self.current_archive_token(&format!("cards-{mark_id}")));
+        self.rendering_archive_token = Some(tok);
         self.rendering_mark_id = Some(mark_id.to_string());
         self.rendering_generation = Some(self.render_generation.get(mark_id).copied().unwrap_or(0));
-        let _ = self.unarchive_candidate_for_render(&format!("cards-{mark_id}")); // changed cards are a live try again
         self.say_key("이펙트 수정본 만드는 중…");
         self.engine_requests.push(EngineRequest::Render {
             mark_id: mark_id.to_string(),
-            args: vec!["render".into(), root.to_string_lossy().into_owned(), mark_id.to_string()],
+            args: vec![
+                "render".into(),
+                root.to_string_lossy().into_owned(),
+                mark_id.to_string(),
+                "--expect-mark".into(),
+                render_expectation_json(&m_now),
+            ],
         });
     }
 
     /// Renders that waited for marks.json to save again.
     pub(crate) fn render_waiting(&mut self) {
         for id in std::mem::take(&mut self.render_after_stop) {
-            self.schedule_render(&id);
+            self.schedule_render_inner(&id, false);
         }
     }
 
@@ -2032,18 +2098,29 @@ impl SongApp {
             live.insert(id.to_string());
         }
         if !self.marks_unreadable {
+            let disk_counts = id_counts(&self.marks_on_disk);
             for id in &live {
+                if disk_counts.get(id.as_str()) != Some(&1) {
+                    continue;
+                }
                 if let (Some(m), Some(d)) = (
                     self.mark(id),
                     self.marks_on_disk.iter().find(|d| d.id == *id),
                 ) {
-                    if same_render_input(d, m) {
+                    let matches_req = self
+                        .requested_renders
+                        .get(id)
+                        .and_then(Option::as_ref)
+                        .is_none_or(|req| same_render_input(d, req));
+                    if same_render_input(d, m) && matches_req {
                         self.committed_renders.insert(id.clone(), Some(d.clone()));
                     }
                 }
             }
         }
         self.committed_renders.retain(|id, _| live.contains(id));
+        self.requested_renders.retain(|id, _| live.contains(id));
+        self.queued_archive_tokens.retain(|id, _| live.contains(id));
     }
 
     pub(crate) fn queued_render_count(&self) -> usize {
@@ -2072,7 +2149,12 @@ impl SongApp {
         let mut unreserved = Vec::new();
         for req in std::mem::take(&mut self.engine_requests) {
             match req {
-                EngineRequest::Render { mark_id, .. } => unreserved.push(mark_id),
+                EngineRequest::Render { mark_id, .. } => {
+                    if let Some(tok) = self.rendering_archive_token.take() {
+                        self.queued_archive_tokens.entry(mark_id.clone()).or_insert(tok);
+                    }
+                    unreserved.push(mark_id);
+                }
                 other => kept_requests.push(other),
             }
         }
@@ -2091,25 +2173,33 @@ impl SongApp {
     }
 
     /// Takes queued/scheduled/deferred render mark IDs still present in memory (or unresolved while corrupt), deduplicated in order.
-    pub(crate) fn take_pending_render_queue(&mut self) -> Vec<(String, Option<Mark>)> {
+    pub(crate) fn take_pending_render_queue(&mut self) -> Vec<(String, Option<Mark>, Option<String>)> {
         let ids = self.drain_queued_render_ids();
         let committed = std::mem::take(&mut self.committed_renders);
+        let requested = std::mem::take(&mut self.requested_renders);
+        let mut tokens = std::mem::take(&mut self.queued_archive_tokens);
         ids.into_iter()
             .map(|id| {
                 let snap = committed
                     .get(&id)
                     .cloned()
                     .flatten()
+                    .or_else(|| requested.get(&id).cloned().flatten())
                     .or_else(|| self.marks_on_disk.iter().find(|d| d.id == id).cloned());
-                (id, snap)
+                let tok = tokens
+                    .remove(&id)
+                    .unwrap_or_else(|| self.current_archive_token(&format!("cards-{id}")));
+                (id, snap, tok)
             })
             .collect()
     }
 
     /// Takes queued/scheduled/deferred renders that have an already-committed disk snapshot (or remain unresolved while corrupt).
-    pub(crate) fn take_committed_pending_render_queue(&mut self) -> Vec<(String, Option<Mark>)> {
+    pub(crate) fn take_committed_pending_render_queue(&mut self) -> Vec<(String, Option<Mark>, Option<String>)> {
         let ids = self.drain_queued_render_ids();
         let committed = std::mem::take(&mut self.committed_renders);
+        self.requested_renders.clear();
+        let mut tokens = std::mem::take(&mut self.queued_archive_tokens);
         let is_committed = |id: &str, snap: &Option<Mark>| match snap {
             None => self.marks_unreadable,
             Some(s) => self
@@ -2117,32 +2207,44 @@ impl SongApp {
                 .iter()
                 .any(|d| d.id == id && same_render_input(d, s)),
         };
-        let mut out: Vec<(String, Option<Mark>)> = Vec::new();
+        let mut out: Vec<(String, Option<Mark>, Option<String>)> = Vec::new();
         for id in ids {
             if let Some(snap) = committed.get(&id) {
-                if is_committed(&id, snap) && !out.iter().any(|(x, _)| x == &id) {
-                    out.push((id, snap.clone()));
+                if is_committed(&id, snap) && !out.iter().any(|(x, _, _)| x == &id) {
+                    let tok = tokens
+                        .remove(&id)
+                        .unwrap_or_else(|| self.current_archive_token(&format!("cards-{id}")));
+                    out.push((id, snap.clone(), tok));
                 }
             }
         }
         for (id, snap) in committed {
-            if is_committed(&id, &snap) && !out.iter().any(|(x, _)| x == &id) {
-                out.push((id, snap));
+            if is_committed(&id, &snap) && !out.iter().any(|(x, _, _)| x == &id) {
+                let tok = tokens
+                    .remove(&id)
+                    .unwrap_or_else(|| self.current_archive_token(&format!("cards-{id}")));
+                out.push((id, snap, tok));
             }
         }
         out
     }
 
     /// Re-adopts detached render state when the same project is reopened before its queue drains.
-    pub(crate) fn adopt_detached_renders(&mut self, active_mark: Option<String>, pending: Vec<(String, Option<Mark>)>) {
+    pub(crate) fn adopt_detached_renders(
+        &mut self,
+        active_mark: Option<String>,
+        pending: Vec<(String, Option<Mark>, Option<String>)>,
+    ) {
         if let Some(id) = active_mark {
             self.rendering_generation = Some(self.render_generation.get(&id).copied().unwrap_or(0));
             self.rendering_mark_id = Some(id);
         }
-        for (id, expected_snap) in pending {
+        for (id, expected_snap, tok) in pending {
             if self.marks_unreadable {
                 let snap = expected_snap.or_else(|| self.marks_on_disk.iter().find(|d| d.id == id).cloned());
+                self.requested_renders.insert(id.clone(), snap.clone());
                 self.committed_renders.insert(id.clone(), snap);
+                self.queued_archive_tokens.insert(id.clone(), tok);
                 self.render_after_stop.insert(id);
                 continue;
             }
@@ -2155,8 +2257,12 @@ impl SongApp {
             if expected_snap.as_ref().is_some_and(|exp| !same_render_input(&cur, exp)) {
                 continue;
             }
+            self.requested_renders.insert(id.clone(), Some(cur.clone()));
+            self.queued_archive_tokens.insert(id.clone(), tok);
             if let Some(d) = self.marks_on_disk.iter().find(|d| d.id == id) {
-                self.committed_renders.insert(id.clone(), Some(d.clone()));
+                if same_render_input(d, &cur) {
+                    self.committed_renders.insert(id.clone(), Some(d.clone()));
+                }
             }
             if self.rendering_mark_id.is_some() {
                 if !self.render_again.iter().any(|x| x == &id) {
@@ -2173,6 +2279,9 @@ impl SongApp {
     pub fn render_finished(&mut self, mark_id: &str, ok: bool, output: &str, deck: &mut dyn Deck) {
         let expected_gen = self.rendering_generation.take();
         self.rendering_mark_id = None;
+        if self.files.is_none() && ok {
+            self.archived.remove(&format!("cards-{mark_id}"));
+        }
         if expected_gen.is_some_and(|g| g != self.render_generation.get(mark_id).copied().unwrap_or(0)) {
             while self.rendering_mark_id.is_none() && !self.render_again.is_empty() {
                 let next = self.render_again.remove(0);

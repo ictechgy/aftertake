@@ -100,6 +100,22 @@ fn python() -> Option<PathBuf> {
     names.into_iter().find(|name| Command::new(name).args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"]).output().is_ok_and(|out| out.status.success())).map(PathBuf::from)
 }
 
+fn engine_python() -> Option<PathBuf> {
+    if let Some(named) = std::env::var_os("AFTERTAKE_TEST_ENGINE_PY").filter(|p| !p.is_empty()) {
+        return Some(named.into());
+    }
+    let rel = if cfg!(windows) {
+        "../../engine/.venv/Scripts/python.exe"
+    } else {
+        "../../engine/.venv/bin/python"
+    };
+    let venv_py = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+    if venv_py.is_file() {
+        return Some(venv_py);
+    }
+    None
+}
+
 /// A project as the engine's `import` leaves it: project.json, the song, and one fixed version.
 /// The song is two seconds of a 440 Hz tone at 0.5; the fix is the same tone at half the level.
 fn make_project(root: &Path) {
@@ -2947,15 +2963,22 @@ fn discarding_dirty_rerender_of_active_mark_does_not_repeat_active_render() {
     while done.len() < 2 && Instant::now() < deadline {
         for ev in events(h) {
             if ev["type"] == "engine_done" && ev["app"] == "render" {
-                assert_eq!(ev["ok"], true, "{ev}");
-                done.push(ev["mark_id"].as_str().unwrap().to_string());
+                done.push((
+                    ev["mark_id"].as_str().unwrap().to_string(),
+                    ev["ok"].as_bool().unwrap_or(false),
+                ));
             }
         }
         if done.len() < 2 {
             std::thread::sleep(Duration::from_millis(25));
         }
     }
-    assert_eq!(done, vec![a.clone(), a.clone()]);
+    assert_eq!(done.len(), 2, "{done:?}");
+    assert_eq!(done[0].0, a);
+    assert_eq!(done[1], (a.clone(), true), "committed followup 0.90 must succeed: {done:?}");
+    let cands: Value = serde_json::from_slice(&std::fs::read(root.join("candidates.json")).unwrap()).unwrap();
+    let cand_a = cands["candidates"].as_array().unwrap().iter().find(|x| x["mark_id"] == a).expect("candidate A");
+    assert_eq!(cand_a["chain"].as_array().unwrap().iter().find(|x| x["kind"] == "denoise").unwrap()["amount"], json!(0.9));
     assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"], json!(0));
     unsafe { aftertake_core_destroy(h) };
 }
@@ -3189,6 +3212,309 @@ fn detached_and_live_renders_skip_replaced_or_duplicated_mark_and_keep_archived_
             assert_eq!(app_json["archived_candidates"], json!([cand_b]), "live {case} must preserve archive");
         }
         assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"], json!(0), "live {case}");
+        unsafe { aftertake_core_destroy(h) };
+    }
+}
+
+#[test]
+fn real_engine_unrelated_save_and_delete_preserve_archived_wav_of_replaced_queued_mark() {
+    let Some(py) = engine_python() else { return };
+    for op in ["set-note", "checked-delete"] {
+        let dir = TempDir::new(&format!("r11-p1-1-{op}"));
+        let root = &dir.0;
+        make_project(root);
+        let config = CString::new(
+            json!({
+                "output": "headless",
+                "engine_program": py,
+                "engine_args": ["-c", "from aftertake_engine.cli import main; raise SystemExit(main())"],
+                "poll_ms": 0
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.3}))["mark_id"].as_str().unwrap().to_string();
+        let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.8}))["mark_id"].as_str().unwrap().to_string();
+        let c = ok(h, json!({"type":"MarkRange","start":1.0,"end":1.2}))["mark_id"].as_str().unwrap().to_string();
+        let cand_b = format!("cards-{b}");
+        ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.52,"render":true}));
+        let deadline1 = Instant::now() + Duration::from_secs(30);
+        let mut init_done = false;
+        while !init_done && Instant::now() < deadline1 {
+            for ev in events(h) {
+                if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == b {
+                    assert_eq!(ev["ok"], true, "{ev}");
+                    init_done = true;
+                }
+            }
+            if !init_done {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert!(init_done);
+        let cands_before: Value = serde_json::from_slice(&std::fs::read(root.join("candidates.json")).unwrap()).unwrap();
+        let rel_b = cands_before["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == cand_b)
+            .unwrap()["file"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let wav_b = root.join(&rel_b);
+        assert!(wav_b.exists());
+        ok(h, json!({"type":"Archive","ids":[cand_b]}));
+        let rev_c = ok(h, json!({"type":"GetAppState"}))["marks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == c)
+            .unwrap()["revision"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.57,"render":true}));
+        ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.83,"render":true}));
+
+        let mut disk: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+        let marks = disk["marks"].as_array_mut().unwrap();
+        let idx = marks.iter().position(|m| m["id"] == b).unwrap();
+        marks[idx]["start"] = json!(1.6);
+        marks[idx]["end"] = json!(1.7);
+        marks[idx]["kind"] = json!("other");
+        marks[idx]["chain"] = Value::Null;
+        std::fs::write(root.join("marks.json"), serde_json::to_vec(&disk).unwrap()).unwrap();
+
+        if op == "set-note" {
+            ok(h, json!({"type":"SetNote","id":a,"note":"unrelated"}));
+        } else {
+            ok(h, json!({"type":"DeleteMarks","ids":[c],"expected_revisions":{c.clone():rev_c}}));
+        }
+
+        let mut done = Vec::new();
+        let deadline2 = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline2 {
+            for ev in events(h) {
+                if ev["type"] == "engine_done" && ev["app"] == "render" {
+                    done.push(ev["mark_id"].as_str().unwrap().to_string());
+                }
+            }
+            if !done.is_empty() && ok(h, json!({"type":"GetState"}))["live_jobs"] == json!(0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(done, vec![a], "op={op} must render only A");
+        assert!(wav_b.exists(), "op={op} must keep archived WAV");
+        let app_json: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+        assert_eq!(app_json["archived_candidates"], json!([cand_b]), "op={op} must preserve archive");
+        unsafe { aftertake_core_destroy(h) };
+    }
+}
+
+#[test]
+fn real_engine_active_render_refuses_closed_link_replacement_and_preserves_wav() {
+    let Some(py) = engine_python() else { return };
+    let dir = TempDir::new("r11-p1-2-active-replace");
+    let root = &dir.0;
+    make_project(root);
+    let config = CString::new(
+        json!({
+            "output": "headless",
+            "engine_program": py,
+            "engine_args": ["-c", "from aftertake_engine.cli import main; raise SystemExit(main())"],
+            "poll_ms": 0
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.8}))["mark_id"].as_str().unwrap().to_string();
+    let cand_b = format!("cards-{b}");
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.52,"render":true}));
+    let deadline1 = Instant::now() + Duration::from_secs(30);
+    let mut init_done = false;
+    while !init_done && Instant::now() < deadline1 {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == b {
+                assert_eq!(ev["ok"], true, "{ev}");
+                init_done = true;
+            }
+        }
+        if !init_done {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    assert!(init_done);
+    let cands_before: Value = serde_json::from_slice(&std::fs::read(root.join("candidates.json")).unwrap()).unwrap();
+    let rel_b = cands_before["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == cand_b)
+        .unwrap()["file"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wav_b = root.join(&rel_b);
+    assert!(wav_b.exists());
+    ok(h, json!({"type":"Archive","ids":[cand_b]}));
+
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.83,"render":true}));
+    ok(h, json!({"type":"CloseProject"}));
+    let req = serde_json::from_value(json!({
+        "client_id": "phone",
+        "ops": [
+            {"op_id": "del-b", "type": "delete_mark", "mark_id": b},
+            {"op_id": "add-b", "type": "add_mark", "mark_id": b, "start": 1.6, "end": 1.7, "kind": "other"}
+        ]
+    }))
+    .unwrap();
+    let resp = aftertake_core::link::ops::apply_closed(root, &req).unwrap().unwrap();
+    assert_eq!(resp.receipts.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["applied", "applied"]);
+
+    let deadline2 = Instant::now() + Duration::from_secs(30);
+    let mut saw_done = None;
+    while saw_done.is_none() && Instant::now() < deadline2 {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == b {
+                saw_done = Some(ev);
+            }
+        }
+        if saw_done.is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let done = saw_done.expect("active render completion");
+    assert_eq!(done["ok"], false, "replaced mark must be rejected by real engine: {done}");
+    assert!(wav_b.exists(), "previous archived WAV must remain on disk");
+    let app_json: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+    assert_eq!(app_json["archived_candidates"], json!([cand_b]), "archive must remain intact");
+    assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"], json!(0));
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn detached_queued_render_preserves_newer_closed_link_rearchive() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("r11-p2-2-detached-rearchive");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(
+        json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","180","--render-write-candidate"],"poll_ms":0})
+            .to_string(),
+    )
+    .unwrap();
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let cand_b = format!("cards-{b}");
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.52,"render":true}));
+    let deadline1 = Instant::now() + Duration::from_secs(15);
+    let mut init_done = false;
+    while !init_done && Instant::now() < deadline1 {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == b {
+                init_done = true;
+            }
+        }
+        if !init_done {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert!(init_done);
+    ok(h, json!({"type":"Archive","ids":[cand_b]}));
+    ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.57,"render":true}));
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.83,"render":true}));
+    ok(h, json!({"type":"CloseProject"}));
+    let req = serde_json::from_value(json!({
+        "client_id": "phone",
+        "ops": [{"op_id": "rearch-b", "type": "archive_candidate", "mark_id": b, "candidate_id": cand_b}]
+    }))
+    .unwrap();
+    let resp = aftertake_core::link::ops::apply_closed(root, &req).unwrap().unwrap();
+    assert_eq!(resp.receipts[0].status, "applied");
+
+    let mut done = Vec::new();
+    let deadline2 = Instant::now() + Duration::from_secs(15);
+    while done.len() < 2 && Instant::now() < deadline2 {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" {
+                assert_eq!(ev["ok"], true, "{ev}");
+                done.push(ev["mark_id"].as_str().unwrap().to_string());
+            }
+        }
+        if done.len() < 2 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    assert_eq!(done, vec![a, b]);
+    let app_json: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+    assert_eq!(app_json["archived_candidates"], json!([cand_b]), "detached dispatch must not undo newer rearchive");
+    assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"], json!(0));
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn detached_render_rejects_default_chain_amount_or_keep_change() {
+    let Some(py) = python() else { return };
+    for field in ["amount", "keep"] {
+        let dir = TempDir::new(&format!("r11-p2-3-{field}"));
+        let root = &dir.0;
+        make_project(root);
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+        let config = CString::new(
+            json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","180","--render-write-candidate"],"poll_ms":0})
+                .to_string(),
+        )
+        .unwrap();
+        let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+        let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.8}))["mark_id"].as_str().unwrap().to_string();
+        // Queue B with chain: null (default noise chain) behind active A.
+        ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.55,"render":true}));
+        ok(h, json!({"type":"ResetCards","mark":b}));
+        ok(h, json!({"type":"CloseProject"}));
+
+        let mut disk: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+        let target = disk["marks"].as_array_mut().unwrap().iter_mut().find(|m| m["id"] == b).unwrap();
+        if field == "amount" {
+            target["amount"] = json!("hard");
+        } else {
+            target["keep"] = json!(["melody"]);
+        }
+        std::fs::write(root.join("marks.json"), serde_json::to_vec(&disk).unwrap()).unwrap();
+
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        let mut done = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            for ev in events(h) {
+                if ev["type"] == "engine_done" && ev["app"] == "render" {
+                    done.push(ev["mark_id"].as_str().unwrap().to_string());
+                }
+            }
+            if !done.is_empty() && ok(h, json!({"type":"GetState"}))["live_jobs"] == json!(0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" {
+                done.push(ev["mark_id"].as_str().unwrap().to_string());
+            }
+        }
+        assert_eq!(done, vec![a], "field={field}: changed default-chain input must drop queued B");
+        assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"], json!(0));
         unsafe { aftertake_core_destroy(h) };
     }
 }

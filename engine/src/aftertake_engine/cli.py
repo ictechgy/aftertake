@@ -33,6 +33,18 @@ def _add_external_stem_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--sample-locked", action="store_true", help="무손실 WAV 합산·지연 검증 후 샘플 동기화 허용")
 
 
+def _parse_expected_mark(raw: str | None) -> dict | None:
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ProjectError(f"expect-mark must be valid JSON: {e}") from e
+    if not isinstance(value, dict) or not isinstance(value.get("id"), str) or not value["id"]:
+        raise ProjectError("expect-mark must be a JSON object with a non-empty string id")
+    return value
+
+
 def _parse_expected_settings(raw: str | None) -> dict | None:
     if raw is None:
         return None
@@ -126,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("render", help="짚은 곳의 처리 카드로 고친 소리 만들기")
     r.add_argument("project")
     r.add_argument("mark_id")
+    r.add_argument("--expect-mark", default=None, help="승인한 마커 스냅샷 JSON (불일치 시 거부)")
 
     k = sub.add_parser("checkup", help="곡 전체 점검 (checkup.json에 저장, 제안만)")
     k.add_argument("project")
@@ -338,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "render":
             from .chain import render
 
-            item = render(_song(args.project), args.mark_id)
+            item = render(_song(args.project), args.mark_id, expected_mark=_parse_expected_mark(args.expect_mark))
             # the fix number counts per marker; a fix has none only past the app's Int (never "None번")
             n = f" {item['number']}번" if item.get("number") is not None else ""
             print("카드를 모두 꺼서 지웠어요" if item.get("removed") else f"고친 소리{n}: {item['note']}")

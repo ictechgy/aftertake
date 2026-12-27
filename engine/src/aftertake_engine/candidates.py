@@ -1,6 +1,7 @@
 """Candidates: processed versions the app plays in sync with the original for A/B."""
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 import uuid
@@ -13,7 +14,8 @@ from .bands import check_band, mark_band, split_band
 from .checks import clean_intended, melody_check, seam_check
 from .messages import t as tr
 from .project import (
-    INT_MAX, Project, ProjectError, clean_numbering, decode, encode, json_int, now_iso, read_json, safe_project_path,
+    INT_MAX, Project, ProjectError, clean_numbering, decode, encode, file_lock, json_int, now_iso, read_json,
+    safe_project_path,
 )
 
 MAX_LAG = 0.060  # seconds searched each way when lining a candidate up with the original
@@ -195,7 +197,9 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
                   extra: dict | None = None, replace: str | None = None,
                   candidate_id: str | None = None, intended: list[dict] | None = None,
                   retake_range: tuple[float, float] | None = None,
-                  stem_generation: str | None = None) -> dict:
+                  stem_generation: str | None = None,
+                  guard=None,
+                  lock_app_write: bool = False) -> dict:
     """Register a processed take. A full-length file (offset None) must share the original's timeline. With
     `offset` (seconds), the file is a region whose first sample sits at that time in the original, and it is
     laid into a copy of the base (the original, or `base_candidate_id` to stack fixes). `align` measures and
@@ -315,52 +319,55 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
     replace = replace or candidate_id     # a fixed id always replaces its previous version
     try:
         with project.lock():
-            items = project.candidates        # re-read: another call may have added one meanwhile
-            if retake_range is not None:
-                _check_retake(project, mark_id, retake_range)
-                if project.meta != meta:
-                    raise ProjectError(tr("녹음한 마커가 바뀌었어요. 구간을 다시 확인해 주세요."))
-            elif mark_id:
-                # the app may have taken a pending AI mark as another mark's duplicate while this rendered: the fix
-                # goes to that mark, numbered there (taken_as never raises: the audio is written already)
-                mark_id = taken_as(project, mark_id)
-            # numbers first, on the whole list: a legacy group is numbered with the replaced one still in it
-            numbering = backfill_numbers(items, project.numbering)
-            if replace:
-                # a new version of a candidate (the user's card render): it takes over the old one's number
-                gone = next((c for c in items if c["id"] == replace), None)
-                items = [c for c in items if c["id"] != replace]
-            item = _item(cid, label, rel, mark_id, note, base_candidate_id, region, changed, lag,
-                         len(cand) / sr, group, strength, melody, seams)
-            if gone is not None and group_of(gone) == group_of(item):
-                item["number"] = gone["number"]
-            else:
-                item["number"] = next_number(items, numbering, group_of(item))
-            if band_only:
-                item["band"] = [band[0], band[1]]
-            if base_candidate_id:
-                item["base_file"] = base["file"]   # the base's audio it was built on (a card render gets new files)
-            if extra:
-                item.update(extra)
-            if stem_generation is not None or (retake_range is not None and "stem_provenance" not in item):
-                from . import stems
-                if stem_generation is not None:
-                    prov = stems.provenance_snapshot(project, expected_generation=stem_generation, part="vocals")
-                    item.setdefault("stem", {"part": "vocals", "name": stems.PARTS["vocals"], "generation": stem_generation, "pitch_ok": True})
-                    item["stem_provenance"] = prov
+            with (file_lock(project.root / ".app-write.lock") if lock_app_write else contextlib.nullcontext()):
+                if guard is not None:
+                    guard()
+                items = project.candidates        # re-read: another call may have added one meanwhile
+                if retake_range is not None:
+                    _check_retake(project, mark_id, retake_range)
+                    if project.meta != meta:
+                        raise ProjectError(tr("녹음한 마커가 바뀌었어요. 구간을 다시 확인해 주세요."))
+                elif mark_id:
+                    # the app may have taken a pending AI mark as another mark's duplicate while this rendered: the fix
+                    # goes to that mark, numbered there (taken_as never raises: the audio is written already)
+                    mark_id = taken_as(project, mark_id)
+                # numbers first, on the whole list: a legacy group is numbered with the replaced one still in it
+                numbering = backfill_numbers(items, project.numbering)
+                if replace:
+                    # a new version of a candidate (the user's card render): it takes over the old one's number
+                    gone = next((c for c in items if c["id"] == replace), None)
+                    items = [c for c in items if c["id"] != replace]
+                item = _item(cid, label, rel, mark_id, note, base_candidate_id, region, changed, lag,
+                             len(cand) / sr, group, strength, melody, seams)
+                if gone is not None and group_of(gone) == group_of(item):
+                    item["number"] = gone["number"]
                 else:
-                    sdata = stems.read(project)
-                    if isinstance(sdata, dict) and sdata.get("parts") and stems.stems_match_audio(project, sdata):
-                        item["stem_provenance"] = stems.provenance_snapshot(project, data=sdata, part="vocals")
-                        if "stem" not in item:
-                            gen = stems.stem_generation(sdata)
-                            item["stem"] = {"part": "vocals", "name": stems.PARTS["vocals"], "pitch_ok": True,
-                                            **({"generation": gen} if gen else {})}
-            if intended:
-                item["intended"] = intended    # stored: every recheck measures the same moves
-            else:
-                item.pop("intended", None)
-            project.save_candidates(items + [item], numbering)
+                    item["number"] = next_number(items, numbering, group_of(item))
+                if band_only:
+                    item["band"] = [band[0], band[1]]
+                if base_candidate_id:
+                    item["base_file"] = base["file"]   # the base's audio it was built on (a card render gets new files)
+                if extra:
+                    item.update(extra)
+                if stem_generation is not None or (retake_range is not None and "stem_provenance" not in item):
+                    from . import stems
+                    if stem_generation is not None:
+                        prov = stems.provenance_snapshot(project, expected_generation=stem_generation, part="vocals")
+                        item.setdefault("stem", {"part": "vocals", "name": stems.PARTS["vocals"], "generation": stem_generation, "pitch_ok": True})
+                        item["stem_provenance"] = prov
+                    else:
+                        sdata = stems.read(project)
+                        if isinstance(sdata, dict) and sdata.get("parts") and stems.stems_match_audio(project, sdata):
+                            item["stem_provenance"] = stems.provenance_snapshot(project, data=sdata, part="vocals")
+                            if "stem" not in item:
+                                gen = stems.stem_generation(sdata)
+                                item["stem"] = {"part": "vocals", "name": stems.PARTS["vocals"], "pitch_ok": True,
+                                                **({"generation": gen} if gen else {})}
+                if intended:
+                    item["intended"] = intended    # stored: every recheck measures the same moves
+                else:
+                    item.pop("intended", None)
+                project.save_candidates(items + [item], numbering)
     except BaseException:
         if not any(c.get("file") == rel for c in project.candidates):
             (project.root / rel).unlink(missing_ok=True)
@@ -478,16 +485,19 @@ def extract_region(project: Project, start: float, end: float, pad: float = 0.5,
     return res
 
 
-def remove_candidate(project: Project, cid: str) -> bool:
+def remove_candidate(project: Project, cid: str, guard=None, lock_app_write: bool = False) -> bool:
     """Delete a candidate and its audio. The others keep their numbers, and its number is not given again."""
     with project.lock():
-        items = project.candidates
-        gone = next((c for c in items if c["id"] == cid), None)
-        if gone is None:
-            return False
-        target = safe_project_path(project.root, gone["file"], allowed_subdirs=("candidates",))
-        # numbered with the removed one still in the list, so a legacy group's numbers do not shift
-        numbering = backfill_numbers(items, project.numbering)
-        project.save_candidates([c for c in items if c["id"] != cid], numbering)
+        with (file_lock(project.root / ".app-write.lock") if lock_app_write else contextlib.nullcontext()):
+            if guard is not None:
+                guard()
+            items = project.candidates
+            gone = next((c for c in items if c["id"] == cid), None)
+            if gone is None:
+                return False
+            target = safe_project_path(project.root, gone["file"], allowed_subdirs=("candidates",))
+            # numbered with the removed one still in the list, so a legacy group's numbers do not shift
+            numbering = backfill_numbers(items, project.numbering)
+            project.save_candidates([c for c in items if c["id"] != cid], numbering)
     target.unlink(missing_ok=True)
     return True

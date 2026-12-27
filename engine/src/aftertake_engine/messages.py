@@ -10,6 +10,11 @@ from __future__ import annotations
 import os
 
 TABLE: dict[str, dict[str, str]] = {
+    "마커가 바뀌어 이펙트 수정본을 적용하지 않았어요.": {
+        "en": "The marker changed, so the effects fix was not applied.",
+        "ja": "マーカーが変わったため、エフェクト修正は適用されませんでした。",
+        "zh-Hans": "标记已更改，因此未应用效果修复。",
+    },
     "녹음한 마커가 바뀌었어요. 구간을 다시 확인해 주세요.": {
         "en": "The marker changed while recording. Check the range again.",
         "ja": "録音中にマーカーが変わりました。範囲を確認してください。",

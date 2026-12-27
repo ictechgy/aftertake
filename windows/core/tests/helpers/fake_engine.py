@@ -148,16 +148,70 @@ def main(argv):
             time.sleep(render_delay_ms / 1000)
         if render_write_candidate:
             project, mark_id = argv[1], argv[2]
+            expected_mark = None
+            idx = 3
+            while idx < len(argv):
+                if argv[idx] == "--expect-mark" and idx + 1 < len(argv):
+                    try:
+                        expected_mark = json.loads(argv[idx + 1])
+                    except Exception as exc:
+                        print(f"invalid --expect-mark: {exc}", file=sys.stderr, flush=True)
+                        return 2
+                    idx += 2
+                else:
+                    idx += 1
             try:
                 with open(os.path.join(project, "marks.json"), encoding="utf-8") as f:
                     marks_doc = json.load(f)
             except Exception as exc:
                 print(f"marks.json read failed: {exc}", file=sys.stderr, flush=True)
                 return 2
-            mark = next((m for m in marks_doc.get("marks", []) if m.get("id") == mark_id), None)
-            if mark is None:
-                print(f"mark missing: {mark_id}", file=sys.stderr, flush=True)
+            matches = [m for m in marks_doc.get("marks", []) if isinstance(m, dict) and m.get("id") == mark_id]
+            if len(matches) != 1:
+                print(f"mark missing or duplicated: {mark_id}", file=sys.stderr, flush=True)
                 return 2
+            mark = matches[0]
+            if expected_mark is not None:
+                def _opt_eq(a, b):
+                    return (a is None and b is None) or (a is not None and b is not None and abs(float(a) - float(b)) <= 1e-6)
+                def _norm_chain(c):
+                    if c is None:
+                        return None
+                    return sorted(
+                        (
+                            item.get("kind"),
+                            bool(item.get("on", False)),
+                            round(float(item.get("amount", 0.0)), 3),
+                            None if item.get("cents") is None else round(float(item.get("cents")), 2),
+                            None if item.get("shift_ms") is None else round(float(item.get("shift_ms")), 2),
+                            item.get("ref"),
+                            item.get("offset"),
+                            item.get("formant"),
+                        )
+                        for item in c
+                    )
+                try:
+                    ok_match = (
+                        mark.get("id") == expected_mark.get("id")
+                        and (mark.get("created") or "") == (expected_mark.get("created") or "")
+                        and (mark.get("kind") or "noise") == (expected_mark.get("kind") or "noise")
+                        and (mark.get("amount") or "normal") == (expected_mark.get("amount") or "normal")
+                        and sorted(set(mark.get("keep") or ())) == sorted(set(expected_mark.get("keep") or ()))
+                        and abs(float(mark["start"]) - float(expected_mark["start"])) <= 1e-6
+                        and abs(float(mark["end"]) - float(expected_mark["end"])) <= 1e-6
+                        and _opt_eq(mark.get("fmin"), expected_mark.get("fmin"))
+                        and _opt_eq(mark.get("fmax"), expected_mark.get("fmax"))
+                        and mark.get("harmonics") == expected_mark.get("harmonics")
+                        and mark.get("stem") == expected_mark.get("stem")
+                        and mark.get("pitch") == expected_mark.get("pitch")
+                        and mark.get("pitch_part") == expected_mark.get("pitch_part")
+                        and _norm_chain(mark.get("chain")) == _norm_chain(expected_mark.get("chain"))
+                    )
+                except Exception:
+                    ok_match = False
+                if not ok_match:
+                    print(f"mark changed: {mark_id}", file=sys.stderr, flush=True)
+                    return 2
             cdir = os.path.join(project, "candidates")
             os.makedirs(cdir, exist_ok=True)
             rel = f"candidates/cards-{mark_id}.wav"

@@ -23,6 +23,7 @@ every card).
 """
 from __future__ import annotations
 
+import json
 import uuid
 
 import numpy as np
@@ -32,7 +33,7 @@ from .ai_marks import find_mark
 from .bands import check_band, mark_band, split_band
 from .candidates import add_candidate, measure_lag, remove_candidate
 from .messages import lang, t as tr
-from .project import Project, ProjectError, decode, encode, ffmpeg
+from .project import Project, ProjectError, decode, encode, file_lock, ffmpeg, read_json
 
 CARDS = ("declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq", "dyneq", "warmth", "pitch")
 NAMES = {"declick": "클릭", "tonal": "고정음", "attenuate": "기준만큼", "denoise": "광대역 잡음", "deess": "치찰음",
@@ -1191,8 +1192,72 @@ def rendered_mark_of(mark: dict, chain: list[dict]) -> dict:
             "harmonics": mark.get("harmonics"), "chain": [dict(c) for c in chain]}
 
 
+def _opt_float_eq(a, b, tol: float = 1e-6) -> bool:
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    return abs(float(a) - float(b)) <= tol
+
+
+def _mark_matches_expected(mark: dict, expected: dict) -> bool:
+    try:
+        if mark.get("id") != expected.get("id"):
+            return False
+        if (mark.get("created") or "") != (expected.get("created") or ""):
+            return False
+        if (mark.get("kind") or "noise") != (expected.get("kind") or "noise"):
+            return False
+        if (mark.get("amount") or "normal") != (expected.get("amount") or "normal"):
+            return False
+        if sorted(set(mark.get("keep") or ())) != sorted(set(expected.get("keep") or ())):
+            return False
+        if abs(float(mark["start"]) - float(expected["start"])) > 1e-6:
+            return False
+        if abs(float(mark["end"]) - float(expected["end"])) > 1e-6:
+            return False
+        if not (_opt_float_eq(mark.get("fmin"), expected.get("fmin"))
+                and _opt_float_eq(mark.get("fmax"), expected.get("fmax"))):
+            return False
+        if mark.get("harmonics") != expected.get("harmonics"):
+            return False
+        if mark.get("stem") != expected.get("stem"):
+            return False
+        if mark.get("pitch") != expected.get("pitch"):
+            return False
+        if mark.get("pitch_part") != expected.get("pitch_part"):
+            return False
+        m_chain = mark.get("chain")
+        e_chain = expected.get("chain")
+        if (m_chain is None) != (e_chain is None):
+            return False
+        if m_chain is None:
+            return check_chain(default_chain(mark)) == check_chain(default_chain(expected))
+        if isinstance(m_chain, list) and isinstance(e_chain, list):
+            return check_chain(m_chain) == check_chain(e_chain)
+        return False
+    except (TypeError, ValueError, KeyError, ProjectError):
+        return False
+
+
+def _validate_expected_mark(project: Project, mark_id: str, expected_mark: dict) -> dict:
+    msg = tr("마커가 바뀌어 이펙트 수정본을 적용하지 않았어요.")
+    if expected_mark.get("id") != mark_id:
+        raise ProjectError(msg)
+    try:
+        data = read_json(project.root / "marks.json", None)
+    except (json.JSONDecodeError, OSError, ValueError) as exc:
+        raise ProjectError(msg) from exc
+    if not isinstance(data, dict) or not isinstance(data.get("marks"), list):
+        raise ProjectError(msg)
+    matches = [m for m in data["marks"] if isinstance(m, dict) and m.get("id") == mark_id]
+    if len(matches) != 1 or not _mark_matches_expected(matches[0], expected_mark):
+        raise ProjectError(msg)
+    return matches[0]
+
+
 def render(project: Project, mark_id: str, chain: list[dict] | None = None, label: str | None = None,
-           draft: bool = False) -> dict:
+           draft: bool = False, expected_mark: dict | None = None) -> dict:
     """Render a chain on a mark into a candidate. Without `chain`, the mark's own cards (or its defaults).
 
     The user's own card render replaces that mark's previous one (same fix number); an AI draft (`draft`) is a
@@ -1216,8 +1281,16 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     would carve the old note out instead of moving it). The candidate carries `intended` [{start, end, cents,
     shift_ms}] (the move made, strength applied), so the melody check, now and on every recheck, measures the
     note there instead of calling it moved. A pitch card that is off or moves nothing is no error anywhere."""
-    mark = find_mark(project, mark_id)
-    mark_id = mark["id"]                     # an AI mark the app took as a duplicate: render on that mark
+    if expected_mark is not None:
+        with file_lock(project.root / ".app-write.lock"):
+            mark = _validate_expected_mark(project, mark_id, expected_mark)
+        guard = lambda: _validate_expected_mark(project, mark_id, expected_mark)
+        lock_app_write = True
+    else:
+        mark = find_mark(project, mark_id)
+        mark_id = mark["id"]                     # an AI mark the app took as a duplicate: render on that mark
+        guard = None
+        lock_app_write = False
     chain = check_chain(chain if chain is not None else (mark.get("chain") or default_chain(mark)))
     # the mark as it was rendered (the 완성본 refuses a chosen card fix whose mark moved or changed since)
     rendered_mark = rendered_mark_of(mark, chain)
@@ -1227,7 +1300,7 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
         if draft:
             raise ProjectError(tr("켜진 이펙트가 없어요."))
         # the user turned every card off: their card sound goes away
-        remove_candidate(project, f"cards-{mark_id}")
+        remove_candidate(project, f"cards-{mark_id}", guard=guard, lock_app_write=lock_app_write)
         return {"id": f"cards-{mark_id}", "removed": True}
     meta = project.meta
     sr, ch = int(meta["sample_rate"]), int(meta["channels"])
@@ -1394,7 +1467,8 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
                                     **({"donor": donor_info} if donor_info else {}),
                                     **({"tones": tones} if tones else {}),
                                     **({"harmonics": mode} if mode in ("partials", "gaps") else {})},
-                             replace=old["id"] if old else None, candidate_id=cid, intended=intended)
+                             replace=old["id"] if old else None, candidate_id=cid, intended=intended,
+                             guard=guard, lock_app_write=lock_app_write)
     finally:
         f.unlink(missing_ok=True)
     return item

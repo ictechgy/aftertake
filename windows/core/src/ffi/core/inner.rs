@@ -1,7 +1,7 @@
 //! What a handle holds behind its lock: the open song (`Session`) or beat, the engine, and who may write
 //! a project's files while Link is serving it.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Instant;
@@ -106,10 +106,10 @@ pub(super) struct DetachedRenderQueue {
     pub(super) root: PathBuf,
     pub(super) active_job: Option<u64>,
     pub(super) active_mark_id: Option<String>,
-    pub(super) pending_marks: VecDeque<(String, Option<Mark>)>,
+    pub(super) active_archive_token: Option<String>,
+    pub(super) pending_marks: VecDeque<(String, Option<Mark>, Option<String>)>,
     pub(super) blocked_marks: bool,
     pub(super) last_retry: Instant,
-    pub(super) archive_tokens: BTreeMap<String, String>,
 }
 
 pub(super) struct Inner {

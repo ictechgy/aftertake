@@ -129,7 +129,7 @@ fn finish_engine_jobs_reserves_follow_up_render_before_returning() {
     let job_b = reserved[0].0;
     assert_ne!(job_a, job_b);
     core.with_session(|s| {
-        assert!(matches!(s.app_jobs.get(&job_b), Some(super::jobs::AppJob::Render { mark_id }) if mark_id == &b));
+        assert!(matches!(s.app_jobs.get(&job_b), Some(super::jobs::AppJob::Render { mark_id, .. }) if mark_id == &b));
         assert!(s.app.engine_requests.is_empty());
         Ok(())
     }).unwrap();

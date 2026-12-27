@@ -3,7 +3,6 @@
 //! the handle, so it outlives `RetakeClose` and a switch to another project, and its staged WAV is removed
 //! wherever it ends.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -21,7 +20,7 @@ use super::{error_value, invalid, Core};
 /// An engine command the song screen asked for, waiting for its `engine_done`.
 #[derive(Debug, Clone)]
 pub(super) enum AppJob {
-    Render { mark_id: String },
+    Render { mark_id: String, archive_token: Option<String> },
     Checkup,
     Similar { mark_id: String },
     Donors { mark_id: String },
@@ -56,6 +55,7 @@ impl Core {
                     if q.active_job == Some(id) {
                         q.active_job = None;
                         q.active_mark_id = None;
+                        q.active_archive_token = None;
                         break;
                     }
                 }
@@ -104,7 +104,10 @@ impl Core {
         let mut reserved = Vec::with_capacity(requests.len());
         for request in requests {
             let (args, job) = match request {
-                EngineRequest::Render { mark_id, args } => (args, AppJob::Render { mark_id }),
+                EngineRequest::Render { mark_id, args } => {
+                    let archive_token = s.app.rendering_archive_token.take().flatten();
+                    (args, AppJob::Render { mark_id, archive_token })
+                }
                 EngineRequest::Checkup { args } => (args, AppJob::Checkup),
                 EngineRequest::Similar { mark_id, args } => (args, AppJob::Similar { mark_id }),
                 EngineRequest::Donors { mark_id, args } => (args, AppJob::Donors { mark_id }),
@@ -150,41 +153,41 @@ impl Core {
     pub(super) fn detach_render_state(
         inner: &mut Inner,
         root: &Path,
-        active_render: Option<(u64, String)>,
-        queued: Vec<(String, Option<crate::model::Mark>)>,
-        archive_tokens: BTreeMap<String, String>,
+        active_render: Option<(u64, String, Option<String>)>,
+        queued: Vec<(String, Option<crate::model::Mark>, Option<String>)>,
     ) {
         if active_render.is_none() && queued.is_empty() {
             return;
         }
         if let Some(q) = inner.detached_renders.iter_mut().find(|q| q.root == root) {
-            if let Some((job_id, mark_id)) = active_render {
+            if let Some((job_id, mark_id, archive_token)) = active_render {
                 q.active_job = Some(job_id);
                 q.active_mark_id = Some(mark_id);
+                q.active_archive_token = archive_token;
             }
-            for (mark_id, snap) in queued {
-                if let Some(existing) = q.pending_marks.iter_mut().find(|(x, _)| x == &mark_id) {
+            for (mark_id, snap, tok) in queued {
+                if let Some(existing) = q.pending_marks.iter_mut().find(|(x, _, _)| x == &mark_id) {
                     if snap.is_some() {
                         existing.1 = snap;
+                        existing.2 = tok;
                     }
                 } else {
-                    q.pending_marks.push_back((mark_id, snap));
+                    q.pending_marks.push_back((mark_id, snap, tok));
                 }
             }
-            q.archive_tokens.extend(archive_tokens);
         } else {
-            let (active_job, active_mark_id) = match active_render {
-                Some((job_id, mark_id)) => (Some(job_id), Some(mark_id)),
-                None => (None, None),
+            let (active_job, active_mark_id, active_archive_token) = match active_render {
+                Some((job_id, mark_id, archive_token)) => (Some(job_id), Some(mark_id), archive_token),
+                None => (None, None, None),
             };
             inner.detached_renders.push(DetachedRenderQueue {
                 root: root.to_path_buf(),
                 active_job,
                 active_mark_id,
+                active_archive_token,
                 pending_marks: queued.into_iter().collect(),
                 blocked_marks: false,
                 last_retry: Instant::now() - Duration::from_secs(1),
-                archive_tokens,
             });
         }
     }
@@ -209,12 +212,12 @@ impl Core {
                 }) else {
                     break;
                 };
-                let Some((mark_id, expected_snap)) = q.pending_marks.front().cloned() else {
+                let Some((mark_id, expected_snap, expected_tok)) = q.pending_marks.front().cloned() else {
                     continue;
                 };
-                (q.root.clone(), mark_id, expected_snap)
+                (q.root.clone(), mark_id, expected_snap, expected_tok)
             };
-            let (root, mark_id, expected_snap) = candidate;
+            let (root, mark_id, expected_snap, expected_tok) = candidate;
             if !root.exists() {
                 let mut inner = self.lock();
                 inner.detached_renders.retain(|q| q.root != root || q.active_job.is_some());
@@ -251,50 +254,41 @@ impl Core {
                                 .as_ref()
                                 .is_none_or(|exp| crate::app::marks::same_render_input(matches[0], exp));
                         if !still_valid {
-                            q.pending_marks.retain(|(x, _)| x != &mark_id);
+                            q.pending_marks.retain(|(x, _, _)| x != &mark_id);
                             None
-                        } else if q.pending_marks.front().map(|(x, _)| x.as_str()) == Some(mark_id.as_str()) {
-                            let (popped, _) = q.pending_marks.pop_front().expect("checked front");
+                        } else if q.pending_marks.front().map(|(x, _, _)| x.as_str()) == Some(mark_id.as_str()) {
+                            let (popped, popped_snap, popped_tok) = q.pending_marks.pop_front().expect("checked front");
+                            let expect_json = crate::app::marks::render_expectation_json(
+                                popped_snap.as_ref().unwrap_or(matches[0]),
+                            );
                             let id = self.next_job();
                             q.active_job = Some(id);
                             q.active_mark_id = Some(popped.clone());
-                            Some((id, root, popped))
+                            q.active_archive_token = popped_tok.or(expected_tok);
+                            Some((id, root, popped, expect_json))
                         } else {
                             None
                         }
                     }
                 }
             };
-            let Some((id, root, mark_id)) = next else {
+            let Some((id, root, mark_id, expect_json)) = next else {
                 continue;
             };
-            let cid = format!("cards-{mark_id}");
-            match crate::app::file_tx::unarchive_candidate_on_disk(&root, &cid) {
-                Ok(_) => {
-                    let mut inner = self.lock();
-                    inner.pending_unarchive.retain(|(r, c, _)| !(r == &root && c == &cid));
-                }
-                Err(_) => {
-                    let mut inner = self.lock();
-                    let expected_token = inner
-                        .detached_renders
-                        .iter()
-                        .find(|q| q.root == root)
-                        .and_then(|q| q.archive_tokens.get(&cid).cloned());
-                    if let Some(existing) = inner.pending_unarchive.iter_mut().find(|(r, c, _)| r == &root && c == &cid) {
-                        existing.2 = expected_token;
-                    } else {
-                        inner.pending_unarchive.push((root.clone(), cid, expected_token));
-                    }
-                }
-            }
-            let args = vec!["render".into(), root.to_string_lossy().into_owned(), mark_id];
+            let args = vec![
+                "render".into(),
+                root.to_string_lossy().into_owned(),
+                mark_id,
+                "--expect-mark".into(),
+                expect_json,
+            ];
             if self.spawn_engine(id, args, None, None).is_err() {
                 let mut inner = self.lock();
                 for q in &mut inner.detached_renders {
                     if q.active_job == Some(id) {
                         q.active_job = None;
                         q.active_mark_id = None;
+                        q.active_archive_token = None;
                         break;
                     }
                 }
@@ -327,7 +321,7 @@ impl Core {
 
     fn app_job_done(s: &mut Session, job: &AppJob, ok: bool, cancelled: bool, output: &str) {
         match job {
-            AppJob::Render { mark_id } => s.app.render_finished(mark_id, ok, output, &mut s.transport),
+            AppJob::Render { mark_id, .. } => s.app.render_finished(mark_id, ok, output, &mut s.transport),
             AppJob::Checkup => s.app.checkup_finished(ok, cancelled, output, &mut s.transport),
             AppJob::Similar { mark_id } => s.app.similar_finished(mark_id, ok, cancelled, output),
             AppJob::Donors { mark_id } => s.app.donors_finished(mark_id, ok, cancelled, output),
@@ -366,7 +360,7 @@ impl Core {
         Self::app_job_done(s, &job, ok, cancelled, &output);
         if let Some(map) = event.as_object_mut() {
             match &job {
-                AppJob::Render { mark_id } => {
+                AppJob::Render { mark_id, .. } => {
                     map.insert("app".into(), json!("render"));
                     map.insert("mark_id".into(), json!(mark_id));
                 }
@@ -409,7 +403,67 @@ impl Core {
         if !events.iter().any(|e| e["type"] == "engine_done") {
             return None;
         }
+        // Phase 1: identify successful render completions and unarchive on disk with their
+        // captured archive tokens BEFORE `render_finished` reloads candidates and fills slots.
+        let post_render_unarchives: Vec<(usize, PathBuf, String, Option<String>)> = {
+            let inner = self.lock();
+            let mut out = Vec::new();
+            for (idx, event) in events
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e["type"] == "engine_done" && e["ok"].as_bool() == Some(true))
+            {
+                let Some(id) = event["job"].as_u64() else { continue };
+                if let Some(s) = inner.session.as_ref() {
+                    if let Some(AppJob::Render { mark_id, archive_token }) = s.app_jobs.get(&id) {
+                        out.push((idx, s.root.clone(), format!("cards-{mark_id}"), archive_token.clone()));
+                        continue;
+                    }
+                }
+                if let Some(q) = inner.detached_renders.iter().find(|q| q.active_job == Some(id)) {
+                    if let Some(mark_id) = q.active_mark_id.as_deref() {
+                        out.push((idx, q.root.clone(), format!("cards-{mark_id}"), q.active_archive_token.clone()));
+                    }
+                }
+            }
+            out
+        };
+        let mut unarchive_outcomes = Vec::with_capacity(post_render_unarchives.len());
+        for (idx, root, cid, expected_token) in post_render_unarchives {
+            let res = crate::app::file_tx::unarchive_candidate_on_disk_if_token(
+                &root,
+                &cid,
+                expected_token.as_deref(),
+            );
+            unarchive_outcomes.push((idx, root, cid, expected_token, res));
+        }
         let mut inner = self.lock();
+        for (idx, root, cid, expected_token, res) in unarchive_outcomes {
+            match res {
+                Ok(updated) => {
+                    inner.pending_unarchive.retain(|(r, c, _)| !(r == &root && c == &cid));
+                    if let Some(s) = inner.session.as_mut().filter(|s| s.root == root) {
+                        s.app.pending_unarchive.remove(&cid);
+                        if updated.is_some() {
+                            s.app.reload("app.json", &mut s.transport);
+                            s.absorb_own_writes();
+                        }
+                    }
+                }
+                Err(e) => {
+                    events[idx]["unarchive_error"] = error_value(&e);
+                    if let Some(s) = inner.session.as_mut().filter(|s| s.root == root) {
+                        s.app.pending_unarchive.insert(cid, expected_token);
+                    } else if let Some(existing) =
+                        inner.pending_unarchive.iter_mut().find(|(r, c, _)| r == &root && c == &cid)
+                    {
+                        existing.2 = expected_token;
+                    } else {
+                        inner.pending_unarchive.push((root, cid, expected_token));
+                    }
+                }
+            }
+        }
         let mut stale_wavs: Vec<PathBuf> = Vec::new();
         // Strict lock order: inner -> retake_jobs; unlink staged WAVs after both guards drop.
         {
@@ -428,15 +482,10 @@ impl Core {
                 }
             }
         }
-        let mut unarchive_checks: Vec<(usize, PathBuf, String, Option<String>, bool)> = Vec::new();
-        for (idx, event) in events.iter_mut().enumerate().filter(|(_, e)| e["type"] == "engine_done") {
+        for event in events.iter_mut().filter(|e| e["type"] == "engine_done") {
             let mut matched_session = false;
-            let mut event_root: Option<PathBuf> = None;
             if let Some(s) = inner.session.as_mut() {
                 matched_session = event["job"].as_u64().is_some_and(|id| s.app_jobs.contains_key(&id));
-                if matched_session {
-                    event_root = Some(s.root.clone());
-                }
                 Self::take_app_job(s, event);
             }
             if !matched_session {
@@ -444,36 +493,13 @@ impl Core {
                     for q in &mut inner.detached_renders {
                         if q.active_job == Some(id) {
                             q.active_job = None;
-                            event_root = Some(q.root.clone());
+                            q.active_archive_token = None;
                             if let Some(mark_id) = q.active_mark_id.take() {
                                 event["app"] = json!("render");
                                 event["mark_id"] = json!(mark_id);
                             }
                             break;
                         }
-                    }
-                }
-            }
-            if event["app"] == "render" {
-                if let (Some(root), Some(mark_id)) = (event_root, event["mark_id"].as_str()) {
-                    let cid = format!("cards-{mark_id}");
-                    let session_token = matched_session
-                        .then(|| {
-                            inner
-                                .session
-                                .as_ref()
-                                .filter(|s| s.root == root)
-                                .and_then(|s| s.app.pending_unarchive.get(&cid).cloned())
-                        })
-                        .flatten();
-                    let detached_entry = inner
-                        .pending_unarchive
-                        .iter()
-                        .find(|(r, c, _)| r == &root && c == &cid)
-                        .map(|(_, _, tok)| tok.clone());
-                    if session_token.is_some() || detached_entry.is_some() {
-                        let expected_token = session_token.or(detached_entry).flatten();
-                        unarchive_checks.push((idx, root, cid, expected_token, matched_session));
                     }
                 }
             }
@@ -486,30 +512,6 @@ impl Core {
             (!r.is_empty()).then_some((session_gen, r))
         });
         drop(inner);
-        if !unarchive_checks.is_empty() {
-            let mut cleared = Vec::new();
-            for (idx, root, cid, expected_token, matched_session) in unarchive_checks {
-                match crate::app::file_tx::unarchive_candidate_on_disk_if_token(&root, &cid, expected_token.as_deref()) {
-                    Ok(updated) => cleared.push((root, cid, matched_session, updated)),
-                    Err(e) => {
-                        events[idx]["unarchive_error"] = error_value(&e);
-                    }
-                }
-            }
-            if !cleared.is_empty() {
-                let mut inner = self.lock();
-                for (root, cid, _matched_session, updated) in cleared {
-                    inner.pending_unarchive.retain(|(r, c, _)| !(r == &root && c == &cid));
-                    if let Some(s) = inner.session.as_mut().filter(|s| s.root == root) {
-                        s.app.pending_unarchive.remove(&cid);
-                        if updated.is_some() {
-                            s.app.reload("app.json", &mut s.transport);
-                            s.absorb_own_writes();
-                        }
-                    }
-                }
-            }
-        }
         for wav in stale_wavs {
             let _ = std::fs::remove_file(wav);
         }

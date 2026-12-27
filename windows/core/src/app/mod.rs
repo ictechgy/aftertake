@@ -289,6 +289,12 @@ pub struct SongApp {
     pub(crate) pending_unarchive: BTreeMap<String, Option<String>>,
     /// Committed disk snapshot for each pending render (`None` when adopted while `marks.json` was unreadable).
     pub(crate) committed_renders: BTreeMap<String, Option<Mark>>,
+    /// Requested mark snapshot captured when each pending render was scheduled.
+    pub(crate) requested_renders: BTreeMap<String, Option<Mark>>,
+    /// Archive token of `cards-<id>` captured when each pending render was scheduled.
+    pub(crate) queued_archive_tokens: BTreeMap<String, Option<String>>,
+    /// Archive token captured for the render request currently being handed to `Core`.
+    pub(crate) rendering_archive_token: Option<Option<String>>,
     pub(crate) ai_marks_waiting: bool,
     pub(crate) deck_needs_sync: bool,
 }
@@ -396,6 +402,9 @@ impl SongApp {
             pending_vanished_open_id: None,
             pending_unarchive: BTreeMap::new(),
             committed_renders: BTreeMap::new(),
+            requested_renders: BTreeMap::new(),
+            queued_archive_tokens: BTreeMap::new(),
+            rendering_archive_token: None,
             ai_marks_waiting: false,
             deck_needs_sync: false,
         }
@@ -658,6 +667,9 @@ impl SongApp {
         self.pending_vanished_open_id = None;
         self.pending_unarchive.clear();
         self.committed_renders.clear();
+        self.requested_renders.clear();
+        self.queued_archive_tokens.clear();
+        self.rendering_archive_token = None;
         self.ai_marks_waiting = false;
         self.deck_needs_sync = false;
     }
@@ -907,6 +919,7 @@ impl SongApp {
     }
 
     /// Removes a candidate ID from `archived_candidates` on disk while preserving other fields.
+    #[cfg(test)]
     pub(crate) fn unarchive_candidate_for_render(&mut self, candidate_id: &str) -> Result<bool> {
         if self.files.is_none() {
             let removed = self.archived.remove(candidate_id);
@@ -976,8 +989,15 @@ impl SongApp {
         }
     }
 
-    pub(crate) fn settings_archive_tokens(&self) -> BTreeMap<String, String> {
-        file_tx::archive_tokens_map(&self.settings)
+    pub(crate) fn current_archive_token(&self, candidate_id: &str) -> Option<String> {
+        if let (Some(root), true) = (self.root.as_deref(), self.files.is_some()) {
+            match ProjectFiles::new(root).read_checked::<AppSettingsFile>("app.json") {
+                Ok(Some(disk)) => return file_tx::archive_token_of(&disk, candidate_id),
+                Ok(None) => return None,
+                Err(_) => return file_tx::archive_token_of(&self.settings, candidate_id),
+            }
+        }
+        file_tx::archive_token_of(&self.settings, candidate_id)
     }
 
     /// Updates `self.settings.master` atomically against the current `app.json` on disk.
@@ -1249,7 +1269,7 @@ impl SongApp {
             }
             let Some(disk_m) = disk_marks.iter().find(|m| m.id == *id) else { continue };
             match prev_by_id.get(id) {
-                Some(prev_m) if prev_counts.get(id) == Some(&1) && marks::same_mark_content(prev_m, disk_m) => {}
+                Some(prev_m) if prev_counts.get(id) == Some(&1) && **prev_m == *disk_m => {}
                 _ => {
                     changed_ids.insert((*id).to_string());
                 }
@@ -1263,6 +1283,98 @@ impl SongApp {
         for id in changed_ids {
             let entry = self.mark_external_epoch.entry(id).or_insert(0);
             *entry = entry.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn prune_externally_changed_renders(&mut self, skip_ids: &BTreeSet<String>) {
+        let disk_counts = marks::id_counts(&self.marks_on_disk);
+        let mut all_ids: BTreeSet<String> = BTreeSet::new();
+        for id in self
+            .committed_renders
+            .keys()
+            .chain(self.requested_renders.keys())
+            .chain(self.queued_archive_tokens.keys())
+            .chain(self.render_again.iter())
+            .chain(self.scheduled_renders.iter())
+            .chain(self.render_after_stop.iter())
+        {
+            if !skip_ids.contains(id) {
+                all_ids.insert(id.clone());
+            }
+        }
+        let mut drop_ids: BTreeSet<String> = BTreeSet::new();
+        let mut next_committed = BTreeMap::new();
+        for id in skip_ids {
+            if let Some(entry) = self.committed_renders.get(id) {
+                next_committed.insert(id.clone(), entry.clone());
+            }
+        }
+        for id in all_ids {
+            if disk_counts.get(id.as_str()).copied().unwrap_or(0) > 1 {
+                drop_ids.insert(id);
+                continue;
+            }
+            if !self.marks_unreadable && self.marks.iter().all(|m| m.id != id) {
+                drop_ids.insert(id);
+                continue;
+            }
+            match self.committed_renders.get(&id).cloned() {
+                Some(Some(s)) => {
+                    if self
+                        .marks_on_disk
+                        .iter()
+                        .any(|d| d.id == id && marks::same_render_input(d, &s))
+                    {
+                        next_committed.insert(id, Some(s));
+                    } else {
+                        let mem_matches_disk = self
+                            .marks
+                            .iter()
+                            .find(|m| m.id == id)
+                            .is_none_or(|m| {
+                                self.marks_on_disk
+                                    .iter()
+                                    .any(|d| d.id == id && marks::same_render_input(d, m))
+                            });
+                        if mem_matches_disk {
+                            drop_ids.insert(id);
+                        }
+                    }
+                }
+                Some(None) => {
+                    if disk_counts.get(id.as_str()) == Some(&1) {
+                        if let Some(d) = self.marks_on_disk.iter().find(|d| d.id == id).cloned() {
+                            if !matches!(self.requested_renders.get(&id), Some(Some(_))) {
+                                self.requested_renders.insert(id.clone(), Some(d.clone()));
+                            }
+                            next_committed.insert(id, Some(d));
+                        }
+                    } else {
+                        drop_ids.insert(id);
+                    }
+                }
+                None => {
+                    if let Some(Some(req)) = self.requested_renders.get(&id) {
+                        if !self
+                            .marks
+                            .iter()
+                            .any(|m| m.id == id && marks::same_render_input(m, req))
+                        {
+                            drop_ids.insert(id);
+                        }
+                    }
+                }
+            }
+        }
+        self.committed_renders = next_committed;
+        if !drop_ids.is_empty() {
+            for id in &drop_ids {
+                self.requested_renders.remove(id);
+                self.queued_archive_tokens.remove(id);
+                self.render_after_stop.remove(id);
+            }
+            self.render_again.retain(|x| !drop_ids.contains(x));
+            self.scheduled_renders.retain(|x| !drop_ids.contains(x));
         }
     }
 
@@ -1297,6 +1409,7 @@ impl SongApp {
                 }
                 self.marks_on_disk.clear();
                 self.taken_ai_marks_on_disk.clear();
+                self.prune_externally_changed_renders(&BTreeSet::new());
                 self.note_vanished_marks(&before_marks);
                 if !initial && self.marks != before_marks {
                     self.deck_needs_sync = true;
@@ -1332,49 +1445,7 @@ impl SongApp {
         self.marks_unreadable = false;
         self.marks = merged;
         self.marks_on_disk = file.marks.clone();
-        self.render_after_stop.retain(|id| self.marks.iter().any(|m| m.id == *id));
-        let disk_counts = marks::id_counts(&self.marks_on_disk);
-        let mut next_committed = BTreeMap::new();
-        for (id, snap) in std::mem::take(&mut self.committed_renders) {
-            if disk_counts.get(id.as_str()).copied().unwrap_or(0) > 1 {
-                self.render_again.retain(|x| x != &id);
-                self.scheduled_renders.retain(|x| x != &id);
-                self.render_after_stop.remove(&id);
-                continue;
-            }
-            match snap {
-                Some(s) => {
-                    if self
-                        .marks_on_disk
-                        .iter()
-                        .any(|d| d.id == id && marks::same_render_input(d, &s))
-                    {
-                        next_committed.insert(id, Some(s));
-                    } else {
-                        let mem_matches_disk = self
-                            .marks
-                            .iter()
-                            .find(|m| m.id == id)
-                            .is_none_or(|m| {
-                                self.marks_on_disk
-                                    .iter()
-                                    .any(|d| d.id == id && marks::same_render_input(d, m))
-                            });
-                        if mem_matches_disk {
-                            self.render_again.retain(|x| x != &id);
-                            self.scheduled_renders.retain(|x| x != &id);
-                            self.render_after_stop.remove(&id);
-                        }
-                    }
-                }
-                None => {
-                    if let Some(d) = self.marks_on_disk.iter().find(|d| d.id == id) {
-                        next_committed.insert(id, Some(d.clone()));
-                    }
-                }
-            }
-        }
-        self.committed_renders = next_committed;
+        self.prune_externally_changed_renders(&BTreeSet::new());
         let disk_taken = file.taken_ai_marks.clone().unwrap_or_default();
         self.taken_ai_marks = merge_taken_ai_marks(&self.taken_ai_marks_on_disk, &self.taken_ai_marks, &disk_taken);
         self.taken_ai_marks_on_disk = disk_taken.clone();
@@ -1449,6 +1520,7 @@ impl SongApp {
                     self.note_external_mark_changes(&disk.marks);
                     self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
                     self.marks_on_disk = disk.marks;
+                    self.prune_externally_changed_renders(&BTreeSet::new());
                     changed = true;
                 }
                 let disk_taken = disk.taken_ai_marks.unwrap_or_default();
@@ -1467,6 +1539,7 @@ impl SongApp {
                     self.note_external_mark_changes(&[]);
                     self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
                     self.marks_on_disk.clear();
+                    self.prune_externally_changed_renders(&BTreeSet::new());
                     self.note_vanished_marks(&before_marks);
                     if self.marks != before_marks {
                         self.deck_needs_sync = true;
@@ -1523,6 +1596,7 @@ impl SongApp {
                             self.note_external_mark_changes(&disk.marks);
                             self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
                             self.marks_on_disk = disk.marks;
+                            self.prune_externally_changed_renders(&BTreeSet::new());
                             self.note_vanished_marks(&before_marks);
                             if self.marks != before_marks {
                                 self.deck_needs_sync = true;
@@ -1540,6 +1614,7 @@ impl SongApp {
                             self.note_external_mark_changes(&[]);
                             self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
                             self.marks_on_disk.clear();
+                            self.prune_externally_changed_renders(&BTreeSet::new());
                             self.note_vanished_marks(&before_marks);
                             if self.marks != before_marks {
                                 self.deck_needs_sync = true;

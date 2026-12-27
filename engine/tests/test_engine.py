@@ -1301,3 +1301,89 @@ def test_lock_files_reject_symlinks_without_truncating_target(project, tmp_path)
     with pytest.raises(ProjectError):
         M.build(project)
     assert victim.read_text(encoding="utf-8") == "keep-me"
+
+
+def test_render_expect_mark_guards_lookup_and_publication(project, monkeypatch):
+    from aftertake_engine import candidates as cand_mod
+    from aftertake_engine import chain as chain_mod
+    from aftertake_engine import cli
+    from aftertake_engine.project import write_json
+
+    mark = {
+        "id": "mb",
+        "start": 0.5,
+        "end": 0.9,
+        "kind": "noise",
+        "amount": "normal",
+        "keep": ["melody", "timing"],
+        "created": "2026-12-27T00:00:00.000+00:00",
+        "updated": "2026-12-27T00:00:00.000+00:00",
+        "chain": [{"kind": "denoise", "on": True, "amount": 0.5}],
+    }
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [mark]})
+    created_item = chain_mod.render(project, "mb", expected_mark=mark)
+    orig_wav = project.root / created_item["file"]
+    assert orig_wav.exists()
+    orig_bytes = orig_wav.read_bytes()
+
+    # Mismatched expected mark (missing, duplicate, spot, amount, keep, created) fails without touching WAV.
+    for variant in ("missing", "duplicate", "spot", "amount", "keep", "created"):
+        if variant == "missing":
+            write_json(project.root / "marks.json", {"schema_version": 1, "marks": []})
+        elif variant == "duplicate":
+            write_json(project.root / "marks.json", {"schema_version": 1, "marks": [mark, dict(mark)]})
+        else:
+            changed = dict(mark)
+            if variant == "spot":
+                changed["start"] = 1.1
+                changed["end"] = 1.3
+            elif variant == "amount":
+                changed["amount"] = "hard"
+            elif variant == "keep":
+                changed["keep"] = ["melody"]
+            elif variant == "created":
+                changed["created"] = "2026-12-27T00:01:00.000+00:00"
+            write_json(project.root / "marks.json", {"schema_version": 1, "marks": [changed]})
+        with pytest.raises(ProjectError):
+            chain_mod.render(project, "mb", expected_mark=mark)
+        assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes
+
+    # Mid-render replacement before remove_candidate (all-cards-off) preserves prior WAV and candidates.json.
+    all_off = dict(mark, chain=[{"kind": "denoise", "on": False, "amount": 0.5}])
+    replacement = dict(all_off, start=1.2, end=1.4, kind="other", chain=None, created="2026-12-27T00:02:00.000+00:00")
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [all_off]})
+    real_remove = chain_mod.remove_candidate
+
+    def mutate_before_remove(proj, cid, **kw):
+        write_json(proj.root / "marks.json", {"schema_version": 1, "marks": [replacement]})
+        return real_remove(proj, cid, **kw)
+
+    monkeypatch.setattr(chain_mod, "remove_candidate", mutate_before_remove)
+    assert cli.main(["render", str(project.root), "mb", "--expect-mark", json.dumps(all_off)]) == 1
+    assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes
+    assert [c["id"] for c in project.candidates] == ["cards-mb"]
+    monkeypatch.setattr(chain_mod, "remove_candidate", real_remove)
+
+    # Mid-render replacement before add_candidate (active cards) leaves prior WAV intact and removes new temp WAV.
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [mark]})
+    before_wavs = {p.name for p in (project.root / "candidates").iterdir()}
+    real_encode = cand_mod.encode
+
+    def mutate_after_encode(samples, target, sr, **kw):
+        real_encode(samples, target, sr, **kw)
+        write_json(project.root / "marks.json", {"schema_version": 1, "marks": [replacement]})
+
+    monkeypatch.setattr(cand_mod, "encode", mutate_after_encode)
+    with pytest.raises(ProjectError):
+        chain_mod.render(project, "mb", expected_mark=mark)
+    assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes
+    assert [c["id"] for c in project.candidates] == ["cards-mb"]
+    assert {p.name for p in (project.root / "candidates").iterdir()} == before_wavs
+
+    # Default-chain mark with amount change is rejected even when chain is None.
+    default_mark = dict(mark, chain=None, amount="normal")
+    hard_mark = dict(default_mark, amount="hard")
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [hard_mark]})
+    with pytest.raises(ProjectError):
+        chain_mod.render(project, "mb", expected_mark=default_mark)
+    assert orig_wav.exists() and orig_wav.read_bytes() == orig_bytes
