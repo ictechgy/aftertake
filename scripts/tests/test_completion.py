@@ -1936,6 +1936,13 @@ class HarnessHardening(Repository):
             '$RequiredGuiSteps = @("1") + @("2", "3")\n',
             '$RequiredGuiSteps = @("1")\n$RequiredGuiSteps = @("1", "2", "3")\n',
             '$RequiredGuiSteps = @("1")\n$RequiredGuiSteps += @("2")\n',
+            '$RequiredGuiSteps = @("1", "2", "3")\n${RequiredGuiSteps} += @("10")\n',
+            '$RequiredGuiSteps = @("1", "2", "3")\n$RequiredGuiSteps[0] = "10"\n',
+            '$RequiredGuiSteps = @("1", "2", "3")\n${RequiredGuiSteps}[0] = "10"\n',
+            '$RequiredGuiSteps += @("1", "2", "3")\n',
+            '$RequiredGuiSteps[0] = "1"\n',
+            '${RequiredGuiSteps} = @("1", "2", "3")\n',
+            '$RequiredGuiSteps, $extra = @("1", "2", "3"), @("4")\n',
         ):
             self.put("scripts/qa-win-live.ps1", bad_multi)
             with self.assertRaises(ValueError):

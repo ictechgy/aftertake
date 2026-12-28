@@ -1492,9 +1492,15 @@ def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> Optional[l
     raw = text.lstrip("\ufeff")
     cleaned = _strip_ps_comments(raw, mask_strings=False)
     masked = _strip_ps_comments(raw, mask_strings=True)
-    if re.search(r"(?i)\b(?:Set-Variable|sv|set)\b[^\n]*\bRequiredGuiSteps\b", cleaned):
-        raise ValueError(f"{rel}: $RequiredGuiSteps cannot be set via Set-Variable")
-    assignments = list(re.finditer(r"(?i)\$(?:(?:script|global|local|private):)?RequiredGuiSteps\s*(?:[+\-*/%]?=(?!=)|\.(?:Add|AddRange|Insert|Clear)\s*\()", masked))
+    if re.search(r"(?i)\b(?:Set-Variable|New-Variable|Clear-Variable|Remove-Variable|Set-Item|Set-Content|sv|set|nv|clv|rv|si|sc)\b[^\n]*RequiredGuiSteps\b", cleaned):
+        raise ValueError(f"{rel}: $RequiredGuiSteps cannot be modified via variable cmdlets")
+    var_ps = r"\$(?:\{(?:(?:script|global|local|private|variable):)?RequiredGuiSteps\}|(?:(?:script|global|local|private|variable):)?RequiredGuiSteps)"
+    if re.search(rf"(?i){var_ps}\s*,[^\n;]*=(?!=)", masked):
+        raise ValueError(f"{rel}: tuple assignment to $RequiredGuiSteps is not supported")
+    assignments = list(re.finditer(
+        rf"(?i)(?P<var>{var_ps})(?P<idx>(?:\s*\[[^\]]*\])*)\s*(?:(?P<op>[+\-*/%]?=)(?!=)|\.(?:Add|AddRange|Insert|Remove|RemoveAt|Clear|Set|SetValue)\s*\()",
+        masked,
+    ))
     if not assignments:
         raise ValueError(f"{rel}: $RequiredGuiSteps declaration not found")
     if len(assignments) > 1:
@@ -1502,7 +1508,11 @@ def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> Optional[l
     assign = assignments[0]
     if not re.search(r"(?:^|[\n;])[ \t]*\Z", cleaned[:assign.start()]):
         raise ValueError(f"{rel}: $RequiredGuiSteps must be declared at statement start")
-    if not assign.group(0).rstrip().endswith("=") or assign.group(0).rstrip().endswith(("+", "-", "*", "/", "%")):
+    if assign.group("var").casefold() != "$requiredguisteps":
+        raise ValueError(f"{rel}: braced or scoped $RequiredGuiSteps declaration is not supported")
+    if assign.group("idx"):
+        raise ValueError(f"{rel}: indexed assignment to $RequiredGuiSteps is not supported")
+    if assign.group("op") != "=":
         raise ValueError(f"{rel}: $RequiredGuiSteps must use a plain '=' assignment")
     arr_open = re.match(r"[ \t]*@\(", cleaned[assign.end():])
     if arr_open is None:
