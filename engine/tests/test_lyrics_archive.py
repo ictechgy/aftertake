@@ -1130,6 +1130,209 @@ def test_r3_regressions_beat_types_raw_json_backup_probe_and_locks(tmp_path, mon
     assert [ln["text"] for ln in hr_doc["lines"]] == ["첫 줄", "둘째 줄"]
 
 
+def test_r4_regressions_beat_swift_fields_bom_attach_duration_project_limit_and_md_hr(tmp_path, monkeypatch):
+    import threading
+
+    # G1: Swift-required BeatDocument fields and optional typed sections rejected on export & replace
+    beat_proj = _make_beat_project(tmp_path, monkeypatch, "R4 Valid Beat")
+    fixture_path = Path(__file__).resolve().parents[2] / "contract" / "fixtures" / "beat.json"
+    valid_beat = json.loads(fixture_path.read_text(encoding="utf-8"))
+    round_arc = tmp_path / "r4-valid-beat.aftertake"
+    importer.export_project_archive(Project(beat_proj.root), round_arc, log=lambda *_: None)
+    round_dst = importer.import_project_archive(round_arc, slug="r4-valid-restored", log=lambda *_: None)
+    assert read_json(round_dst / "beat.json") == valid_beat
+
+    g1_cases = (
+        ("track-missing-gain", lambda d: d["tracks"][0].pop("gain_db")),
+        ("track-missing-pan", lambda d: d["tracks"][0].pop("pan")),
+        ("section-missing-mute", lambda d: d["sections"][0].pop("mute")),
+        ("mixer-null-strip", lambda d: d["mixer"].__setitem__("kick", None)),
+        ("mixer-mute-str", lambda d: d["mixer"].__setitem__("kick", {"mute": "false"})),
+        ("delay-enabled-str", lambda d: d.__setitem__("delay", {"enabled": "yes"})),
+        ("master-gain-str", lambda d: d.__setitem__("master", {"gain_db": "0"})),
+        ("automation-step-str", lambda d: d.__setitem__("automation", [{"id": "a", "target": "master", "param": "pan", "points": [{"id": "p", "step": "0", "value": 0}]}])),
+        ("audio-track-gain-str", lambda d: d.__setitem__("audio_tracks", [{"gain_db": "0"}])),
+        ("audio-clip-take-dur-str", lambda d: d.__setitem__("audio_clips", [{"takes": [{"duration_s": "5"}]}])),
+    )
+    valid_beat_bytes = (beat_proj.root / "beat.json").read_bytes()
+    for label, mutate in g1_cases:
+        broken = json.loads(json.dumps(valid_beat))
+        mutate(broken)
+        bad_beat_proj = _make_beat_project(tmp_path, monkeypatch, f"Bad {label}")
+        write_json(bad_beat_proj.root / "beat.json", broken)
+        bad_out = tmp_path / f"g1-export-{label}.aftertake"
+        bad_out.write_bytes(b"keep-g1")
+        with pytest.raises(ProjectError, match="beat.json"):
+            importer.export_project_archive(Project(bad_beat_proj.root), bad_out, log=lambda *_: None)
+        assert bad_out.read_bytes() == b"keep-g1"
+
+        bad_arc = tmp_path / f"g1-{label}.aftertake"
+        with zipfile.ZipFile(bad_arc, "w") as zf:
+            zf.writestr(importer.ARCHIVE_MANIFEST, json.dumps({"schema_version": SCHEMA_VERSION, "format": importer.ARCHIVE_FORMAT, "kind": "beat", "title": "Bad", "slug": beat_proj.root.name}))
+            zf.writestr("project.json", json.dumps({"schema_version": SCHEMA_VERSION, "kind": "beat", "title": "Bad", "slug": beat_proj.root.name}))
+            zf.writestr("beat.json", json.dumps(broken))
+        with pytest.raises(ProjectError, match="beat.json"):
+            importer.import_project_archive(bad_arc, slug=beat_proj.root.name, replace_existing=True, log=lambda *_: None)
+        assert (beat_proj.root / "beat.json").read_bytes() == valid_beat_bytes
+
+    # G2: single UTF-8 BOM stripped on both export & import; double BOM rejected; compact JSON preserved
+    bom = b"\xef\xbb\xbf"
+    bom_beat_proj = _make_beat_project(tmp_path, monkeypatch, "R4 BOM Beat")
+    compact_beat_raw = json.dumps(valid_beat, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    (bom_beat_proj.root / "beat.json").write_bytes(bom + compact_beat_raw)
+    bom_beat_arc = tmp_path / "g2-bom-beat.aftertake"
+    importer.export_project_archive(Project(bom_beat_proj.root), bom_beat_arc, log=lambda *_: None)
+    with zipfile.ZipFile(bom_beat_arc, "r") as zf:
+        archived_beat = zf.read("beat.json")
+    assert archived_beat == compact_beat_raw and archived_beat.startswith(b"{")
+    bom_beat_dst = importer.import_project_archive(bom_beat_arc, slug="g2-beat-restored", log=lambda *_: None)
+    restored_beat = (bom_beat_dst / "beat.json").read_bytes()
+    assert restored_beat == compact_beat_raw and restored_beat.startswith(b"{")
+    assert read_json(bom_beat_dst / "beat.json") == valid_beat
+
+    # G2 song: BOM on project.json, marks.json, and suno-alignment.json
+    bom_song = _make_song_project(tmp_path, monkeypatch, slug="r4-bom-song", seconds=4.0)
+    raw_proj_bytes = (bom_song.root / "project.json").read_bytes()
+    raw_marks_bytes = json.dumps({"schema_version": SCHEMA_VERSION, "marks": [{"id": "m1", "start": 0.5, "end": 1.0}]}).encode("utf-8")
+    raw_suno_bytes = json.dumps({"words": [{"word": "bom", "start_s": 0.1, "end_s": 0.4, "success": True}]}).encode("utf-8")
+    (bom_song.root / "project.json").write_bytes(bom + raw_proj_bytes)
+    (bom_song.root / "marks.json").write_bytes(bom + raw_marks_bytes)
+    (bom_song.root / "suno-alignment.json").write_bytes(bom + raw_suno_bytes)
+    bom_song_arc = tmp_path / "g2-bom-song.aftertake"
+    importer.export_project_archive(Project(bom_song.root), bom_song_arc, log=lambda *_: None)
+    with zipfile.ZipFile(bom_song_arc, "r") as zf:
+        assert not zf.read("project.json").startswith(bom)
+        assert not zf.read("marks.json").startswith(bom)
+        assert not zf.read("suno-alignment.json").startswith(bom)
+    bom_song_dst = importer.import_project_archive(bom_song_arc, slug="g2-song-restored", log=lambda *_: None)
+    assert (bom_song_dst / "marks.json").read_bytes() == raw_marks_bytes
+    assert (bom_song_dst / "suno-alignment.json").read_bytes() == raw_suno_bytes
+    assert len(Project(bom_song_dst).marks) == 1
+    assert read_json(bom_song_dst / "suno-alignment.json")["words"][0]["word"] == "bom"
+
+    # G2 external ZIP with single BOM on beat.json & marks.json
+    ext_bom_arc = tmp_path / "g2-ext-bom-beat.aftertake"
+    with zipfile.ZipFile(ext_bom_arc, "w") as zf:
+        zf.writestr(importer.ARCHIVE_MANIFEST, bom + json.dumps({"schema_version": SCHEMA_VERSION, "format": importer.ARCHIVE_FORMAT, "kind": "beat", "title": "Ext BOM", "slug": "g2-ext-beat"}).encode("utf-8"))
+        zf.writestr("project.json", bom + json.dumps({"schema_version": SCHEMA_VERSION, "kind": "beat", "title": "Ext BOM", "slug": "g2-ext-beat"}).encode("utf-8"))
+        zf.writestr("beat.json", bom + compact_beat_raw)
+        zf.writestr("marks.json", bom + raw_marks_bytes)
+    ext_bom_dst = importer.import_project_archive(ext_bom_arc, slug="g2-ext-beat", log=lambda *_: None)
+    assert (ext_bom_dst / "beat.json").read_bytes().startswith(b"{")
+    assert (ext_bom_dst / "marks.json").read_bytes().startswith(b"{")
+    assert read_json(ext_bom_dst / "beat.json") == valid_beat
+    assert len(Project(ext_bom_dst).marks) == 1
+
+    # G2 double BOM rejected on both export and import without touching existing files
+    (bom_beat_proj.root / "beat.json").write_bytes(bom + bom + compact_beat_raw)
+    bom_beat_arc.write_bytes(b"keep-g2-export")
+    with pytest.raises(ProjectError, match="beat.json"):
+        importer.export_project_archive(Project(bom_beat_proj.root), bom_beat_arc, log=lambda *_: None)
+    assert bom_beat_arc.read_bytes() == b"keep-g2-export"
+    double_bom_arc = tmp_path / "g2-double-bom.aftertake"
+    with zipfile.ZipFile(double_bom_arc, "w") as zf:
+        zf.writestr(importer.ARCHIVE_MANIFEST, json.dumps({"schema_version": SCHEMA_VERSION, "format": importer.ARCHIVE_FORMAT, "kind": "beat", "title": "DB", "slug": beat_proj.root.name}))
+        zf.writestr("project.json", json.dumps({"schema_version": SCHEMA_VERSION, "kind": "beat", "title": "DB", "slug": beat_proj.root.name}))
+        zf.writestr("beat.json", bom + bom + compact_beat_raw)
+    with pytest.raises(ProjectError, match="beat.json"):
+        importer.import_project_archive(double_bom_arc, slug=beat_proj.root.name, replace_existing=True, log=lambda *_: None)
+    assert (beat_proj.root / "beat.json").read_bytes() == valid_beat_bytes
+
+    # H1: concurrent attach_lyrics waits for .import.lock and computes times from updated 10s duration
+    h1_song = _make_song_project(tmp_path, monkeypatch, slug="r4-song", seconds=4.0)
+    h1_txt = tmp_path / "h1.txt"
+    h1_txt.write_text("첫 줄 가사\n둘째 줄 가사\n", encoding="utf-8")
+    h1_dir = tmp_path / "h1-reimport"
+    h1_dir.mkdir()
+    _make_wav(h1_dir / "ten.wav", 10.0)
+    write_json(h1_dir / "ten.lyrics.json", {"schema_version": SCHEMA_VERSION, "source": "custom", "lines": [{"text": "새 가사", "start": 0.5, "end": 1.5}]})
+    orig_write = importer.write_json
+    attach_started = threading.Event()
+    attach_done = threading.Event()
+    attach_errors: list[BaseException] = []
+    spawned = {"done": False}
+
+    def run_h1_attach():
+        attach_started.set()
+        try:
+            importer.attach_lyrics(Project(h1_song.root), h1_txt, log=lambda *_: None)
+        except BaseException as exc:  # pragma: no cover - surfaced by assert below
+            attach_errors.append(exc)
+        finally:
+            attach_done.set()
+
+    def h1_write_hook(path, data):
+        res = orig_write(path, data)
+        if Path(path) == h1_song.root / "lyrics.json" and not spawned["done"]:
+            spawned["done"] = True
+            threading.Thread(target=run_h1_attach).start()
+            attach_started.wait(timeout=2.0)
+            assert not attach_done.wait(timeout=0.2)
+        return res
+
+    monkeypatch.setattr(importer, "write_json", h1_write_hook)
+    importer.import_song(h1_dir / "ten.wav", slug="r4-song", force=True, log=lambda *_: None)
+    monkeypatch.setattr(importer, "write_json", orig_write)
+    assert attach_started.is_set() and attach_done.wait(timeout=5.0)
+    assert not attach_errors
+    assert Project(h1_song.root).meta["duration"] == pytest.approx(10.0, abs=0.2)
+    h1_lyr = read_json(h1_song.root / "lyrics.json")
+    assert h1_lyr["lines"][-1]["end"] == pytest.approx(10.0, abs=0.2)
+
+    # H2: compact project.json under 4 MiB stays bounded on slug update & re-exports cleanly
+    h2_song = _make_song_project(tmp_path, monkeypatch, slug="h2-song", seconds=2.0)
+    h2_meta = read_json(h2_song.root / "project.json")
+    h2_meta["ext"] = [{"a": 1}] * 130_000
+    h2_compact = (json.dumps(h2_meta, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    assert len(h2_compact) < importer.ARCHIVE_CORE_JSON_LIMIT
+    (h2_song.root / "project.json").write_bytes(h2_compact)
+    h2_arc = tmp_path / "h2-compact.aftertake"
+    importer.export_project_archive(Project(h2_song.root), h2_arc, log=lambda *_: None)
+    h2_dst = importer.import_project_archive(h2_arc, slug="h2-restored-longer-slug", log=lambda *_: None)
+    assert (h2_dst / "project.json").stat().st_size <= importer.ARCHIVE_CORE_JSON_LIMIT
+    h2_reexport = tmp_path / "h2-reexport.aftertake"
+    importer.export_project_archive(Project(h2_dst), h2_reexport, log=lambda *_: None)
+    assert h2_reexport.is_file()
+
+    # H2 boundary failure: compact serialization exceeding ARCHIVE_CORE_JSON_LIMIT keeps existing target intact
+    tight_slug = "h2-target-with-much-longer-slug"
+    h2_target = _make_song_project(tmp_path, monkeypatch, slug=tight_slug, seconds=2.0)
+    h2_target_proj_bytes = (h2_target.root / "project.json").read_bytes()
+    small_meta = read_json(h2_target.root / "project.json")
+    small_meta["slug"] = "h2"
+    small_meta["ext"] = [{"a": 1}] * 20
+    small_compact = (json.dumps(small_meta, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    orig_core_limit = importer.ARCHIVE_CORE_JSON_LIMIT
+    small_arc = tmp_path / "h2-small.aftertake"
+    with zipfile.ZipFile(small_arc, "w") as zf:
+        zf.writestr(importer.ARCHIVE_MANIFEST, json.dumps({"schema_version": SCHEMA_VERSION, "format": importer.ARCHIVE_FORMAT, "kind": "song", "title": "H2", "slug": "h2"}))
+        zf.writestr("project.json", small_compact)
+        zf.writestr(small_meta["audio"], (h2_target.root / small_meta["audio"]).read_bytes())
+    # Set limit just above the input size, then slug rewrite pushes size past the limit.
+    small_with_slug = dict(small_meta, slug=tight_slug)
+    slug_compact_len = len((json.dumps(small_with_slug, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+    assert len(small_compact) < slug_compact_len
+    monkeypatch.setattr(importer, "ARCHIVE_CORE_JSON_LIMIT", len(small_compact) + 1)
+    try:
+        with pytest.raises(ProjectError, match="너무 커요"):
+            importer.import_project_archive(small_arc, slug=tight_slug, replace_existing=True, log=lambda *_: None)
+        assert (h2_target.root / "project.json").read_bytes() == h2_target_proj_bytes
+    finally:
+        monkeypatch.setattr(importer, "ARCHIVE_CORE_JSON_LIMIT", orig_core_limit)
+
+    # H3: horizontal rules filtered in both Korean and English lyrics sections; broken front matter still rejected
+    ko_hr = tmp_path / "h3-ko.md"
+    ko_hr.write_text("## 가사\n첫 줄\n---\n두 번째\n", encoding="utf-8")
+    assert [ln["text"] for ln in L.parse_lyrics_file(ko_hr, 4.0)["lines"]] == ["첫 줄", "두 번째"]
+    en_hr = tmp_path / "h3-en.md"
+    en_hr.write_text("## Lyrics\nLine 1\n---\nLine 2\n***\nLine 3\n___\nLine 4\n", encoding="utf-8")
+    assert [ln["text"] for ln in L.parse_lyrics_file(en_hr, 4.0)["lines"]] == ["Line 1", "Line 2", "Line 3", "Line 4"]
+    bad_fm = tmp_path / "h3-bad-fm.md"
+    bad_fm.write_text("---\ntitle: Broken\n", encoding="utf-8")
+    with pytest.raises(L.LyricsError):
+        L.parse_lyrics_file(bad_fm, 4.0)
+
+
 def test_messages_table_covers_lyrics_and_importer_tr_calls():
     engine_dir = Path(importer.__file__).parent
     msg_tree = ast.parse((engine_dir / "messages.py").read_text(encoding="utf-8"))

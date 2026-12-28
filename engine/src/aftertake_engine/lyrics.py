@@ -663,15 +663,13 @@ def _parse_lyrics_file_detail(path: Path, duration: float, *, max_bytes: int = M
                     raise LyricsError(tr("Markdown 앞머리(---) 형식이 올바르지 않아요: {path}", path=path)) from exc
             else:
                 sec_body = _lyrics_section(norm_md)
-                if sec_body:
-                    song = Song("", sec_body)
-                else:
-                    body_lines = [
-                        ln for ln in norm_md.splitlines()
-                        if not re.match(r"^\s*#{1,6}\s+", ln)
-                        and not re.match(r"^\s*(?:---+|\*\*\*+|___+)\s*$", ln)
-                    ]
-                    song = Song("", "\n".join(body_lines))
+                raw_md_body = sec_body if sec_body else norm_md
+                body_lines = [
+                    ln for ln in raw_md_body.splitlines()
+                    if (sec_body or not re.match(r"^\s*#{1,6}\s+", ln))
+                    and not re.match(r"^\s*(?:---+|\*\*\*+|___+)\s*$", ln)
+                ]
+                song = Song("", "\n".join(body_lines))
         else:
             song = Song("", text)
         raw_lines = lyric_lines(song)
