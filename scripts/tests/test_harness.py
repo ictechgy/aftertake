@@ -84,6 +84,82 @@ class Privacy(Folder):
         for secret in ("-----BEGIN PRIVATE " + "KEY-----", "gh" + "p_" + "a1" * 18, "sk-" + "ant-" + "b2" * 20, "AK" + "IA" + "ABCDEFGHIJKLMNOP"):
             self.assertEqual(len(h.private_text("scripts/any.sh", f"x={secret}")), 1, secret)
 
+    def test_staged_secret_is_found_even_when_worktree_is_clean_or_deleted(self):
+        secret = "sk-" + "ant-" + "b2" * 20
+        self.repository(**{"README.md": "ok\n", "note.txt": f"k={secret}\n"})
+        self.git("add", "note.txt")
+        self.put("note.txt", "clean\n")
+        problems, _, _ = h.privacy(self.root)
+        self.assertFinds(problems, "note.txt (staged): holds an API key")
+        (self.root / "note.txt").unlink()
+        problems_del, _, _ = h.privacy(self.root)
+        self.assertFinds(problems_del, "note.txt (staged): holds an API key")
+
+    def test_committed_secret_removed_in_later_commit_is_found(self):
+        secret = "sk-" + "ant-" + "c3" * 20
+        self.repository(**{"README.md": "base\n"})
+        self.git("add", "README.md")
+        self.git("commit", "-q", "-m", "base")
+        base_sha = h.completion.commit_of("HEAD", self.root)
+        self.put("note.txt", f"token={secret}\n")
+        self.git("add", "note.txt")
+        self.git("commit", "-q", "-m", "add secret")
+        self.put("note.txt", "clean\n")
+        self.git("add", "note.txt")
+        self.git("commit", "-q", "-m", "overwrite secret")
+        self.git("rm", "-q", "note.txt")
+        self.git("commit", "-q", "-m", "delete note")
+        clean_sha = h.completion.commit_of("HEAD", self.root)
+        problems, _, _ = h.privacy(self.root)
+        self.assertFinds(problems, "note.txt (commit ")
+        self.assertFinds(problems, "holds an API key")
+        self.assertEqual(h.privacy(self.root, base=clean_sha)[0], [])
+        self.assertFinds(h.privacy(self.root, base=base_sha)[0], "holds an API key")
+
+    def test_committed_forbidden_file_removed_in_later_commit_is_found(self):
+        self.repository(**{"README.md": "base\n", ".gitignore": ".env\n"})
+        self.git("add", "README.md", ".gitignore")
+        self.git("commit", "-q", "-m", "base")
+        self.put(".env", "A=1\n")
+        self.git("add", "-f", ".env")
+        self.git("commit", "-q", "-m", "oops env")
+        self.git("rm", "-q", ".env")
+        self.git("commit", "-q", "-m", "remove env")
+        problems, _, _ = h.privacy(self.root)
+        self.assertFinds(problems, ".env (commit ")
+        self.assertFinds(problems, "must not be in git (secrets)")
+
+    def test_first_file_of_commit_and_root_commit_and_merge_commit_are_scanned(self):
+        secret_root = "sk-" + "ant-" + "d4" * 20
+        secret_merge = "sk-" + "ant-" + "e5" * 20
+        self.repository(**{"aaa.txt": f"root={secret_root}\n"})
+        self.git("add", "aaa.txt")
+        self.git("commit", "-q", "-m", "root with secret")
+        self.put("aaa.txt", "clean\n")
+        self.git("add", "aaa.txt")
+        self.git("commit", "-q", "-m", "clean root")
+        problems_root, _, _ = h.privacy(self.root)
+        self.assertFinds(problems_root, "aaa.txt (commit ")
+        clean_base = h.completion.commit_of("HEAD", self.root)
+        self.git("checkout", "-q", "-b", "side")
+        self.put("side.txt", "side\n")
+        self.git("add", "side.txt")
+        self.git("commit", "-q", "-m", "side")
+        self.git("checkout", "-q", "-")
+        self.put("main.txt", "main\n")
+        self.git("add", "main.txt")
+        self.git("commit", "-q", "-m", "main")
+        self.git("merge", "-q", "--no-ff", "--no-commit", "side")
+        self.put("merge_only.txt", f"m={secret_merge}\n")
+        self.git("add", "merge_only.txt")
+        self.git("commit", "-q", "-m", "merge with evil secret")
+        self.put("merge_only.txt", "clean\n")
+        self.git("add", "merge_only.txt")
+        self.git("commit", "-q", "-m", "clean merge")
+        problems_merge, _, _ = h.privacy(self.root, base=clean_base)
+        self.assertFinds(problems_merge, "merge_only.txt (commit ")
+        self.assertFinds(problems_merge, "holds an API key")
+
     def test_a_tools_folder_in_the_source_is_a_warning(self):
         self.repository(**{".gitignore": ".omc/\n", "app/Sources/.omc/state": "x"})
         problems, warnings, _ = h.privacy(self.root)

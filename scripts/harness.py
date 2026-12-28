@@ -237,14 +237,129 @@ def private_text(path: str, text: str) -> list[str]:
     return found
 
 
-def privacy(root: Path = ROOT) -> tuple[Problems, list[str], int]:
-    """Problems (in git or staged), warnings (not in git, but in the way), and how many files were read."""
+def _read_git_blobs(root: Path, shas: list[str], max_bytes: int = 8 << 20) -> dict[str, bytes]:
+    """Batch-read only git blob objects up to max_bytes."""
+    unique = list(dict.fromkeys(s for s in shas if completion.FIXED.match(s)))
+    if not unique:
+        return {}
+    req = ("\n".join(unique) + "\n").encode("ascii")
+    checked = completion.git("cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)", root=root, stdin=req)
+    wanted: list[str] = []
+    for line in checked.decode("ascii", "replace").splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[1] == "blob" and int(parts[2]) <= max_bytes:
+            wanted.append(parts[0])
+    if not wanted:
+        return {}
+    raw = completion.git("cat-file", "--batch", root=root, stdin=("\n".join(wanted) + "\n").encode("ascii"))
+    found: dict[str, bytes] = {}
+    pos = 0
+    for sha in wanted:
+        nl = raw.index(b"\n", pos)
+        hdr = raw[pos:nl].split()
+        pos = nl + 1
+        if len(hdr) >= 3 and hdr[1] == b"blob":
+            size = int(hdr[2])
+            found[sha] = raw[pos:pos + size]
+            pos += size + 1
+        else:
+            pos = raw.index(b"\n", pos) + 1 if pos < len(raw) else len(raw)
+    return found
+
+
+def _staged_text_blobs(root: Path) -> list[tuple[str, str]]:
+    """Staged regular text entries (sha, path) from the git index."""
+    try:
+        raw = completion.git("ls-files", "-s", "-z", root=root)
+    except LookupError:
+        return []
+    entries: list[tuple[str, str]] = []
+    for item in raw.split(b"\0"):
+        if not item:
+            continue
+        meta_b, sep, path_b = item.partition(b"\t")
+        if not sep:
+            continue
+        fields = meta_b.decode("ascii", "replace").split()
+        if len(fields) < 3:
+            continue
+        mode, sha = fields[0], fields[1]
+        path = path_b.decode("utf-8", "replace")
+        if mode.startswith("100") and private_path(path) is None and TEXT.search(path):
+            entries.append((sha, path))
+    return entries
+
+
+def _history_entries(root: Path, base: Optional[str] = None) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+    """Scan commit range for forbidden paths and text blobs (root, normal, and merge commits)."""
+    try:
+        head = completion.commit_of("HEAD", root)
+    except LookupError:
+        return [], []
+    if base is not None:
+        began = completion.began(completion.start_of(base, root).base, head, root)
+    elif os.environ.get("GITHUB_ACTIONS") == "true":
+        try:
+            began = completion.began(completion.start_of("auto", root).base, head, root)
+        except LookupError:
+            began = completion.EMPTY_TREE
+    else:
+        try:
+            began = completion.began(completion.commit_of("origin/main", root), head, root)
+        except LookupError:
+            began = completion.EMPTY_TREE
+    if began == head:
+        return [], []
+    span = head if began == completion.EMPTY_TREE else f"{began}..{head}"
+    raw = completion.git("log", "-m", "--raw", "--root", "--no-renames", "--no-abbrev", "-z", "--format=%x1e%H", span, "--", root=root)
+    forbidden_hits: list[tuple[str, str, str]] = []
+    seen_forbidden: set[tuple[str, str]] = set()
+    text_blobs: list[tuple[str, str, str]] = []
+    seen_blobs: set[tuple[str, str]] = set()
+    for block in raw.split(b"\x1e"):
+        if not block.strip():
+            continue
+        tokens = block.split(b"\0")
+        commit = tokens[0].decode("ascii", "replace").strip()
+        if not completion.FIXED.match(commit):
+            continue
+        short = commit[:7]
+        i = 1
+        while i + 1 < len(tokens):
+            meta = tokens[i].decode("utf-8", "replace").lstrip("\n")
+            path = tokens[i + 1].decode("utf-8", "replace")
+            i += 2
+            if not meta.startswith(":"):
+                continue
+            fields = meta[1:].split()
+            if len(fields) < 5:
+                continue
+            mode_new, sha_new, status = fields[1], fields[3], fields[4]
+            if status.startswith("D") or sha_new == "0" * 40:
+                continue
+            why = private_path(path)
+            if why is not None:
+                if (path, why) not in seen_forbidden:
+                    seen_forbidden.add((path, why))
+                    forbidden_hits.append((short, path, why))
+            elif mode_new.startswith("100") and TEXT.search(path) and (sha_new, path) not in seen_blobs:
+                seen_blobs.add((sha_new, path))
+                text_blobs.append((sha_new, path, short))
+    return forbidden_hits, text_blobs
+
+
+def privacy(root: Path = ROOT, base: Optional[str] = None) -> tuple[Problems, list[str], int]:
+    """Problems (in working tree, staged index, or commit history), warnings (not in git), and how many text objects were read."""
     problems, warnings = Problems(), []
+    reported_paths: set[tuple[str, str]] = set()
+    reported_text: set[tuple[str, str]] = set()
     tracked = sorted(set(git_files("ls-files", root=root)))                    # what is staged is in here too
     loose = git_files("ls-files", "--others", "--exclude-standard", root=root)
     for path in tracked:
         why = private_path(path)
-        problems.need(why is None, f"{path}: must not be in git ({why})")
+        if why is not None:
+            reported_paths.add((path, why))
+            problems.append(f"{path}: must not be in git ({why})")
     for path in loose:
         why = private_path(path)
         if why:
@@ -256,7 +371,31 @@ def privacy(root: Path = ROOT) -> tuple[Problems, list[str], int]:
             continue
         texts += 1
         for what in private_text(path, file.read_bytes().decode("utf-8", "replace")):
+            reported_text.add((path, what))
             problems.append(f"{path}: holds {what}")
+    staged_entries = _staged_text_blobs(root)
+    forbidden_history, history_blobs = _history_entries(root, base=base)
+    blob_cache = _read_git_blobs(root, [sha for sha, _ in staged_entries] + [sha for sha, _, _ in history_blobs])
+    for sha, path in staged_entries:
+        data = blob_cache.get(sha)
+        if data is None:
+            continue
+        for what in private_text(path, data.decode("utf-8", "replace")):
+            if (path, what) not in reported_text:
+                reported_text.add((path, what))
+                problems.append(f"{path} (staged): holds {what}")
+    for short, path, why in forbidden_history:
+        if (path, why) not in reported_paths:
+            reported_paths.add((path, why))
+            problems.append(f"{path} (commit {short}): must not be in git ({why})")
+    for sha, path, short in history_blobs:
+        data = blob_cache.get(sha)
+        if data is None:
+            continue
+        for what in private_text(path, data.decode("utf-8", "replace")):
+            if (path, what) not in reported_text:
+                reported_text.add((path, what))
+                problems.append(f"{path} (commit {short}): holds {what}")
     # An AI tool started in a source folder leaves its files there. git ignores them; a script that packs the folder may not.
     for top in ("app", "engine", "windows", "ios", "scripts", "contract"):
         stray = []
@@ -1566,7 +1705,7 @@ def tree_before(args: argparse.Namespace) -> str:
 
 
 def cmd_privacy(args: argparse.Namespace) -> int:
-    problems, warnings, texts = privacy(ROOT)
+    problems, warnings, texts = privacy(ROOT, base=getattr(args, "base", None))
     for w in warnings:
         print(f"warning: {w}")
     for p in problems:
@@ -1897,7 +2036,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")            # a Windows console's own code page has no Korean
     ap = argparse.ArgumentParser(description="AfterTake's checks, by tier.")
     sub = ap.add_subparsers(dest="command", required=True)
-    sub.add_parser("privacy-check", help="nothing private is in git, or about to be").set_defaults(run=cmd_privacy)
+    p = sub.add_parser("privacy-check", help="nothing private is in git, or about to be")
+    p.add_argument("--base", default=None, help="scan commits since this ref instead of origin/main")
+    p.set_defaults(run=cmd_privacy)
     p = sub.add_parser("tier0", help="everything that needs no build")
     p.add_argument("--evidence-out", type=Path)
     p.set_defaults(run=cmd_tier0)
