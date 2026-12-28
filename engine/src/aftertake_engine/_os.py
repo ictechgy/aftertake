@@ -134,6 +134,28 @@ def is_link(path) -> bool:
         return False
 
 
+def probe_path(path) -> str:
+    """Classify a path via ``os.lstat`` without conflating access errors with absence.
+
+    Returns ``"missing"`` ONLY on ``FileNotFoundError``, ``"link"`` for symlinks or Windows junctions,
+    ``"dir"`` for directories, ``"file"`` for regular files, ``"other"`` for special files, and
+    ``"error"`` for any other ``OSError`` (such as ``PermissionError`` or ``NotADirectoryError``) or ``ValueError``.
+    """
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, ValueError):
+        return "error"
+    if _stat_is_link(st):
+        return "link"
+    if stat.S_ISDIR(st.st_mode):
+        return "dir"
+    if stat.S_ISREG(st.st_mode):
+        return "file"
+    return "other"
+
+
 def _plain(path: str) -> str:
     """A Windows path without the `\\\\?\\` (or `\\\\?\\UNC\\`) prefix of its final-path form."""
     if path.startswith("\\\\?\\UNC\\"):

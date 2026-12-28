@@ -39,7 +39,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
-from . import _os, stems_custom
+from . import _os, messages as _messages, stems_custom
 from .messages import t as tr
 from .project import ProjectError, file_lock, now_iso, read_json, write_json
 from .stems_local import StemsCancelled
@@ -309,15 +309,25 @@ def _dir_size(path: Path) -> int:
     return total
 
 
+def _owned_receipt(runner_id: str, data: Any) -> dict[str, Any] | None:
+    """Return ``data`` only if it is a receipt dict matching ``runner_id`` and its managed ``venv_group``."""
+    spec = _RUNNERS_BY_ID.get(runner_id)
+    if spec is None or not isinstance(data, dict):
+        return None
+    if data.get("id") != runner_id or data.get("venv_group") != spec["venv_group"]:
+        return None
+    return data
+
+
 def _read_receipt(runner_id: str) -> dict[str, Any] | None:
     path = _receipt_path(runner_id)
-    if not path.is_file():
+    if _os.probe_path(path) != "file":
         return None
     try:
         data = read_json(path)
-        return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
+    return _owned_receipt(runner_id, data)
 
 
 def _path_inside(path: Path, root: Path) -> bool:
@@ -1274,13 +1284,13 @@ def _switch_journal_path(group: str) -> Path:
 
 
 def _strict_unlink(path: Path) -> bool:
-    """Return True only when ``path`` is gone after ``_os.unlink``; False on False return, OSError, or leftover."""
+    """Return True only when ``path`` is confirmed missing via ``_os.probe_path`` after ``_os.unlink``."""
     try:
         if not _os.unlink(path):
             return False
     except OSError:
         return False
-    return not path.exists() and not _os.is_link(path)
+    return _os.probe_path(path) == "missing"
 
 
 def _parse_switch_journal(group: str, data: Any) -> dict[str, Any] | None:
@@ -1350,6 +1360,8 @@ def _parse_switch_journal(group: str, data: Any) -> dict[str, Any] | None:
         return None
     if not committed and not parsed_receipts and (raw_registry is not None or backup_name is None):
         return None
+    if not committed and len(parsed_receipts) >= 1 and not parsed_receipts[0]["existed"] and raw_registry is None:
+        return None
     parsed_registry: dict[str, Any] | None = None
     if raw_registry is not None:
         if not isinstance(raw_registry, dict) or set(raw_registry.keys()) != _SWITCH_REGISTRY_KEYS:
@@ -1403,18 +1415,18 @@ def _recover_interrupted_switch_locked(group: str) -> str:
         return "none"
     try:
         vdir = _venvs_dir()
-    except ProjectError:
+    except (OSError, ProjectError):
         return "blocked"
-    if _os.is_link(vdir):
-        return "blocked"
-    if not vdir.is_dir():
+    vdir_kind = _os.probe_path(vdir)
+    if vdir_kind == "missing":
         return "none"
+    if vdir_kind != "dir":
+        return "blocked"
     journal_p = _switch_journal_path(group)
-    if _os.is_link(journal_p):
-        return "blocked"
-    if not journal_p.exists():
+    jkind = _os.probe_path(journal_p)
+    if jkind == "missing":
         return "none"
-    if not journal_p.is_file():
+    if jkind != "file":
         return "blocked"
     try:
         raw = read_json(journal_p)
@@ -1429,9 +1441,9 @@ def _recover_interrupted_switch_locked(group: str) -> str:
     bak = (vdir / backup_name) if backup_name is not None else None
     venv_dir = vdir / group
     if bak is not None:
-        if _os.is_link(bak) or _os.is_link(venv_dir):
+        if _os.probe_path(bak) not in ("dir", "missing"):
             return "blocked"
-        if bak.exists() and not bak.is_dir():
+        if _os.probe_path(venv_dir) in ("link", "error"):
             return "blocked"
 
     receipts = parsed["receipts"]
@@ -1439,28 +1451,31 @@ def _recover_interrupted_switch_locked(group: str) -> str:
     if receipts:
         try:
             rdir = _receipts_dir()
-        except ProjectError:
+        except (OSError, ProjectError):
             return "blocked"
-        if _os.is_link(rdir):
+        rdir_kind = _os.probe_path(rdir)
+        if rdir_kind not in ("dir", "missing"):
+            return "blocked"
+        if rdir_kind == "missing" and not parsed["committed"] and any(item["existed"] for item in receipts):
             return "blocked"
         for item in receipts:
             target_p = rdir / f"{item['runner_id']}.json"
-            if _os.is_link(target_p):
+            target_kind = _os.probe_path(target_p)
+            if target_kind not in ("file", "missing"):
                 return "blocked"
             if item["existed"]:
                 pre_p = rdir / item["pre_name"]
-                if _os.is_link(pre_p):
+                pre_kind = _os.probe_path(pre_p)
+                if pre_kind not in ("file", "missing"):
                     return "blocked"
-                if pre_p.exists() and not pre_p.is_file():
-                    return "blocked"
-                if pre_p.is_file():
+                if pre_kind == "file":
                     try:
                         if _sha256_file(pre_p) != item["pre_sha256"]:
                             return "blocked"
                     except OSError:
                         return "blocked"
                 elif not parsed["committed"]:
-                    if not target_p.is_file():
+                    if target_kind != "file":
                         return "blocked"
                     try:
                         if _sha256_file(target_p) != item["pre_sha256"]:
@@ -1482,13 +1497,12 @@ def _recover_interrupted_switch_locked(group: str) -> str:
         prior_rec: dict[str, Any] | None = None
         if primary_rcpt["existed"]:
             pre_primary = rdir / primary_rcpt["pre_name"]
-            prior_src = pre_primary if pre_primary.is_file() else (rdir / f"{primary_rid}.json")
+            prior_src = pre_primary if _os.probe_path(pre_primary) == "file" else (rdir / f"{primary_rid}.json")
             try:
                 loaded = read_json(prior_src)
             except (OSError, ValueError):
                 loaded = None
-            if isinstance(loaded, dict) and loaded.get("id") == primary_rid and loaded.get("venv_group") == group:
-                prior_rec = loaded
+            prior_rec = _owned_receipt(primary_rid, loaded)
         if reg_prev is not None:
             if not primary_rcpt["existed"] or prior_rec is None:
                 return "blocked"
@@ -1499,13 +1513,23 @@ def _recover_interrupted_switch_locked(group: str) -> str:
                 or reg_prev["id"] != prior_reg_id
                 or reg_expected["id"] != prior_reg_id
                 or str(reg_prev.get("executable") or "").strip() != prior_exe
+                or {**reg_prev, "executable": want_exe} != reg_expected
             ):
                 return "blocked"
         else:
             if reg_expected["id"] not in _candidate_registered_ids(primary_rid, prior_rec):
                 return "blocked"
+            want_ckpt: Path | None = None
+            if primary_spec["kind"] == "deformer":
+                try:
+                    want_ckpt = _checkpoints_dir() / primary_spec["checkpoint"][0]
+                except (OSError, ProjectError):
+                    return "blocked"
+            allowed_names = {primary_spec["name"], *_messages.TABLE.get(primary_spec["name"], {}).values()}
             if (
-                reg_expected.get("commercial_cleared") is not False
+                reg_expected.get("name") not in allowed_names
+                or reg_expected.get("args") != _default_args(primary_spec, want_ckpt)
+                or reg_expected.get("commercial_cleared") is not False
                 or reg_expected.get("terms_url") != primary_spec["terms_url"]
                 or reg_expected.get("sample_locked") != primary_spec["sample_locked"]
                 or reg_expected.get("timeout_seconds") != int(primary_spec.get("default_timeout_seconds", stems_custom.DEFAULT_TIMEOUT))
@@ -1517,16 +1541,22 @@ def _recover_interrupted_switch_locked(group: str) -> str:
             for item in receipts:
                 if item["existed"]:
                     pre_p = rdir / item["pre_name"]
-                    if pre_p.exists() and not _strict_unlink(pre_p):
+                    pk = _os.probe_path(pre_p)
+                    if pk == "error" or (pk != "missing" and not _strict_unlink(pre_p)):
                         return "blocked"
-        if bak is not None and bak.is_dir():
-            try:
-                _os.remove_tree(bak)
-            except OSError:
+        if bak is not None:
+            bk = _os.probe_path(bak)
+            if bk == "dir":
+                try:
+                    _os.remove_tree(bak)
+                except OSError:
+                    return "blocked"
+                if _os.probe_path(bak) != "missing":
+                    return "blocked"
+            elif bk != "missing":
                 return "blocked"
-            if bak.exists() or _os.is_link(bak):
-                return "blocked"
-        if journal_p.exists() and not _strict_unlink(journal_p):
+        jk = _os.probe_path(journal_p)
+        if jk == "error" or (jk != "missing" and not _strict_unlink(journal_p)):
             return "blocked"
         return "recovered"
 
@@ -1536,15 +1566,20 @@ def _recover_interrupted_switch_locked(group: str) -> str:
             target_p = rdir / f"{item['runner_id']}.json"
             if item["existed"]:
                 pre_p = rdir / item["pre_name"]
-                if pre_p.is_file():
+                pk = _os.probe_path(pre_p)
+                if pk == "file":
                     try:
                         _os.replace(pre_p, target_p)
                     except OSError:
                         return "blocked"
-                    if pre_p.exists() or not target_p.is_file():
+                    if _os.probe_path(pre_p) != "missing" or _os.probe_path(target_p) != "file":
                         return "blocked"
-            elif target_p.exists() and not _strict_unlink(target_p):
-                return "blocked"
+                elif pk != "missing":
+                    return "blocked"
+            else:
+                tk = _os.probe_path(target_p)
+                if tk == "error" or (tk != "missing" and not _strict_unlink(target_p)):
+                    return "blocked"
 
     if reg is not None:
         try:
@@ -1552,21 +1587,30 @@ def _recover_interrupted_switch_locked(group: str) -> str:
         except (OSError, ProjectError):
             return "blocked"
 
-    if bak is not None and bak.is_dir():
-        try:
-            if venv_dir.is_dir():
-                _os.remove_tree(venv_dir)
-                if venv_dir.exists() or _os.is_link(venv_dir):
+    if bak is not None:
+        bk = _os.probe_path(bak)
+        if bk == "dir":
+            vk = _os.probe_path(venv_dir)
+            try:
+                if vk == "dir":
+                    _os.remove_tree(venv_dir)
+                    if _os.probe_path(venv_dir) != "missing":
+                        return "blocked"
+                elif vk in ("file", "other"):
+                    if not _strict_unlink(venv_dir):
+                        return "blocked"
+                elif vk != "missing":
                     return "blocked"
-            elif venv_dir.exists() and not _strict_unlink(venv_dir):
+                _os.rename(bak, venv_dir)
+            except OSError:
                 return "blocked"
-            _os.rename(bak, venv_dir)
-        except OSError:
-            return "blocked"
-        if bak.exists() or not venv_dir.is_dir():
+            if _os.probe_path(bak) != "missing" or _os.probe_path(venv_dir) != "dir":
+                return "blocked"
+        elif bk != "missing":
             return "blocked"
 
-    if journal_p.exists() and not _strict_unlink(journal_p):
+    jk = _os.probe_path(journal_p)
+    if jk == "error" or (jk != "missing" and not _strict_unlink(journal_p)):
         return "blocked"
     return "recovered"
 
@@ -1578,13 +1622,14 @@ def recover_interrupted_runner_switches() -> dict[str, str]:
         vdir = _venvs_dir()
     except (OSError, ProjectError):
         return blocked_all_switch_statuses()
-    if _os.is_link(vdir):
-        return blocked_all_switch_statuses()
-    if not vdir.is_dir():
+    vdir_kind = _os.probe_path(vdir)
+    if vdir_kind == "missing":
         return {g: "none" for g in groups}
+    if vdir_kind != "dir":
+        return blocked_all_switch_statuses()
     pending = [
         g for g in groups
-        if _switch_journal_path(g).exists() or _os.is_link(_switch_journal_path(g))
+        if _os.probe_path(_switch_journal_path(g)) != "missing"
     ]
     if not pending:
         return {g: "none" for g in groups}
@@ -1617,12 +1662,15 @@ def assert_runner_not_blocked_by_switch(
             if rid in _MANAGED_RUNNER_IDS_BY_GROUP[group]:
                 raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
             for mrid in _MANAGED_RUNNER_IDS_BY_GROUP[group]:
-                rec = _read_receipt(mrid)
+                try:
+                    rec = _read_receipt(mrid)
+                except (OSError, ProjectError):
+                    continue
                 if isinstance(rec, dict) and str(rec.get("registered_id") or "").strip().lower() == rid:
                     raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
             try:
                 jp = _switch_journal_path(group)
-                if not _os.is_link(jp) and jp.is_file():
+                if _os.probe_path(jp) == "file":
                     jdata = read_json(jp)
                     if isinstance(jdata, dict) and isinstance(jdata.get("registry"), dict):
                         jreg = jdata["registry"]
@@ -1630,8 +1678,9 @@ def assert_runner_not_blocked_by_switch(
                             ent = jreg.get(key)
                             if isinstance(ent, dict) and str(ent.get("id") or "").strip().lower() == rid:
                                 raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError, ProjectError) as exc:
+                if str(exc) == tr(_SWITCH_BLOCKED_MSG, group=group):
+                    raise
         return
 
     exe_candidates = [e.strip() for e in (executable, resolved_executable) if e and e.strip()]
@@ -1648,7 +1697,7 @@ def assert_runner_not_blocked_by_switch(
                     raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
         try:
             jp = _switch_journal_path(group)
-            if not _os.is_link(jp) and jp.is_file():
+            if _os.probe_path(jp) == "file":
                 jdata = read_json(jp)
                 if isinstance(jdata, dict) and isinstance(jdata.get("registry"), dict):
                     jreg = jdata["registry"]
@@ -1660,10 +1709,14 @@ def assert_runner_not_blocked_by_switch(
                             and str(ent.get("executable") or "").strip() in exe_candidates
                         ):
                             raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError, ProjectError) as exc:
+            if str(exc) == tr(_SWITCH_BLOCKED_MSG, group=group):
+                raise
         for mrid in _MANAGED_RUNNER_IDS_BY_GROUP[group]:
-            rec = _read_receipt(mrid)
+            try:
+                rec = _read_receipt(mrid)
+            except (OSError, ProjectError):
+                continue
             if (
                 isinstance(rec, dict)
                 and str(rec.get("registered_id") or "").strip().lower() == rid
@@ -2046,7 +2099,7 @@ def install_managed_runner(
                     _ensure_no_symlink(venv_dir)
                     backup_name = f".{spec['venv_group']}.bak-{tx_pid}-{tx_id}"
                     candidate_bak = venv_dir.with_name(backup_name)
-                    if candidate_bak.exists() or _os.is_link(candidate_bak):
+                    if _os.probe_path(candidate_bak) != "missing":
                         raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=spec["venv_group"]))
                     write_json(journal_p, {
                         "schema_version": _SWITCH_JOURNAL_SCHEMA,
@@ -2169,9 +2222,12 @@ def install_managed_runner(
             rdir.mkdir(parents=True, exist_ok=True)
             _ensure_no_symlink(receipt_p)
             receipt_entries: list[dict[str, Any]] = []
-            if receipt_p.is_file():
+            rec_kind = _os.probe_path(receipt_p)
+            if rec_kind not in ("file", "missing"):
+                raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=spec["venv_group"]))
+            if rec_kind == "file":
                 pre_primary = receipt_p.with_name(f".{rid}.json.pre-{tx_pid}-{tx_id}.tmp")
-                if pre_primary.exists() or _os.is_link(pre_primary):
+                if _os.probe_path(pre_primary) != "missing":
                     raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=spec["venv_group"]))
                 shutil.copy2(receipt_p, pre_primary)
                 pre_files.append(pre_primary)
@@ -2194,15 +2250,15 @@ def install_managed_runner(
                     if sib_rid == rid:
                         continue
                     sib = _receipt_path(sib_rid)
-                    if _os.is_link(sib) or not sib.is_file():
+                    if _os.probe_path(sib) != "file":
                         continue
                     try:
                         sib_data = read_json(sib)
                     except (OSError, ValueError):
                         continue
-                    if isinstance(sib_data, dict) and sib_data.get("venv_group") == spec["venv_group"]:
+                    if _owned_receipt(sib_rid, sib_data) is not None:
                         pre_sib = sib.with_name(f".{sib_rid}.json.pre-{tx_pid}-{tx_id}.tmp")
-                        if pre_sib.exists() or _os.is_link(pre_sib):
+                        if _os.probe_path(pre_sib) != "missing":
                             raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=spec["venv_group"]))
                         shutil.copy2(sib, pre_sib)
                         pre_files.append(pre_sib)

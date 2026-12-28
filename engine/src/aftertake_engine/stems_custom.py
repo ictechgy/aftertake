@@ -972,24 +972,24 @@ def run_custom_stem_runner(
         assert_runner_not_blocked_by_switch(switch_statuses, runner_id, runner_missing=True)
         raise
     raw_exe = str(runner["executable"]).strip()
-    resolved_exe: str | None = None
-    if raw_exe and "/" not in raw_exe and "\\" not in raw_exe and not Path(raw_exe).expanduser().is_absolute():
-        found = shutil.which(raw_exe)
-        if found:
-            resolved_exe = str(Path(found).resolve(strict=False))
-    assert_runner_not_blocked_by_switch(
-        switch_statuses,
-        runner["id"],
-        executable=raw_exe,
-        resolved_executable=resolved_exe,
-    )
+    assert_runner_not_blocked_by_switch(switch_statuses, runner["id"], executable=raw_exe)
     sl_mode = runner["sample_locked"]
     if sample_locked_override is not None:
         sl_mode = str(sample_locked_override).strip().lower()
         if sl_mode not in SAMPLE_LOCKED_MODES:
             raise ProjectError(tr("sample_locked는 auto, require 또는 off여야 해요: {value}", value=sl_mode))
 
-    exe = resolve_executable(runner["executable"])
+    try:
+        exe = resolve_executable(raw_exe)
+    except ProjectError:
+        assert_runner_not_blocked_by_switch(switch_statuses, runner["id"], executable=raw_exe)
+        raise
+    assert_runner_not_blocked_by_switch(
+        switch_statuses,
+        runner["id"],
+        executable=raw_exe,
+        resolved_executable=str(exe),
+    )
     audio_path = project.audio_path
     before_sha = stems._audio_sha256(audio_path)
     meta = project.meta
