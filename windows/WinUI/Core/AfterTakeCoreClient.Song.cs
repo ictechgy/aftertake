@@ -61,9 +61,10 @@ public sealed partial class AfterTakeCoreClient
 
     public void MoveMark(string id, double start) => Command(new { type = "MoveMark", id, start });
 
-    public void BeginMarkDrag(string id) => Command(new { type = "BeginMarkDrag", id });
+    public bool BeginMarkDrag(string id, double? expectedStart = null, double? expectedEnd = null) =>
+        Command(new { type = "BeginMarkDrag", id, expected_start = expectedStart, expected_end = expectedEnd })["started"]?.GetValue<bool>() == true;
 
-    public void EndMarkDrag(string id) => Command(new { type = "EndMarkDrag", id });
+    public void EndMarkDrag(string id, bool cancel = false) => Command(new { type = "EndMarkDrag", id, cancel });
 
     public void SetMarkTiming(string id, double start, double end) => Command(new { type = "SetMarkTiming", id, start, end });
 

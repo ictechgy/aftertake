@@ -264,7 +264,7 @@ public sealed partial class MainWindow
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(box, name);
         int opened = _projectVersion;
-        box.ValueChanged += async (sender, e) =>
+        box.ValueChanged += (sender, e) =>
         {
             if (opened != _projectVersion) return;
             if (_blockingCommand || _disposed) { sender.Value = value; return; }
@@ -274,27 +274,21 @@ public sealed partial class MainWindow
                 double prev = value;
                 double next = e.NewValue;
                 value = next;
-                try
+                _ = Safe(async () =>
                 {
-                    await ChangeSong(() => set(next));
-                }
-                catch (CoreException ex)
-                {
-                    value = prev;
-                    if (opened == _projectVersion) sender.Value = prev;
-                    await RefreshStateAsync();
-                    if (onRefused?.Invoke(ex) == true) return;
-                    _status = EngineJobs.ErrorMessage(ex);
-                    await Alert("AfterTake", _status);
-                }
-                catch (Exception ex)
-                {
-                    value = prev;
-                    if (opened == _projectVersion) sender.Value = prev;
-                    App.LogCrash("MainWindow.Number", ex, ex.Message);
-                    _status = EngineJobs.ErrorMessage(ex);
-                    await Alert("AfterTake", _status);
-                }
+                    try
+                    {
+                        await ChangeSong(() => set(next));
+                    }
+                    catch (Exception ex)
+                    {
+                        value = prev;
+                        if (opened == _projectVersion) sender.Value = prev;
+                        await RefreshStateAsync();
+                        if (ex is CoreException ce && onRefused?.Invoke(ce) == true) return;
+                        throw;
+                    }
+                });
             }
         };
         return box;
@@ -420,7 +414,7 @@ public sealed partial class MainWindow
             up.IsEnabled = idx > 0;
             var down = MenuItem(T("아래로 이동"), () => ChangeSong(() => _core.BeatMoveSection(id, 1)));
             down.IsEnabled = idx < sections.Length - 1;
-            var dup = MenuItem(T("구간 복제"), () => ChangeSong(() => SelectDuplicatedSection(_core.BeatDuplicateSection(id))));
+            var dup = MenuItem(T("구간 복제"), () => DuplicateSectionAsync(id));
             dup.IsEnabled = sections.Length < 32;
             var remove = MenuItem(T("구간 삭제"), () => ChangeSong(() => _core.BeatRemoveSection(id)));
             remove.IsEnabled = sections.Length > 1;
@@ -440,6 +434,19 @@ public sealed partial class MainWindow
         panel.Children.Add(MenuButton(T("구간 추가"), menu));
         return panel;
     }
+
+    private Task DuplicateSectionAsync(string id) => Safe(async () =>
+    {
+        try
+        {
+            await ChangeSong(() => SelectDuplicatedSection(_core.BeatDuplicateSection(id)));
+        }
+        catch (CoreException ex) when (ex.Code == "invalid_argument" && ex.Message.Contains("128 MIDI clips", StringComparison.Ordinal))
+        {
+            await RefreshStateAsync();
+            Notify(T("MIDI 클립은 최대 %lld개까지 넣을 수 있어요", 128), T("구간 복제"), InfoBarSeverity.Warning);
+        }
+    });
 
     private void SelectDuplicatedSection(JsonObject reply)
     {
@@ -534,7 +541,7 @@ public sealed partial class MainWindow
         moveUp.IsEnabled = secIdx > 0;
         var moveDown = SymbolButton("\uE74B", T("아래로 이동"), () => _ = BeatEditAsync(() => _core.BeatMoveSection(sectionId, 1)));
         moveDown.IsEnabled = secIdx >= 0 && secIdx < allSections.Length - 1;
-        var duplicate = SymbolButton("\uE8C8", T("구간 복제"), () => _ = BeatEditAsync(() => SelectDuplicatedSection(_core.BeatDuplicateSection(sectionId))));
+        var duplicate = SymbolButton("\uE8C8", T("구간 복제"), () => _ = DuplicateSectionAsync(sectionId));
         duplicate.IsEnabled = allSections.Length < 32;
         panel.Children.Add(Horizontal(Row(8, nameBox, Field(T("마디"), barsBox), moveUp, moveDown, duplicate, before, bar, after)));
 

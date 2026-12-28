@@ -387,6 +387,15 @@ impl BeatApp {
         if self.doc.sections.len() >= 32 {
             return Err(invalid("a Beat supports at most 32 sections"));
         }
+        let orig_start = section_start_bar(&self.doc.sections, orig_idx);
+        let orig_bars = self.doc.sections[orig_idx].bars.max(1);
+        let orig_end = orig_start + orig_bars;
+        if let Some(clips) = self.doc.clips.as_deref() {
+            let to_clone = clips.iter().filter(|c| c.start_bar >= orig_start && c.start_bar < orig_end).count();
+            if clips.len() + to_clone > 128 {
+                return Err(invalid("a Beat supports at most 128 MIDI clips"));
+            }
+        }
         let mut serial = 1;
         while self.doc.sections.iter().any(|section| section.id == format!("section-{serial}")) { serial += 1; }
         let new_id = format!("section-{serial}");
@@ -502,7 +511,7 @@ impl BeatApp {
                 let sec_start = section_start_bar(&self.doc.sections, orig_idx);
                 let new_end = sec_start + clamped;
                 let old_end = sec_start + old_bars;
-                if self.doc.clips.as_deref().unwrap_or_default().iter().any(|c| c.start_bar >= new_end && c.start_bar < old_end) {
+                if self.doc.clips.as_deref().unwrap_or_default().iter().any(|c| c.start_bar >= new_end && c.start_bar < old_end && !c.notes.is_empty()) {
                     return Err(invalid("section_shrink_clips_in_removed_bars"));
                 }
             }
@@ -519,8 +528,15 @@ impl BeatApp {
                 if delta != 0 {
                     let sec_start = section_start_bar(&d.sections, idx);
                     let sec_end = sec_start + old_bars;
+                    let new_end = sec_start + clamped;
                     d.sections[idx].bars = clamped;
-                    shift_clips(&mut d.clips, sec_end, delta, sec_start + clamped);
+                    if delta < 0 {
+                        if let Some(mut clips) = d.clips.take() {
+                            clips.retain(|c| !(c.start_bar >= new_end && c.start_bar < sec_end && c.notes.is_empty()));
+                            d.clips = (!clips.is_empty()).then_some(clips);
+                        }
+                    }
+                    shift_clips(&mut d.clips, sec_end, delta, new_end);
                 }
             }
             if let Some(pb) = pattern_bars {
@@ -1169,7 +1185,12 @@ mod tests {
             extra: BTreeMap::new(),
         }).collect());
         temp2.persist().unwrap();
-        let (_, cap_cloned) = temp2.duplicate_section(&sec0).unwrap();
+        let err = temp2.duplicate_section(&sec0).unwrap_err();
+        assert!(err.to_string().contains("128 MIDI clips"));
+        assert_eq!(temp2.doc.sections.len(), 1);
+        assert_eq!(temp2.doc.clips.as_ref().unwrap().len(), 128);
+        let empty_sec = temp2.add_section(Some("Empty".into()), Some(2), None).unwrap();
+        let (_, cap_cloned) = temp2.duplicate_section(&empty_sec).unwrap();
         assert!(cap_cloned.is_empty());
         assert_eq!(temp2.doc.clips.as_ref().unwrap().len(), 128);
     }
@@ -1209,13 +1230,18 @@ mod tests {
         assert!(single.set_section(&only, None, Some(4), None, None).is_err());
         assert_eq!(single.doc.sections[0].bars, 8);
 
-        // Removing the clip in removed bars allows shrinking safely and preserves clip-in-b at bar 4.
+        // Emptying the clip in removed bars allows shrinking safely, prunes the empty clip (undoable), and preserves clip-in-b at bar 4.
         app.set_midi_note(Some("clip-kept".into()), inst, note("n4"), Some(2)).unwrap();
-        app.doc.clips.as_mut().unwrap().retain(|c| c.id != "clip-in-removed");
-        app.persist().unwrap();
+        app.remove_midi_note("clip-in-removed", "n1").unwrap();
         app.set_section(&s0, None, Some(4), None, None).unwrap();
+        assert!(app.doc.clips.as_ref().unwrap().iter().all(|c| c.id != "clip-in-removed"));
         assert_eq!(app.doc.clips.as_ref().unwrap().iter().find(|c| c.id == "clip-kept").unwrap().start_bar, 2);
         assert_eq!(app.doc.clips.as_ref().unwrap().iter().find(|c| c.id == "clip-in-b").unwrap().start_bar, 4);
+        assert!(app.undo_once().unwrap());
+        assert_eq!(app.doc.sections[0].bars, 8);
+        assert!(app.doc.clips.as_ref().unwrap().iter().any(|c| c.id == "clip-in-removed"));
+        assert_eq!(app.doc.clips.as_ref().unwrap().iter().find(|c| c.id == "clip-in-b").unwrap().start_bar, 8);
+        assert!(app.redo_once().unwrap());
         app.remove_section(&s1).unwrap();
         let kept = app.doc.clips.as_ref().unwrap();
         assert_eq!(kept.len(), 1);

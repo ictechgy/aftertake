@@ -790,7 +790,8 @@ internal static partial class Program
 
                 JsonObject origMark = song["marks"]!.AsArray().OfType<JsonObject>().First(x => x["id"]!.GetValue<string>() == simId);
                 double origStart = origMark["start"]!.GetValue<double>(), origEnd = origMark["end"]!.GetValue<double>();
-                core.BeginMarkDrag(simId);
+                Check(!core.BeginMarkDrag(simId, origStart + 0.5, origEnd), "BeginMarkDrag rejects mismatched UI baseline");
+                Check(core.BeginMarkDrag(simId, origStart, origEnd), "BeginMarkDrag accepts matching baseline");
                 core.SetMarkTiming(simId, origStart + 0.02, origEnd + 0.03);
                 core.SetMarkTiming(simId, origStart + 0.05, origEnd + 0.06);
                 core.EndMarkDrag(simId);
@@ -798,6 +799,16 @@ internal static partial class Program
                 JsonObject revertedMark = core.GetAppState()["marks"]!.AsArray().OfType<JsonObject>().First(x => x["id"]!.GetValue<string>() == simId);
                 Check(Math.Abs(revertedMark["start"]!.GetValue<double>() - origStart) < 1e-6
                       && Math.Abs(revertedMark["end"]!.GetValue<double>() - origEnd) < 1e-6, "mark timing returns to original span in one undo step");
+                string? undoBeforeCancel = core.GetAppState()["undo"]?.ToJsonString();
+                Check(core.BeginMarkDrag(simId, origStart, origEnd), "BeginMarkDrag starts cancel check");
+                core.SetMarkTiming(simId, origStart + 0.04, origEnd + 0.04);
+                core.EndMarkDrag(simId, cancel: true);
+                JsonObject afterCancel = core.GetAppState();
+                JsonObject cancelledMark = afterCancel["marks"]!.AsArray().OfType<JsonObject>().First(x => x["id"]!.GetValue<string>() == simId);
+                Check(Math.Abs(cancelledMark["start"]!.GetValue<double>() - origStart) < 1e-6
+                      && Math.Abs(cancelledMark["end"]!.GetValue<double>() - origEnd) < 1e-6
+                      && afterCancel["undo"]?.ToJsonString() == undoBeforeCancel,
+                      "EndMarkDrag(cancel: true) restores original span without adding an undo step");
 
                 string[] noteKeys = (song["note_keys"] as JsonArray)?.Select(k => k!.GetValue<string>()).ToArray() ?? [];
                 core.SetNoteWords(noteKeys.Where(k => !k.Contains('%')).ToDictionary(k => k, k => "word"));
@@ -882,11 +893,16 @@ internal static partial class Program
             Check(core.BeatRedo(), "Beat redo reapplies BeatMoveSection");
             core.BeatMoveSection(dupSec, 1);
             string lead = core.BeatAddInstrument("Lead", "lead")["id"]!.GetValue<string>();
-            core.BeatSetMidiNote("clip-new", lead, "note-1", 60, 3, 2, startBar: 5);
+            var secBars = (core.GetBeatState()["beat"]!["sections"] as JsonArray)!
+                .OfType<JsonObject>()
+                .Select(s => (Id: s["id"]!.GetValue<string>(), Bars: s["bars"]!.GetValue<int>()))
+                .ToArray();
+            int clipStart = (BeatGrid.SectionStart(secBars, second) ?? throw new InvalidOperationException("missing second section")) + 1;
+            core.BeatSetMidiNote("clip-new", lead, "note-1", 60, 3, 2, startBar: clipStart);
             JsonNode Clip() => core.GetBeatState()["beat"]!["clips"]!.AsArray().Single(c => c!["id"]!.GetValue<string>() == "clip-new")!;
-            Check(!string.IsNullOrEmpty(second) && Clip()["start_bar"]!.GetValue<int>() == 5 && Clip()["notes"]![0]!["step"]!.GetValue<double>() == 3, "a new clip begins where its first note was put");
+            Check(!string.IsNullOrEmpty(second) && Clip()["start_bar"]!.GetValue<int>() == clipStart && Clip()["notes"]![0]!["step"]!.GetValue<double>() == 3, "a new clip begins where its first note was put");
             core.BeatSetMidiNote("clip-new", lead, "note-2", 62, 5, 2, startBar: 0);
-            Check(Clip()["start_bar"]!.GetValue<int>() == 5 && Clip()["notes"]!.AsArray().Count == 2, "a clip that is there stays where it is");
+            Check(Clip()["start_bar"]!.GetValue<int>() == clipStart && Clip()["notes"]!.AsArray().Count == 2, "a clip that is there stays where it is");
             JsonObject dupWithClip = core.BeatDuplicateSection(second);
             string? mappedClipId = dupWithClip["cloned_clips"]?["clip-new"]?.GetValue<string>();
             Check(!string.IsNullOrEmpty(mappedClipId) && mappedClipId != "clip-new"

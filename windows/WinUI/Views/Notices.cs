@@ -34,16 +34,17 @@ public sealed partial class MainWindow
 
     /// <summary>A bar at the top of the window: nothing waits for it. A failure stays until it is closed, anything
     /// else goes after a few seconds.</summary>
-    public void Notify(string message, string? title = null, InfoBarSeverity severity = InfoBarSeverity.Error)
+    public void Notify(string message, string? title = null, InfoBarSeverity severity = InfoBarSeverity.Error, string? replaceKey = null)
     {
         if (_disposed) return;
-        // The same words again (a device that fails on every press) are one bar.
+        string tag = replaceKey ?? message;
+        // The same words (or same keyed notice slot) are one bar.
         for (int i = _notices.Children.Count - 1; i >= 0; i--)
-            if (_notices.Children[i] is Border { Tag: string shown } && shown == message) _notices.Children.RemoveAt(i);
+            if (_notices.Children[i] is Border { Tag: string shown } && shown == tag) _notices.Children.RemoveAt(i);
         while (_notices.Children.Count >= 3) _notices.Children.RemoveAt(0);
         var bar = new InfoBar { IsOpen = true, Severity = severity, Message = message, Title = title == message ? "" : title ?? "" };
         // The severity's own ground lets what is under it through.
-        var ground = new Border { Child = bar, Tag = message, Background = Ui.Brush("AfterTakeSurfaceBrush"), CornerRadius = Ui.Radius("AfterTakeRadiusControl") };
+        var ground = new Border { Child = bar, Tag = tag, Background = Ui.Brush("AfterTakeSurfaceBrush"), CornerRadius = Ui.Radius("AfterTakeRadiusControl") };
         bar.Closed += (_, _) => _notices.Children.Remove(ground);
         _notices.Children.Add(ground);
         if (severity is InfoBarSeverity.Error or InfoBarSeverity.Warning) return;

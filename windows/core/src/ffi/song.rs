@@ -68,8 +68,18 @@ pub enum SongCommand {
     /// A drag: `start` is where its start is now (its span is kept). Between BeginMarkDrag and EndMarkDrag
     /// the moves are one undo step.
     MoveMark { id: String, start: f64 },
-    BeginMarkDrag { id: String },
-    EndMarkDrag { id: String },
+    BeginMarkDrag {
+        id: String,
+        #[serde(default)]
+        expected_start: Option<f64>,
+        #[serde(default)]
+        expected_end: Option<f64>,
+    },
+    EndMarkDrag {
+        id: String,
+        #[serde(default)]
+        cancel: bool,
+    },
     SetMarkTiming { id: String, start: f64, end: f64 },
     /// The open marker by `delta` seconds; with `edge` ("start" or "end") only that edge.
     NudgeMark {
@@ -406,12 +416,20 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             app.move_mark(&id, finite("start", start)?, deck);
             json!({})
         }
-        C::BeginMarkDrag { id } => {
-            app.begin_mark_drag(&id);
-            json!({})
+        C::BeginMarkDrag { id, expected_start, expected_end } => {
+            let expected = match (expected_start, expected_end) {
+                (Some(s), Some(e)) => Some((finite("expected_start", s)?, finite("expected_end", e)?)),
+                (None, None) => None,
+                _ => return Err(invalid("BeginMarkDrag requires both expected_start and expected_end when either is provided")),
+            };
+            json!({"started": app.begin_mark_drag_checked(&id, expected)})
         }
-        C::EndMarkDrag { id } => {
-            app.end_mark_drag(&id);
+        C::EndMarkDrag { id, cancel } => {
+            if cancel {
+                app.cancel_mark_drag(&id, deck);
+            } else {
+                app.end_mark_drag(&id);
+            }
             app.sync_deck(deck);
             json!({})
         }

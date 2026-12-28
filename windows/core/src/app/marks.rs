@@ -709,7 +709,19 @@ impl SongApp {
                 return;
             }
             Some(true) => true,
-            None => false,
+            None => {
+                let epoch_before = self.mark_external_epoch(id);
+                self.reconcile_marks_from_disk();
+                if self.marks_unreadable
+                    || id_counts(&self.marks).get(id) != Some(&1)
+                    || self.mark_external_epoch(id) != epoch_before
+                {
+                    self.push_mark_to_deck(deck);
+                    self.apply_band(deck);
+                    return;
+                }
+                false
+            }
         };
         let d = self.duration();
         self.update_mark_inner(id, dragging, |m| {
@@ -724,31 +736,60 @@ impl SongApp {
     }
 
     /// A drag on the timeline begins: the marker's place, epoch, and stale state are kept, so the whole drag is one undo step.
-    pub fn begin_mark_drag(&mut self, id: &str) {
+    pub fn begin_mark_drag(&mut self, id: &str) -> bool {
+        self.begin_mark_drag_checked(id, None)
+    }
+
+    /// Starts a drag only when `marks.json` is readable, `id` is unique, and (if provided) the current timing matches the UI baseline.
+    pub fn begin_mark_drag_checked(&mut self, id: &str, expected: Option<(f64, f64)>) -> bool {
         if self.mark_drag_start.contains_key(id) {
-            return;
+            return false;
         }
         self.reconcile_marks_from_disk();
         if self.marks_unreadable || id_counts(&self.marks).get(id) != Some(&1) {
-            return;
+            return false;
         }
-        if let Some(m) = self.mark(id).cloned() {
-            let drag = super::ActiveMarkDrag {
-                start: m.start,
-                end: m.end,
-                epoch_before: self.mark_external_epoch(id),
-                was_stale: self.stale_chosen_marks.contains(id),
-                orig_chosen: m.chosen_candidate_id,
-                orig_fmin: m.fmin,
-                orig_fmax: m.fmax,
-                orig_chain: m.chain,
-                orig_harmonics: m.harmonics,
-                orig_stem: m.stem,
-                non_drag_mutated: false,
-                invalidated: false,
-            };
-            self.mark_drag_start.insert(id.to_string(), drag);
+        let Some(m) = self.mark(id).cloned() else { return false };
+        if let Some((exp_s, exp_e)) = expected {
+            if !exp_s.is_finite()
+                || !exp_e.is_finite()
+                || (m.start - exp_s).abs() > 1e-6
+                || (m.end - exp_e).abs() > 1e-6
+            {
+                return false;
+            }
         }
+        let drag = super::ActiveMarkDrag {
+            start: m.start,
+            end: m.end,
+            epoch_before: self.mark_external_epoch(id),
+            was_stale: self.stale_chosen_marks.contains(id),
+            orig_chosen: m.chosen_candidate_id,
+            orig_fmin: m.fmin,
+            orig_fmax: m.fmax,
+            orig_chain: m.chain,
+            orig_harmonics: m.harmonics,
+            orig_stem: m.stem,
+            non_drag_mutated: false,
+            invalidated: false,
+        };
+        self.mark_drag_start.insert(id.to_string(), drag);
+        true
+    }
+
+    /// Cancels an active drag using the core's approved baseline snapshot (never writes if invalidated by an external/concurrent edit).
+    pub fn cancel_mark_drag(&mut self, id: &str, deck: &mut dyn Deck) {
+        if self.active_drag_state(id) == Some(true) {
+            if let Some(drag) = self.mark_drag_start.get(id).cloned() {
+                self.update_mark_inner(id, true, |m| {
+                    m.start = drag.start;
+                    m.end = drag.end;
+                });
+                self.push_mark_to_deck(deck);
+                self.apply_band(deck);
+            }
+        }
+        self.end_mark_drag(id);
     }
 
     /// The drag ended: one "마커 이동" step back to where it began (none if it did not move, was cancelled, or changed externally).
@@ -840,7 +881,16 @@ impl SongApp {
                     return;
                 }
                 Some(true) => true,
-                None => false,
+                None => {
+                    let epoch_before = self.mark_external_epoch(id);
+                    self.reconcile_marks_from_disk();
+                    if self.marks_unreadable || self.mark_external_epoch(id) != epoch_before {
+                        self.push_mark_to_deck(deck);
+                        self.apply_band(deck);
+                        return;
+                    }
+                    false
+                }
             };
             if id_counts(&self.marks).get(id) != Some(&1) {
                 self.push_mark_to_deck(deck);

@@ -1619,12 +1619,21 @@ internal sealed class TimelineCanvas
             {
                 if (!dm.Active)
                 {
+                    if (!_core.BeginMarkDrag(dm.Id, dm.OrigStart, dm.OrigEnd))
+                    {
+                        _dragMark = null;
+                        _dragging = false;
+                        _dragZone = DragZone.None;
+                        if (_pointer is { } ptr) _canvas?.ReleasePointerCapture(ptr);
+                        _pointer = null;
+                        _ = _host.RefreshStateAsync();
+                        return;
+                    }
                     if (Read().Selected != dm.Id)
                     {
                         _core.SelectMark(dm.Id, seek: false);
                         _host.SelectMark(dm.Id);
                     }
-                    _core.BeginMarkDrag(dm.Id);
                     dm = dm with { Active = true };
                 }
                 var (nextStart, nextEnd) = TimelineMath.ComputeMarkDrag(dm.OrigStart, dm.OrigEnd, dm.Edge, dm.Grab, _dragEnd, _duration);
@@ -1675,8 +1684,7 @@ internal sealed class TimelineCanvas
         {
             try
             {
-                _core.SetMarkTiming(dm.Id, dm.OrigStart, dm.OrigEnd);
-                _core.EndMarkDrag(dm.Id);
+                _core.EndMarkDrag(dm.Id, cancel: true);
                 _ = _host.RefreshStateAsync();
             }
             catch (CoreException) { }

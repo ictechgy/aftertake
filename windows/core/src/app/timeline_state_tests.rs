@@ -191,6 +191,7 @@ fn analyze_beats_tracks_state_dedups_and_reloads_tempo() {
     model.app.beats_finished(true, false, "", &mut model.deck);
     assert!(!model.app.analyzing_beats());
     assert_eq!(state(&model)["tempo"]["bpm"], json!(120.0));
+    assert_eq!(state(&model)["tempo"]["bar_count"], json!(2));
     assert_eq!(status_key(&model), Some("박자 분석: %.0f BPM, 마디 %d개"));
 
     // Cancelled and failed outcomes both clear flag.

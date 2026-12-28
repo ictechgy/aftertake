@@ -2457,6 +2457,69 @@ fn mark_drag_cancel_restores_non_stale_card_fix_without_clearing_preexisting_sta
 }
 
 #[test]
+fn begin_mark_drag_checked_and_cancel_reject_pre_begin_external_edit_and_duplicate_ids() {
+    // 1. Pre-begin external edit: BeginMarkDrag rejects stale UI baseline and leaves disk/undo untouched.
+    let d1 = make_project("drag-checked-pre-begin-ext");
+    write_marks5(&d1, &[("m1", 0.4, 0.8, "open", None)]);
+    let mut m1 = Model::new();
+    m1.open(&d1);
+    let mut disk = saved_marks(&d1);
+    disk.marks[0].start = 0.75;
+    disk.marks[0].end = 0.95;
+    d1.write("marks.json", &serde_json::to_string(&disk).unwrap());
+    assert!(!m1.app.begin_mark_drag_checked("m1", Some((0.4, 0.8))));
+    assert!(!m1.app.can_undo());
+    close(m1.app.mark("m1").unwrap().start, 0.75, 1e-6);
+    close(saved_marks(&d1).marks[0].start, 0.75, 1e-6);
+
+    // 2. Duplicate IDs: checked Begin rejects and raw MoveMark leaves both entries intact.
+    let d2 = make_project("drag-checked-dup-id");
+    write_marks5(&d2, &[("m1", 0.4, 0.8, "open", None)]);
+    let mut m2 = Model::new();
+    m2.open(&d2);
+    let mut dup_disk = saved_marks(&d2);
+    let mut copy = dup_disk.marks[0].clone();
+    copy.start = 0.75;
+    copy.end = 0.95;
+    dup_disk.marks.push(copy);
+    d2.write("marks.json", &serde_json::to_string(&dup_disk).unwrap());
+    assert!(!m2.app.begin_mark_drag_checked("m1", Some((0.4, 0.8))));
+    m2.app.move_mark("m1", 0.2, &mut m2.deck);
+    assert!(!m2.app.can_undo());
+    let after = saved_marks(&d2);
+    assert_eq!(after.marks.len(), 2);
+    close(after.marks[0].start, 0.4, 1e-6);
+    close(after.marks[1].start, 0.75, 1e-6);
+
+    // 3. cancel_mark_drag restores non-stale card fix without undo, and ignores writes after mid-drag external edit.
+    let mark = r#"{"id":"m1","start":0.4,"end":0.8,"fmin":800,"fmax":2500,"stem":"vocals","harmonics":"partials","kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"resolved","chosen_candidate_id":"cards-m1","created":"","updated":""}"#;
+    let record = r#","rendered_mark":{"start":0.4,"end":0.8,"fmin":800.0,"fmax":2500.0,"stem":"vocals","harmonics":"partials"}"#;
+    let d3 = make_project("drag-cancel-core-snapshot");
+    write_rendered_card(&d3, mark, record, "[0.2,0.9]");
+    let mut m3 = Model::new();
+    m3.open(&d3);
+    assert!(m3.app.begin_mark_drag_checked("m1", Some((0.4, 0.8))));
+    m3.app.set_mark_timing("m1", 0.3, 0.8, &mut m3.deck);
+    assert!(m3.app.stale_chosen_marks().contains("m1"));
+    m3.app.cancel_mark_drag("m1", &mut m3.deck);
+    assert!(!m3.app.can_undo());
+    close(m3.app.mark("m1").unwrap().start, 0.4, 1e-6);
+    close(m3.app.mark("m1").unwrap().end, 0.8, 1e-6);
+    assert!(m3.app.stale_chosen_marks().is_empty());
+
+    assert!(m3.app.begin_mark_drag_checked("m1", Some((0.4, 0.8))));
+    m3.app.set_mark_timing("m1", 0.3, 0.8, &mut m3.deck);
+    let mut ext3 = saved_marks(&d3);
+    ext3.marks[0].start = 0.75;
+    ext3.marks[0].end = 0.95;
+    d3.write("marks.json", &serde_json::to_string(&ext3).unwrap());
+    m3.app.cancel_mark_drag("m1", &mut m3.deck);
+    assert!(!m3.app.can_undo());
+    close(m3.app.mark("m1").unwrap().start, 0.75, 1e-6);
+    close(saved_marks(&d3).marks[0].start, 0.75, 1e-6);
+}
+
+#[test]
 fn ai_import_undo_preserves_externally_replaced_marker_with_same_id() {
     let d = make_project("r4-p1-03-ai-undo");
     write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None)]);

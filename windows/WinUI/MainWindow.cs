@@ -76,7 +76,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private Border? _meterR;
     private string _status = "AfterTake";
     private long? _importJob, _exportJob, _codecJob, _previewMasterJob;
-    private int _previewMasterProjectVersion, _exportJobProjectVersion;
+    private int _previewMasterProjectVersion, _exportJobProjectVersion, _importJobProjectVersion;
     private string? _exportedFolder;
     private bool _opening;
     private static readonly bool PhoneLinkAvailable = false;
@@ -102,6 +102,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private long? _beatsJobId;
     private int _beatsJobProjectVersion;
     private int _pendingBeatsNoticeVersion;
+    private int _lyricsNoticeSerial;
     private DispatcherQueueTimer? _checkupDismissTimer;
     private long? _stemsJobId;
     private int _stemsJobProjectVersion;
@@ -440,17 +441,19 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             if (job is not null && job == _importJob)
             {
                 _importJob = null;
-                RefreshLibrary();
+                if (_projectDir is null) RefreshLibrary();
                 if (!success)
                 {
                     if (!cancelled) Notify(EngineJobs.Says(ev), Strings.T("곡을 가져오지 못했어요"));
+                    return Task.FromResult(_projectDir is not null);
                 }
-                else if (ResultFolder(ev) is string folder)
+                if (ResultFolder(ev) is string folder)
                 {
-                    if (_projectDir is null && !_opening && !_disposed) _ = OpenProjectAsync(folder);
+                    if (_projectVersion == _importJobProjectVersion && !_opening && !_disposed) _ = OpenProjectAsync(folder);
+                    return Task.FromResult(false);
                 }
-                else Notify(Strings.T("가져온 프로젝트 폴더를 찾지 못했어요. 곡 목록에서 다시 열어 주세요."), Strings.T("곡을 가져오지 못했어요"));
-                return Task.FromResult(false);
+                Notify(Strings.T("가져온 프로젝트 폴더를 찾지 못했어요. 곡 목록에서 다시 열어 주세요."), Strings.T("곡을 가져오지 못했어요"));
+                return Task.FromResult(_projectDir is not null);
             }
             if (job is not null && job == _codecJob)
             {
@@ -520,7 +523,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 _pendingBeatsNoticeVersion = 0;
                 if (state["tempo"]?["bpm"]?.GetValue<double>() is double bpm)
                 {
-                    int bars = (state["tempo"]?["bars"] as JsonArray)?.Count ?? 0;
+                    int bars = state["tempo"]?["bar_count"]?.GetValue<int>() ?? 0;
                     Notify(Strings.T("박자 분석: %.0f BPM, 마디 %d개", bpm, bars), severity: InfoBarSeverity.Success);
                 }
                 else
@@ -592,16 +595,22 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private async Task NudgeLyricsAsync(double delta)
     {
         if (_viewKind != WorkbenchView.Song || _projectDir is null) return;
+        int version = _projectVersion;
+        int serial = ++_lyricsNoticeSerial;
         double offset = 0;
         await ChangeSong(() => offset = _core.NudgeLyrics(delta));
-        Notify(Strings.T("가사 오프셋 %+.2f초", offset), severity: InfoBarSeverity.Informational);
+        if (!_disposed && version == _projectVersion && serial == _lyricsNoticeSerial)
+            Notify(Strings.T("가사 오프셋 %+.2f초", offset), severity: InfoBarSeverity.Informational, replaceKey: "lyrics_offset");
     }
 
     private async Task ResetLyricsOffsetAsync()
     {
         if (_viewKind != WorkbenchView.Song || _projectDir is null) return;
+        int version = _projectVersion;
+        int serial = ++_lyricsNoticeSerial;
         await ChangeSong(() => _core.ResetLyricsOffset());
-        Notify(Strings.T("가사 오프셋 %+.2f초", 0.0), severity: InfoBarSeverity.Informational);
+        if (!_disposed && version == _projectVersion && serial == _lyricsNoticeSerial)
+            Notify(Strings.T("가사 오프셋 %+.2f초", 0.0), severity: InfoBarSeverity.Informational, replaceKey: "lyrics_offset");
     }
 
     private async Task AnalyzeBeatsAsync(bool force = false)
@@ -895,29 +904,29 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private async Task ImportFileAsync()
     {
-        if (_importJob != null || _opening) return;
+        if (_importJob != null || _opening || _jobs.Busy) return;
         var picker = new FileOpenPicker();
         foreach (string type in DropPlan.AudioTypes.Append(".zip").Concat(DropPlan.MidiTypes)) picker.FileTypeFilter.Add(type);
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         var files = await picker.PickMultipleFilesAsync();
-        if (files is null || files.Count == 0 || _disposed || _importJob != null || _opening) return;
+        if (files is null || files.Count == 0 || _disposed || _importJob != null || _opening || _jobs.Busy) return;
         await TakeInAsync(files.Select(f => (f.Path, false)).ToArray(), allowCloseCurrent: true);
     }
 
     private async Task ImportFolderAsync()
     {
-        if (_importJob != null || _opening) return;
+        if (_importJob != null || _opening || _jobs.Busy) return;
         var picker = new FolderPicker();
         picker.FileTypeFilter.Add("*");
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        if (await picker.PickSingleFolderAsync() is { } folder && _importJob == null && !_opening && !_disposed)
+        if (await picker.PickSingleFolderAsync() is { } folder && _importJob == null && !_opening && !_jobs.Busy && !_disposed)
             await TakeInAsync([(folder.Path, true)]);
     }
 
     /// <summary>What was picked or dropped, looked at as a whole: one song starts, anything else is said and left alone.</summary>
     private async Task TakeInAsync(IReadOnlyList<(string Path, bool Folder)> items, bool allowCloseCurrent = false)
     {
-        if (_importJob != null || _opening || (!allowCloseCurrent && _projectDir != null)) return;
+        if (_importJob != null || _opening || _jobs.Busy || (!allowCloseCurrent && _projectDir != null)) return;
         if (items.Any(i => string.IsNullOrEmpty(i.Path)))
         {
             await Alert(Strings.T("가져올 수 없는 파일이에요"), Strings.T("일부 파일의 경로를 읽지 못했어요. 다시 놓아 주세요."));
@@ -928,11 +937,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         {
             case DropAction.OpenProject: await OpenProjectAsync(plan.Paths[0]); break;
             case DropAction.Import:
-                if (_projectDir != null)
-                {
-                    await CloseProjectAsync();
-                    if (_disposed || _projectDir != null || _importJob != null || _opening) return;
-                }
                 ImportPaths(plan.Paths);
                 break;
             case DropAction.Nothing: break;
@@ -954,9 +958,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         var job = _core.Command(new { type = "RunEngine", args = new[] { "import", "--json", "--" }.Concat(paths).ToArray() });
         _importJob = EngineJobs.JobOf(job);
+        _importJobProjectVersion = _projectVersion;
         _jobs.Begin(Strings.T("오디오 가져오는 중…"));
         _jobs.Track(_importJob);
-        ShowLibrary();
+        if (_projectDir is null) ShowLibrary();
+        else if (IsBeatProject) ShowBeatWorkbench();
+        else UpdateFooter();
     }
 
     private static string? ResultFolder(JsonObject ev)
