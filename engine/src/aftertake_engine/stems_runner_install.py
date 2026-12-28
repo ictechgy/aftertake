@@ -1213,6 +1213,57 @@ def _runner_pypi_spec(spec: dict[str, Any], accel: dict[str, Any]) -> str:
     return str(spec["pypi_spec"])
 
 
+def _detect_venv_torch_accel(uv: Path, venv_py: Path, env: dict[str, str]) -> str | None:
+    """Inspect the installed ``torch`` version in ``venv_py``; returns ``"cuda"``, ``"cpu"``, or ``None``."""
+    freeze = _capture([str(uv), "pip", "freeze", "--python", str(venv_py)], env)
+    if not freeze:
+        return None
+    for line in freeze.splitlines():
+        name, sep, version = line.strip().partition("==")
+        if sep and name.lower() == "torch" and version:
+            return "cuda" if "+cu" in version.lower() else "cpu"
+    return None
+
+
+def _sweep_stale_venv_backups(venvs_dir: Path, group: str) -> None:
+    if _os.is_link(venvs_dir) or not venvs_dir.is_dir():
+        return
+    prefix = f".{group}.bak-"
+    try:
+        entries = list(venvs_dir.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.name.startswith(prefix) or _os.is_link(entry):
+            continue
+        pid_raw = entry.name[len(prefix):]
+        try:
+            pid = int(pid_raw)
+        except ValueError:
+            pid = 0
+        if pid > 0 and pid != os.getpid() and _os.pid_alive(pid):
+            continue
+        if entry.is_dir():
+            try:
+                _os.remove_tree(entry)
+            except OSError:
+                pass
+
+
+def _candidate_registered_ids(rid: str, receipt: dict[str, Any] | None) -> list[str]:
+    candidates: list[str] = []
+    prior = str(receipt.get("registered_id") or "").strip().lower() if isinstance(receipt, dict) else ""
+    if prior and stems_custom.RUNNER_ID_RE.match(prior):
+        candidates.append(prior)
+    if rid not in candidates:
+        candidates.append(rid)
+    base = f"managed-{rid}"[:56]
+    if base not in candidates:
+        candidates.append(base)
+    candidates.extend(f"{base}-{n}" for n in range(2, 100) if f"{base}-{n}" not in candidates)
+    return candidates
+
+
 def _group_accelerators(group: str) -> set[str]:
     """Return normalized installed accelerators recorded by readable receipts sharing ``group``."""
     accels: set[str] = set()
@@ -1526,109 +1577,127 @@ def install_managed_runner(
         _ensure_no_symlink(exe_path)
         exclude = ["--exclude-newer", PYPI_EXCLUDE_NEWER]
 
+        prior = _read_receipt(rid)
         prior_accels = _group_accelerators(spec["venv_group"])
         target_accel = accel["accelerator"]
-        needs_venv_rebuild = bool(
-            venv_dir.is_dir()
-            and (
-                (target_accel == "cuda" and any(a != "cuda" for a in prior_accels))
-                or (target_accel != "cuda" and "cuda" in prior_accels)
-            )
-        )
-        if not venv_py.is_file() or needs_venv_rebuild:
-            # missing, half-made, or crossing the CPU <-> CUDA wheel boundary: recreate from scratch
-            log(tr("격리 가상환경 만드는 중… ({group})", group=spec["venv_group"]))
-            venv_dir.parent.mkdir(parents=True, exist_ok=True)
-            if venv_dir.is_dir():
-                _os.remove_tree(venv_dir)
-            _run_streaming(
-                [str(uv), "venv", "--clear", "--python", RUNNER_PYTHON, "--python-preference", "only-managed",
-                 str(venv_dir)],
-                env=env,
-                log=log,
-                cancel_check=cancel_check,
-            )
+        actual_accel = _detect_venv_torch_accel(uv, venv_py, env) if (venv_dir.is_dir() and venv_py.is_file()) else None
+        if venv_dir.is_dir() and venv_py.is_file():
+            if actual_accel is not None:
+                needs_venv_rebuild = (target_accel == "cuda") != (actual_accel == "cuda")
+            else:
+                needs_venv_rebuild = bool(
+                    (target_accel == "cuda" and (not prior_accels or any(a != "cuda" for a in prior_accels)))
+                    or (target_accel != "cuda" and "cuda" in prior_accels)
+                )
+        else:
+            needs_venv_rebuild = False
+        venv_recreated = (not venv_py.is_file()) or needs_venv_rebuild
 
-        ckpt_path: Path | None = None
-        ckpt_sha: str | None = None
-        package_spec = _runner_pypi_spec(spec, accel) if spec["kind"] != "deformer" else f"DeFormer@{DEFORMER_COMMIT}"
-        if spec["kind"] == "deformer":
-            if not exe_path.is_file():
-                log(tr("DeFormer 공식 소스 내려받는 중…"))
-                with tempfile.TemporaryDirectory(prefix="aftertake-deformer-", ignore_cleanup_errors=True) as tmp_s:
-                    tmp_dir = Path(tmp_s)
-                    archive = tmp_dir / "deformer.tar.gz"
-                    _download_verified(
-                        DEFORMER_ARCHIVE_URL,
-                        archive,
-                        expected_sha256=DEFORMER_ARCHIVE_SHA256,
-                        max_bytes=_MAX_DEFORMER_SRC_BYTES,
-                        log=log,
-                        cancel_check=cancel_check,
-                    )
-                    extracted = _safe_extract_tar(archive, tmp_dir / "src")
-                    roots = [p for p in extracted.iterdir() if p.is_dir()]
-                    if len(roots) != 1 or not (roots[0] / "pyproject.toml").is_file():
-                        raise ProjectError(tr("DeFormer 소스 압축 구조가 예상과 달라요."))
-                    log(tr("DeFormer 패키지 설치 중… (PyTorch 포함으로 몇 분 걸릴 수 있어요)"))
-                    _run_streaming(
-                        [str(uv), "pip", "install", "--python", str(venv_py), *exclude, *torch_flags, str(roots[0])],
-                        env=env,
-                        log=log,
-                        cancel_check=cancel_check,
-                    )
-            ckpt_name, ckpt_sha = spec["checkpoint"]
-            ckpt_dir = _checkpoints_dir()
-            ckpt_dir.mkdir(parents=True, exist_ok=True)
-            ckpt_path = ckpt_dir / ckpt_name
-            _ensure_no_symlink(ckpt_path)
-            if ckpt_path.is_file() and _sha256_file(ckpt_path, cancel_check) != ckpt_sha:
-                log(tr("체크포인트 무결성이 맞지 않아 다시 내려받아요: {name}", name=ckpt_name))
-                _remove_file(ckpt_path)
-            if not ckpt_path.is_file():
-                url = f"https://huggingface.co/{DEFORMER_HF_REPO}/resolve/{DEFORMER_HF_REV}/{ckpt_name}"
-                log(tr("DeFormer 체크포인트 내려받는 중… ({name})", name=ckpt_name))
-                _download_verified(
-                    url,
-                    ckpt_path,
-                    expected_sha256=ckpt_sha,
+        _sweep_stale_venv_backups(venv_dir.parent, spec["venv_group"])
+        backup_venv: Path | None = None
+        committed_registered: dict[str, Any] | None = None
+        committed_preserved = False
+        prior_receipt_bytes: bytes | None = None
+        receipt_p = _receipt_path(rid)
+        sibling_snapshots: list[tuple[Path, bytes]] = []
+        wrote_receipts = False
+
+        try:
+            if venv_recreated:
+                log(tr("격리 가상환경 만드는 중… ({group})", group=spec["venv_group"]))
+                venv_dir.parent.mkdir(parents=True, exist_ok=True)
+                if venv_dir.exists() or _os.is_link(venv_dir):
+                    candidate_bak = venv_dir.with_name(f".{spec['venv_group']}.bak-{os.getpid()}")
+                    if candidate_bak.exists():
+                        _os.remove_tree(candidate_bak)
+                    _os.rename(venv_dir, candidate_bak)
+                    backup_venv = candidate_bak
+                _run_streaming(
+                    [str(uv), "venv", "--clear", "--python", RUNNER_PYTHON, "--python-preference", "only-managed",
+                     str(venv_dir)],
+                    env=env,
                     log=log,
                     cancel_check=cancel_check,
                 )
-            lic_path = ckpt_dir / "DeFormer-LICENSE"
-            if not lic_path.exists():
-                try:
-                    lic_url = f"https://huggingface.co/{DEFORMER_HF_REPO}/resolve/{DEFORMER_HF_REV}/LICENSE"
-                    _download_verified(lic_url, lic_path, max_bytes=2 * 1024 * 1024, log=lambda _: None, cancel_check=cancel_check)
-                except (urllib.error.URLError, OSError, ProjectError):
-                    pass
-        else:
-            log(tr("{name} 설치 중… (몇 분 걸릴 수 있어요)", name=shown_name))
-            _run_streaming(
-                [str(uv), "pip", "install", "--python", str(venv_py), *exclude, *torch_flags, package_spec],
-                env=env,
-                log=log,
-                cancel_check=cancel_check,
-            )
 
-        _ensure_no_symlink(venv_dir)
-        _ensure_no_symlink(exe_path)
-        if not exe_path.is_file():
-            raise ProjectError(tr("설치는 끝났지만 실행 파일을 찾지 못했어요: {path}", path=exe_path))
-        resolved = _resolved_versions(uv, venv_py, env)
+            ckpt_path: Path | None = None
+            ckpt_sha: str | None = None
+            package_spec = _runner_pypi_spec(spec, accel) if spec["kind"] != "deformer" else f"DeFormer@{DEFORMER_COMMIT}"
+            if spec["kind"] == "deformer":
+                if not exe_path.is_file():
+                    log(tr("DeFormer 공식 소스 내려받는 중…"))
+                    with tempfile.TemporaryDirectory(prefix="aftertake-deformer-", ignore_cleanup_errors=True) as tmp_s:
+                        tmp_dir = Path(tmp_s)
+                        archive = tmp_dir / "deformer.tar.gz"
+                        _download_verified(
+                            DEFORMER_ARCHIVE_URL,
+                            archive,
+                            expected_sha256=DEFORMER_ARCHIVE_SHA256,
+                            max_bytes=_MAX_DEFORMER_SRC_BYTES,
+                            log=log,
+                            cancel_check=cancel_check,
+                        )
+                        extracted = _safe_extract_tar(archive, tmp_dir / "src")
+                        roots = [p for p in extracted.iterdir() if p.is_dir()]
+                        if len(roots) != 1 or not (roots[0] / "pyproject.toml").is_file():
+                            raise ProjectError(tr("DeFormer 소스 압축 구조가 예상과 달라요."))
+                        log(tr("DeFormer 패키지 설치 중… (PyTorch 포함으로 몇 분 걸릴 수 있어요)"))
+                        _run_streaming(
+                            [str(uv), "pip", "install", "--python", str(venv_py), *exclude, *torch_flags, str(roots[0])],
+                            env=env,
+                            log=log,
+                            cancel_check=cancel_check,
+                        )
+                ckpt_name, ckpt_sha = spec["checkpoint"]
+                ckpt_dir = _checkpoints_dir()
+                ckpt_dir.mkdir(parents=True, exist_ok=True)
+                ckpt_path = ckpt_dir / ckpt_name
+                _ensure_no_symlink(ckpt_path)
+                if ckpt_path.is_file() and _sha256_file(ckpt_path, cancel_check) != ckpt_sha:
+                    log(tr("체크포인트 무결성이 맞지 않아 다시 내려받아요: {name}", name=ckpt_name))
+                    _remove_file(ckpt_path)
+                if not ckpt_path.is_file():
+                    url = f"https://huggingface.co/{DEFORMER_HF_REPO}/resolve/{DEFORMER_HF_REV}/{ckpt_name}"
+                    log(tr("DeFormer 체크포인트 내려받는 중… ({name})", name=ckpt_name))
+                    _download_verified(
+                        url,
+                        ckpt_path,
+                        expected_sha256=ckpt_sha,
+                        log=log,
+                        cancel_check=cancel_check,
+                    )
+                lic_path = ckpt_dir / "DeFormer-LICENSE"
+                if not lic_path.exists():
+                    try:
+                        lic_url = f"https://huggingface.co/{DEFORMER_HF_REPO}/resolve/{DEFORMER_HF_REV}/LICENSE"
+                        _download_verified(lic_url, lic_path, max_bytes=2 * 1024 * 1024, log=lambda _: None, cancel_check=cancel_check)
+                    except (urllib.error.URLError, OSError, ProjectError):
+                        pass
+            else:
+                log(tr("{name} 설치 중… (몇 분 걸릴 수 있어요)", name=shown_name))
+                _run_streaming(
+                    [str(uv), "pip", "install", "--python", str(venv_py), *exclude, *torch_flags, package_spec],
+                    env=env,
+                    log=log,
+                    cancel_check=cancel_check,
+                )
 
-        args = _default_args(spec, ckpt_path)
-        prior = _read_receipt(rid)
-        registry = _registry_by_id()
-        registered_id = _choose_registered_id(rid, prior, registry)
-        if registered_id != rid and rid in registry:
-            log(tr("직접 등록한 러너 ‘{id}’는 그대로 두고 ‘{new}’로 등록해요.", id=rid, new=registered_id))
-        # the last moment a cancel stops the install: past here the registry entry and the receipt are written
-        # together (a SIGTERM waits for both), so neither is ever left without the other
-        _check_cancel(cancel_check)
-        with _os.defer_terminate():
-            registered = stems_custom.upsert_runner({
-                "id": registered_id,
+            _ensure_no_symlink(venv_dir)
+            _ensure_no_symlink(exe_path)
+            if not exe_path.is_file():
+                raise ProjectError(tr("설치는 끝났지만 실행 파일을 찾지 못했어요: {path}", path=exe_path))
+            resolved = _resolved_versions(uv, venv_py, env)
+            pkgs = resolved.get("packages") if isinstance(resolved.get("packages"), dict) else {}
+            torch_ver = pkgs.get("torch")
+            if torch_ver is not None:
+                is_cuda_torch = "+cu" in str(torch_ver).lower()
+                if (target_accel == "cuda") != is_cuda_torch:
+                    raise ProjectError(
+                        tr("CUDA 가속 PyTorch 패키지를 확인하지 못했어요 ({ver}). 네트워크 상태를 확인한 뒤 다시 시도해 주세요.", ver=torch_ver)
+                    )
+
+            args = _default_args(spec, ckpt_path)
+            default_raw = {
                 "name": shown_name,
                 "executable": str(exe_path),
                 "args": args,
@@ -1636,44 +1705,118 @@ def install_managed_runner(
                 "terms_url": spec["terms_url"],
                 "commercial_cleared": False,
                 "timeout_seconds": int(spec.get("default_timeout_seconds", stems_custom.DEFAULT_TIMEOUT)),
-            })
-            receipt = {
-                "schema_version": 1,
-                "id": rid,
-                "registered_id": registered["id"],
-                "venv_group": spec["venv_group"],
-                "executable": str(exe_path),
-                "checkpoint_path": str(ckpt_path) if ckpt_path is not None else None,
-                "checkpoint_sha256": ckpt_sha,
-                "source_commit": DEFORMER_COMMIT if spec["kind"] == "deformer" else None,
-                "hf_revision": DEFORMER_HF_REV if spec["kind"] == "deformer" else None,
-                "package_spec": package_spec,
-                "accelerator": accel["accelerator"],
-                "cuda_tag": accel["cuda_tag"],
-                "gpu_name": accel["gpu_name"],
-                "exclude_newer": PYPI_EXCLUDE_NEWER,
-                "python_request": RUNNER_PYTHON,
-                "uv_pinned": UV_VERSION,
-                **resolved,
-                "accepted_terms": True,
-                "accepted_noncommercial": bool(accept_noncommercial) if spec["non_commercial_only"] else False,
-                "installed_at": now_iso(),
             }
-            _receipts_dir().mkdir(parents=True, exist_ok=True)
-            write_json(_receipt_path(rid), receipt)
-            if needs_venv_rebuild:
-                for sib in _receipts_dir().glob("*.json"):
-                    if sib.stem == rid or _os.is_link(sib):
+            candidate_ids = _candidate_registered_ids(rid, prior)
+            prior_reg_id = str(prior.get("registered_id") or rid).strip().lower() if isinstance(prior, dict) else None
+            prior_exe = str(prior.get("executable") or "").strip() if isinstance(prior, dict) else None
+
+            if not _os.is_link(receipt_p) and receipt_p.is_file():
+                prior_receipt_bytes = receipt_p.read_bytes()
+            rdir = _receipts_dir()
+            if venv_recreated and rdir.is_dir():
+                for sib in rdir.glob("*.json"):
+                    if sib.stem == rid or _os.is_link(sib) or not sib.is_file():
                         continue
                     try:
+                        sib_raw = sib.read_bytes()
                         sib_data = read_json(sib)
                     except (OSError, ValueError):
                         continue
                     if isinstance(sib_data, dict) and sib_data.get("venv_group") == spec["venv_group"]:
-                        sib_data["accelerator"] = accel["accelerator"]
-                        sib_data["cuda_tag"] = accel["cuda_tag"]
-                        sib_data["gpu_name"] = accel["gpu_name"]
-                        write_json(sib, sib_data)
+                        sibling_snapshots.append((sib, sib_raw))
+
+            _check_cancel(cancel_check)
+            with _os.defer_terminate():
+                registered, preserved = stems_custom.upsert_managed_runner(
+                    default_raw,
+                    prior_id=prior_reg_id,
+                    prior_executable=prior_exe,
+                    candidate_ids=candidate_ids,
+                )
+                committed_registered = registered
+                committed_preserved = preserved
+                if registered["id"] != rid and not preserved:
+                    log(tr("직접 등록한 러너 ‘{id}’는 그대로 두고 ‘{new}’로 등록해요.", id=rid, new=registered["id"]))
+                receipt = {
+                    "schema_version": 1,
+                    "id": rid,
+                    "registered_id": registered["id"],
+                    "venv_group": spec["venv_group"],
+                    "executable": str(exe_path),
+                    "checkpoint_path": str(ckpt_path) if ckpt_path is not None else None,
+                    "checkpoint_sha256": ckpt_sha,
+                    "source_commit": DEFORMER_COMMIT if spec["kind"] == "deformer" else None,
+                    "hf_revision": DEFORMER_HF_REV if spec["kind"] == "deformer" else None,
+                    "package_spec": package_spec,
+                    "accelerator": accel["accelerator"],
+                    "cuda_tag": accel["cuda_tag"],
+                    "gpu_name": accel["gpu_name"],
+                    "exclude_newer": PYPI_EXCLUDE_NEWER,
+                    "python_request": RUNNER_PYTHON,
+                    "uv_pinned": UV_VERSION,
+                    **resolved,
+                    "accepted_terms": True,
+                    "accepted_noncommercial": bool(accept_noncommercial) if spec["non_commercial_only"] else False,
+                    "installed_at": now_iso(),
+                }
+                wrote_receipts = True
+                rdir.mkdir(parents=True, exist_ok=True)
+                write_json(receipt_p, receipt)
+                if venv_recreated:
+                    for sib, _ in sibling_snapshots:
+                        sib_data = read_json(sib)
+                        if isinstance(sib_data, dict) and sib_data.get("venv_group") == spec["venv_group"]:
+                            sib_data["accelerator"] = accel["accelerator"]
+                            sib_data["cuda_tag"] = accel["cuda_tag"]
+                            sib_data["gpu_name"] = accel["gpu_name"]
+                            for k in ("uv_version", "python_version", "packages"):
+                                if k in resolved:
+                                    sib_data[k] = resolved[k]
+                                else:
+                                    sib_data.pop(k, None)
+                            write_json(sib, sib_data)
+        except BaseException:
+            with _os.defer_terminate():
+                if wrote_receipts:
+                    for sib, sib_raw in sibling_snapshots:
+                        try:
+                            tmp_sib = sib.with_name(f".{sib.name}.restore.{os.getpid()}.tmp")
+                            tmp_sib.write_bytes(sib_raw)
+                            _os.replace(tmp_sib, sib)
+                        except OSError:
+                            pass
+                    try:
+                        if prior_receipt_bytes is not None:
+                            tmp_rec = receipt_p.with_name(f".{receipt_p.name}.restore.{os.getpid()}.tmp")
+                            tmp_rec.write_bytes(prior_receipt_bytes)
+                            _os.replace(tmp_rec, receipt_p)
+                        else:
+                            _os.unlink(receipt_p)
+                    except OSError:
+                        pass
+                if committed_registered is not None and not committed_preserved:
+                    try:
+                        stems_custom.remove_runner_if_matches(
+                            committed_registered["id"], expected_executable=str(exe_path)
+                        )
+                    except (OSError, ProjectError):
+                        pass
+                if backup_venv is not None and backup_venv.exists():
+                    try:
+                        if venv_dir.is_dir():
+                            _os.remove_tree(venv_dir)
+                        elif venv_dir.exists() or _os.is_link(venv_dir):
+                            _os.unlink(venv_dir)
+                        _os.rename(backup_venv, venv_dir)
+                    except OSError:
+                        pass
+            raise
+
+        if backup_venv is not None and backup_venv.exists():
+            try:
+                _os.remove_tree(backup_venv)
+            except OSError:
+                pass
         log(tr("설치 완료: {name}", name=shown_name))
         return {"runner": registered, "receipt": receipt}
 

@@ -296,13 +296,14 @@ struct MasterSection: View {
                         .foregroundStyle(Color(Theme.sub))
                         .fixedSize(horizontal: false, vertical: true)
                 } else if peakStopped {
+                    let maxDur = (m.duration.isFinite && m.duration > 0) ? m.duration : model.duration
                     VStack(alignment: .leading, spacing: 3) {
                         Text(String(format: String(localized: "피크가 %@에 닿아 %@에서 멈췄어요. 리미터는 쓰지 않아요."),
                                     Self.tp(m.loudness.ceiling), Self.lufs(m.loudness.after.i)))
                             .font(.system(size: 12))
                             .foregroundStyle(Color(Theme.sub))
                             .fixedSize(horizontal: false, vertical: true)
-                        if let pt = m.diagnostics?.peak_time_s, pt.isFinite {
+                        if let pt = m.diagnostics?.peak_time_s, pt.isFinite, pt >= 0, (maxDur <= 0 || pt <= maxDur + 1.0) {
                             HStack(spacing: 6) {
                                 Text("가장 높은 곳")
                                     .font(.system(size: 11.5))
@@ -315,9 +316,14 @@ struct MasterSection: View {
                     }
                 }
                 if usedLimited {
+                    let maxDur = (m.duration.isFinite && m.duration > 0) ? m.duration : model.duration
+                    let safeTime: (Double) -> Bool = { $0.isFinite && $0 >= 0 && (maxDur <= 0 || $0 <= maxDur + 1.0) }
                     let peaks: [MasterFile.PeakMoment] = {
-                        if let gp = m.loudness.gr_peaks, !gp.isEmpty { return Array(gp.prefix(3)) }
-                        if let t = m.loudness.max_gr_time_s, t.isFinite {
+                        if let gp = m.loudness.gr_peaks {
+                            let filtered = Array(gp.filter { safeTime($0.at) }.prefix(3))
+                            if !filtered.isEmpty { return filtered }
+                        }
+                        if let t = m.loudness.max_gr_time_s, safeTime(t) {
                             return [MasterFile.PeakMoment(at: t, db: m.loudness.max_gr_db)]
                         }
                         return []

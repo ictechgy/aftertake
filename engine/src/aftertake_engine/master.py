@@ -876,6 +876,76 @@ def _stem_part_of(c: dict) -> str | None:
     return None
 
 
+def _finite_float(val) -> float | None:
+    if type(val) in (int, float) and math.isfinite(val):
+        return float(val)
+    return None
+
+
+def _snapshot_previous_codec_summary(project: Project, old: dict) -> dict | None:
+    """Best-effort snapshot of the previous master's matching codec preview; corrupt/incompatible files are skipped."""
+    if not isinstance(old, dict) or not old.get("file"):
+        return None
+    from . import codec as _codec
+
+    try:
+        old_codec = read_json(project.root / "codec.json")
+    except (OSError, ValueError, ProjectError):
+        return None
+    if not isinstance(old_codec, dict):
+        return None
+    schema_v = old_codec.get("schema_version")
+    if schema_v is not None and (type(schema_v) is not int or schema_v != _codec.SCHEMA_VERSION):
+        return None
+    recipe = old_codec.get("recipe")
+    if recipe is not None and (type(recipe) is not int or recipe != _codec.RECIPE):
+        return None
+    if old_codec.get("master_file") != old.get("file"):
+        return None
+    old_versions = old_codec.get("versions")
+    if not isinstance(old_versions, list):
+        return None
+    old_inputs = old.get("inputs") if isinstance(old.get("inputs"), dict) else {}
+    old_settings = old_inputs.get("settings") if isinstance(old_inputs.get("settings"), dict) else {}
+    old_ceiling = _finite_float(old_settings.get("ceiling"))
+    old_tps: list[float] = []
+    over_count = 0
+    overs_samples = 0
+    for v in old_versions:
+        if not isinstance(v, dict):
+            return None
+        overs = v.get("overs")
+        if overs is None:
+            v_samples = 0
+        elif isinstance(overs, dict):
+            raw_samples = overs.get("samples", 0)
+            if type(raw_samples) is not int or raw_samples < 0:
+                return None
+            v_samples = raw_samples
+        else:
+            return None
+        overs_samples += v_samples
+        tp_val = _finite_float(v.get("tp"))
+        if tp_val is not None:
+            old_tps.append(tp_val)
+        if (old_ceiling is not None and tp_val is not None and tp_val > old_ceiling) or v_samples > 0:
+            over_count += 1
+    worst_tp = max(old_tps) if old_tps else None
+    old_loud = old.get("loudness") if isinstance(old.get("loudness"), dict) else {}
+    old_after = old_loud.get("after") if isinstance(old_loud.get("after"), dict) else {}
+    old_master_i = _finite_float(old_after.get("i"))
+    old_master_tp = _finite_float(old_codec.get("master_tp"))
+    return {
+        "master_file": old_codec.get("master_file"),
+        "ceiling": old_ceiling,
+        "master_i": old_master_i,
+        "master_tp": old_master_tp,
+        "worst_tp": round(worst_tp, 2) if worst_tp is not None else None,
+        "over_ceiling_count": over_count,
+        "overs_samples": overs_samples,
+    }
+
+
 def _build(live: Project | _Frozen) -> dict:
     """build() under the lock."""
     project = live if isinstance(live, _Frozen) else _Frozen(live)
@@ -1018,34 +1088,7 @@ def _build(live: Project | _Frozen) -> dict:
                     "used_stems": [],
                     "used_in_master": False,
                 }
-        previous_codec_summary = None
-        if old.get("file"):
-            old_codec = read_json(project.root / "codec.json")
-            if isinstance(old_codec, dict) and old_codec.get("master_file") == old.get("file"):
-                old_versions = old_codec.get("versions") if isinstance(old_codec.get("versions"), list) else []
-                old_ceiling_raw = ((old.get("inputs") or {}).get("settings") or {}).get("ceiling")
-                old_ceiling = float(old_ceiling_raw) if type(old_ceiling_raw) in (int, float) and math.isfinite(old_ceiling_raw) else None
-                old_tps = [float(v["tp"]) for v in old_versions if isinstance(v, dict) and type(v.get("tp")) in (int, float) and math.isfinite(v["tp"])]
-                worst_tp = max(old_tps) if old_tps else None
-                over_count = sum(
-                    1 for v in old_versions
-                    if isinstance(v, dict) and (
-                        (old_ceiling is not None and type(v.get("tp")) in (int, float) and math.isfinite(v["tp"]) and float(v["tp"]) > old_ceiling)
-                        or ((v.get("overs") or {}).get("samples") or 0) > 0
-                    )
-                )
-                overs_samples = sum(int((v.get("overs") or {}).get("samples") or 0) for v in old_versions if isinstance(v, dict))
-                old_master_tp = old_codec.get("master_tp")
-                old_master_i = ((old.get("loudness") or {}).get("after") or {}).get("i")
-                previous_codec_summary = {
-                    "master_file": old_codec.get("master_file"),
-                    "ceiling": old_ceiling,
-                    "master_i": float(old_master_i) if type(old_master_i) in (int, float) and math.isfinite(old_master_i) else None,
-                    "master_tp": float(old_master_tp) if type(old_master_tp) in (int, float) and math.isfinite(old_master_tp) else None,
-                    "worst_tp": round(worst_tp, 2) if worst_tp is not None else None,
-                    "over_ceiling_count": over_count,
-                    "overs_samples": overs_samples,
-                }
+        previous_codec_summary = _snapshot_previous_codec_summary(project, old)
         out = {
             "schema_version": SCHEMA_VERSION, "created": now_iso(), "file": rel,
             "sample_rate": sr, "channels": ch, "duration": round(n_samples / sr, 3),

@@ -266,7 +266,16 @@ def clear(project: Project, keep: set[str] | None = None) -> None:
         try:
             (project.root / "codec.json").unlink(missing_ok=True)
         except OSError:          # it won't go: keep the audio it names (it reads as another 완성본's anyway)
-            keep = {v.get("file") for v in (read_json(project.root / "codec.json") or {}).get("versions", [])}
+            try:
+                data = read_json(project.root / "codec.json")
+            except (OSError, ValueError, ProjectError):
+                data = None
+            versions = data.get("versions") if isinstance(data, dict) else None
+            keep = (
+                {v["file"] for v in versions if isinstance(v, dict) and isinstance(v.get("file"), str)}
+                if isinstance(versions, list)
+                else set()
+            )
     gone = [f for f in project.root.glob("codec-*") if f.suffix in (".f32", ".wav") and f.name not in (keep or ())]
     for f in gone + list(project.root.glob(".codec-*.tmp")):
         try:

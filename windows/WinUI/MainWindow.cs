@@ -691,8 +691,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     // MARK: the dialogs (Views/Dialogs)
 
-    void IWorkbench.TrackStemsJob(long jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs, bool useCudaGpu) =>
-        TrackStemsJob(jobId, target, quality, runnerArgs, useCudaGpu);
+    void IWorkbench.TrackStemsJob(long jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs, bool useCudaGpu, bool isManagedRunner) =>
+        TrackStemsJob(jobId, target, quality, runnerArgs, useCudaGpu, isManagedRunner);
 
     private async Task SeparateStemsAsync(string? initialMode = null)
     {
@@ -715,7 +715,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             Notify(errorMessage, Strings.T("외부 러너를 설치하지 못했어요"));
     }
 
-    private void TrackStemsJob(long? jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs, bool useCudaGpu = false)
+    private void TrackStemsJob(long? jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs, bool useCudaGpu = false, bool isManagedRunner = false)
     {
         if (jobId is not long id) return;
         _jobs.TrackLive(id);
@@ -727,7 +727,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _stemsPercent = null;
         _stemsTracker.Reset(DateTimeOffset.UtcNow);
         double? duration = _state?["project"]?["duration"]?.GetValue<double>();
-        _stemsEstimateHint = target is null ? null : StemTimeEstimator.Estimate(target, duration, quality, runnerArgs, useCudaGpu: useCudaGpu).HudInitialHintText;
+        _stemsEstimateHint = target is null ? null : StemTimeEstimator.Estimate(target, duration, quality, runnerArgs, isManagedRunner: isManagedRunner, useCudaGpu: useCudaGpu).HudInitialHintText;
         UpdateStemsHud(rebuild: true);
     }
 

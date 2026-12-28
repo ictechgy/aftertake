@@ -783,7 +783,8 @@ internal sealed class StemsDialog
                     ? true
                     : StemTimeEstimator.IsManagedDeFormerExecutable(reg["executable"]?.GetValue<string>());
                 bool availCuda = string.Equals(runner.AvailableAccelerator, "cuda", StringComparison.OrdinalIgnoreCase);
-                bool useCuda = runner.UsesCuda || (!runner.Installed && availCuda);
+                bool useCuda = !StemTimeEstimator.ExplicitCpuDeviceArg(estArgs)
+                    && (runner.UsesCuda || (!runner.Installed && availCuda));
                 var estimate = StemTimeEstimator.Estimate(
                     StemEstimateTarget.FromCustomRunner(runner.Id, runner.Name, runner.Executable ?? runner.Entrypoint, estArgs),
                     duration, "fast", estArgs, isManagedRunner: isManaged, useCudaGpu: useCuda);
@@ -1395,12 +1396,13 @@ internal sealed class StemsDialog
         await _host.Safe(async () =>
         {
             var target = StemEstimateTarget.FromCustomRunner(runId, runName, runExe, runArgs);
-            bool useCudaGpu = StemTimeEstimator.IsCudaManagedRunner(runExe, controller.Runners);
+            bool isManaged = StemTimeEstimator.IsManagedDeFormerExecutable(runExe);
+            bool useCudaGpu = StemTimeEstimator.EffectiveCudaGpu(runExe, runArgs, controller.Runners);
             JsonObject job = _core.RunCustomStemRunner(runId);
             if (EngineJobs.JobOf(job) is not long jobId) return;
             _jobs.Begin(T("커스텀 러너 실행 중: %@", runName));
             _jobs.Track(jobId);
-            _host.TrackStemsJob(jobId, target, "fast", runArgs, useCudaGpu);
+            _host.TrackStemsJob(jobId, target, "fast", runArgs, useCudaGpu, isManaged);
             onStarted?.Invoke(jobId, target, "fast", runArgs);
             await _host.RefreshStateAsync();
         });

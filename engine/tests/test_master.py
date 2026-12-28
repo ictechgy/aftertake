@@ -1136,3 +1136,36 @@ def test_limiter_peak_moments_and_previous_codec_summary(tmp_path, monkeypatch):
     assert prev["worst_tp"] == -0.3
     assert prev["over_ceiling_count"] == 2
     assert prev["overs_samples"] == 0
+
+
+@pytest.mark.parametrize("bad_codec", [
+    "{",
+    '{"schema_version": 2, "recipe": 3, "master_file": "x", "versions": []}',
+    '{"schema_version": 1, "recipe": 99, "master_file": "x", "versions": []}',
+    '{"schema_version": 1, "recipe": 3, "master_file": "x", "versions": [{"tp": -0.5, "overs": true}]}',
+    '{"schema_version": 1, "recipe": 3, "master_file": "x", "versions": [{"tp": -0.5, "overs": {"samples": "0"}}]}',
+    '{"schema_version": 1, "recipe": 3, "master_file": "x", "versions": [{"tp": -0.5, "overs": {"samples": -1}}]}',
+    '{"schema_version": 1, "recipe": 3, "master_file": "x", "versions": [{"tp": -0.5, "overs": {"samples": true}}]}',
+])
+def test_corrupt_previous_codec_json_never_blocks_master_rebuild(song, bad_codec):
+    from aftertake_engine import codec as C
+
+    first = M.build(song)
+    payload = bad_codec.replace('"x"', f'"{first["file"]}"')
+    (song.root / "codec.json").write_text(payload, encoding="utf-8")
+    rebuilt = M.build(song)
+    assert "previous_codec_summary" not in rebuilt
+    assert rebuilt["file"] != first["file"]
+
+    # Undeletable corrupt codec.json in codec.clear() must not raise.
+    (song.root / "codec.json").write_text("{broken", encoding="utf-8")
+    real_unlink = Path.unlink
+
+    def _refuse_codec(self, *args, **kwargs):
+        if self.name == "codec.json":
+            raise PermissionError("locked")
+        return real_unlink(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Path, "unlink", _refuse_codec)
+        C.clear(song)

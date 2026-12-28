@@ -467,10 +467,13 @@ internal static partial class Program
             Check(StemTimeEstimator.IsCudaManagedRunner(cudaCatalog[1].Executable, cudaCatalog), "IsCudaManagedRunner matches CUDA runner list");
             Check(!StemTimeEstimator.IsCudaManagedRunner(cudaCatalog[0].Executable, cudaCatalog), "IsCudaManagedRunner rejects CPU runner list");
             string receiptsDir = Directory.CreateDirectory(Path.Combine(customRunnersRoot, "receipts")).FullName;
+            File.WriteAllText(Path.Combine(receiptsDir, "00-corrupt.json"), "{broken");
             File.WriteAllText(
                 Path.Combine(receiptsDir, "deformer-m.json"),
                 $$"""{"executable": {{System.Text.Json.JsonSerializer.Serialize(managedDeformerExe)}}, "accelerator": "cuda"}""");
-            Check(StemTimeEstimator.IsCudaManagedRunner(managedDeformerExe, null, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "IsCudaManagedRunner reads receipt fallback");
+            Check(StemTimeEstimator.IsCudaManagedRunner(managedDeformerExe, null, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "IsCudaManagedRunner reads receipt fallback past corrupt sibling");
+            Check(!StemTimeEstimator.EffectiveCudaGpu(managedDeformerExe, ["--device", "cpu", "{input}", "-o", "{output_dir}"], null, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "EffectiveCudaGpu disables CUDA ETA when --device cpu is set");
+            Check(StemTimeEstimator.EffectiveCudaGpu(managedDeformerExe, ["-o", "{output_dir}", "{input}"], null, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "EffectiveCudaGpu enables CUDA ETA by default for CUDA receipt");
             Check(StemTimeEstimator.Estimate(StemEstimateTarget.DeformerM, 180.0, "fast", isManagedRunner: true, useCudaGpu: true).MaxSeconds
                 < StemTimeEstimator.Estimate(StemEstimateTarget.DeformerM, 180.0, "fast", isManagedRunner: true, useCudaGpu: false).MinSeconds,
                 "DeFormer-M CUDA estimate is faster than CPU");

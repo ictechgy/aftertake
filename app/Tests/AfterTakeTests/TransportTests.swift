@@ -153,5 +153,15 @@ final class TransportTests: ProjectTestCase {
         let shortSong = AppModel.loudnessReferenceRange(loopRange: 0.5...0.7, cursor: 0.5, duration: 2.0)
         XCTAssertEqual(shortSong.lowerBound, 0.0, accuracy: 1e-9)
         XCTAssertEqual(shortSong.upperBound, 2.0, accuracy: 1e-9)
+        // 6. Out-of-range and non-finite cursor clamp safely inside duration.
+        let pastEnd = AppModel.loudnessReferenceRange(loopRange: nil, cursor: 40.0, duration: 30.0)
+        XCTAssertEqual(pastEnd.lowerBound, 28.0, accuracy: 1e-9)
+        XCTAssertEqual(pastEnd.upperBound, 30.0, accuracy: 1e-9)
+        let infCursor = AppModel.loudnessReferenceRange(loopRange: nil, cursor: .infinity, duration: 30.0)
+        XCTAssertEqual(infCursor.lowerBound, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(infCursor.upperBound, 2.0, accuracy: 1e-9)
+        let nanCursor = AppModel.loudnessReferenceRange(loopRange: nil, cursor: .nan, duration: 30.0)
+        XCTAssertEqual(nanCursor.lowerBound, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(nanCursor.upperBound, 2.0, accuracy: 1e-9)
     }
 }

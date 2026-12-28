@@ -207,12 +207,32 @@ public static class StemTimeEstimator
                     return r.UsesCuda;
             }
         }
+        string receiptsDir;
         try
         {
-            string receiptsDir = Path.Combine(ManagedRunnerLogic.RunnersRoot(getEnv), "receipts");
+            string runnersRoot = ManagedRunnerLogic.RunnersRoot(getEnv);
+            if (!Directory.Exists(runnersRoot)) return false;
+            if ((File.GetAttributes(runnersRoot) & FileAttributes.ReparsePoint) != 0) return false;
+            receiptsDir = Path.Combine(runnersRoot, "receipts");
             if (!Directory.Exists(receiptsDir)) return false;
             if ((File.GetAttributes(receiptsDir) & FileAttributes.ReparsePoint) != 0) return false;
-            foreach (string file in Directory.EnumerateFiles(receiptsDir, "*.json"))
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+        IEnumerable<string> files;
+        try
+        {
+            files = Directory.EnumerateFiles(receiptsDir, "*.json").ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+        foreach (string file in files)
+        {
+            try
             {
                 if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
                 if (JsonNode.Parse(File.ReadAllText(file)) is not JsonObject obj) continue;
@@ -222,12 +242,46 @@ public static class StemTimeEstimator
                 string? accel = obj["accelerator"] is JsonValue av && av.TryGetValue(out string? ac) ? ac : null;
                 return string.Equals(accel, "cuda", StringComparison.OrdinalIgnoreCase);
             }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return false;
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                continue;
+            }
         }
         return false;
+    }
+
+    public static bool ExplicitCpuDeviceArg(IReadOnlyList<string>? args)
+    {
+        if (args is null || args.Count == 0) return false;
+        for (int i = 0; i < args.Count; i++)
+        {
+            string tok = args[i].Trim();
+            if (tok == "--") break;
+            if (tok.StartsWith("--", StringComparison.Ordinal) && tok.Length > 2)
+            {
+                int eq = tok.IndexOf('=');
+                string name = eq >= 0 ? tok[..eq] : tok;
+                if ("--device".StartsWith(name, StringComparison.OrdinalIgnoreCase) && name.Length >= 5)
+                {
+                    string? val = eq >= 0 ? tok[(eq + 1)..].Trim() : (i + 1 < args.Count ? args[i + 1].Trim() : null);
+                    if (string.Equals(val, "cpu", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                if (eq < 0 && i + 1 < args.Count && !"--help".StartsWith(name, StringComparison.OrdinalIgnoreCase))
+                    i++;
+            }
+        }
+        return false;
+    }
+
+    public static bool EffectiveCudaGpu(
+        string? executable,
+        IReadOnlyList<string>? runnerArgs,
+        IReadOnlyList<ManagedStemRunnerStatus>? runners = null,
+        Func<string, string?>? getEnv = null)
+    {
+        if (ExplicitCpuDeviceArg(runnerArgs)) return false;
+        return IsCudaManagedRunner(executable, runners, getEnv);
     }
 
     private static string NormalizePathForCompare(string path)

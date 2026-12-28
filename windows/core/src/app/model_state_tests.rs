@@ -3237,4 +3237,31 @@ fn master_and_codec_enriched_state_and_listen_master_around() {
     assert!(model.deck.looping());
     assert_eq!(model.app.selection, Some((1.0, 3.0)));
     assert!((model.deck.cursor() - 1.0).abs() < 1e-6);
+
+    // P2-02: Master longer than original song can still loop past original duration.
+    let d_long = make_project("v021-master-longer");
+    let mut long_buf = vec![0.0f32; 48000 * 2 * 7];
+    long_buf[0] = 0.0;
+    crate::audio::pcm::wav::write_f32(&d_long.join("master-long.wav"), 2, 48000, &long_buf).unwrap();
+    d_long.write(
+        "master.json",
+        &serde_json::json!({
+            "schema_version": 1, "file": "master-long.wav", "created": "2026-12-28T00:00:00Z",
+            "duration": 7.0, "sample_rate": 48000,
+            "loudness": {"on": true, "target": -14.0, "ceiling": -1.0, "before": {"i": -18.0, "tp": -2.0}, "after": {"i": -14.0, "tp": -1.0}, "gain_db": 4.0, "stopped_by_peak": false},
+            "changed": [], "warnings": [],
+            "inputs": {"fixes": [], "settings": {"denoise": false, "soften": false, "loudness": true, "target": -14.0, "ceiling": -1.0}}
+        }).to_string(),
+    );
+    let mut m_long = Model::new();
+    m_long.open(&d_long);
+    let pcm = crate::audio::Pcm::load(&d_long.join("master-long.wav"), &d_long.join(".cache")).unwrap();
+    m_long.deck.player().set_source(crate::audio::MASTER_SLOT, Some(pcm));
+    m_long.app.poll_files(&mut m_long.deck);
+    m_long.app.loaded.insert(crate::audio::MASTER_SLOT);
+    m_long.app.listen_master_around(Some((6.0, 6.0)), &mut m_long.deck);
+    assert_eq!(m_long.deck.active_slot(), crate::audio::MASTER_SLOT);
+    assert!(m_long.deck.looping());
+    assert_eq!(m_long.app.selection, Some((5.0, 7.0)));
+    assert!((m_long.deck.cursor() - 5.0).abs() < 1e-6);
 }

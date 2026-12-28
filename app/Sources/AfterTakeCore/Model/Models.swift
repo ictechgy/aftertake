@@ -1818,8 +1818,12 @@ public extension Double {
 }
 
 public enum Fmt {
+    private static func safeSeconds(_ t: Double) -> Double {
+        t.isFinite ? min(max(0, t), 3_600_000) : 0
+    }
+
     public static func time(_ t: Double, ms: Bool = false) -> String {
-        let t = max(0, t)
+        let t = safeSeconds(t)
         let m = Int(t / 60), s = t - Double(m * 60)
         return ms ? String(format: "%d:%06.3f", m, s) : String(format: "%d:%04.1f", m, s)
     }
@@ -1835,7 +1839,7 @@ public enum Fmt {
 
     /// "0:30.25": hundredths, for range edges.
     public static func cs(_ t: Double) -> String {
-        let t = max(0, t)
+        let t = safeSeconds(t)
         let m = Int(t / 60), s = t - Double(m * 60)
         return String(format: "%d:%05.2f", m, s)
     }
@@ -1848,7 +1852,7 @@ public enum Fmt {
 
     /// m:ss, for the ruler and anything shown to a person at song scale.
     public static func clock(_ t: Double) -> String {
-        let t = max(0, t)
+        let t = safeSeconds(t)
         return String(format: "%d:%02d", Int(t) / 60, Int(t) % 60)
     }
 }

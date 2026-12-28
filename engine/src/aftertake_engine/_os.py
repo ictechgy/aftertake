@@ -10,7 +10,9 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
+import math
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -722,6 +724,9 @@ def apple_silicon(platform: str | None = None, machine: str | None = None) -> bo
     return platform == "darwin" and machine.lower() in ("arm64", "aarch64")
 
 
+_DRIVER_VERSION_RE = re.compile(r"^\d+(?:\.\d+)+$")
+
+
 def detect_nvidia_gpu(platform: str | None = None, env=None, runner=None) -> dict[str, object] | None:
     """Return ``{"name", "driver_version", "memory_mb"}`` for the first NVIDIA GPU on Windows, or ``None``.
 
@@ -761,25 +766,20 @@ def detect_nvidia_gpu(platform: str | None = None, env=None, runner=None) -> dic
         if not line:
             continue
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) >= 3:
-            name = ", ".join(parts[:-2]).strip()
-            driver = parts[-2] or None
-            mem_raw = parts[-1]
-        elif len(parts) == 2:
-            name = parts[0]
-            driver = parts[1] or None
-            mem_raw = ""
-        else:
-            name = parts[0]
-            driver = None
-            mem_raw = ""
-        if not name:
+        if len(parts) < 3:
+            continue
+        name = ", ".join(parts[:-2]).strip()
+        driver = parts[-2]
+        mem_raw = parts[-1]
+        if not name or not _DRIVER_VERSION_RE.match(driver):
             continue
         memory_mb: int | None = None
         if mem_raw:
             try:
-                memory_mb = int(float(mem_raw))
-            except ValueError:
+                mem_val = float(mem_raw)
+                if math.isfinite(mem_val) and mem_val > 0:
+                    memory_mb = int(mem_val)
+            except (ValueError, OverflowError):
                 memory_mb = None
         return {"name": name, "driver_version": driver, "memory_mb": memory_mb}
     return None

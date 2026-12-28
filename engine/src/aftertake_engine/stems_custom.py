@@ -703,6 +703,47 @@ def upsert_runner(raw: dict) -> dict:
     return clean
 
 
+def upsert_managed_runner(
+    default_raw: dict,
+    *,
+    prior_id: str | None,
+    prior_executable: str | None,
+    candidate_ids: list[str],
+) -> tuple[dict, bool]:
+    """Atomically register or refresh a managed runner while preserving user edits when still owned.
+
+    Returns ``(runner, preserved)``: ``preserved=True`` when ``prior_id`` still points to ``prior_executable``,
+    in which case user-edited ``name``, ``args``, ``timeout_seconds``, ``sample_locked``, ``terms_url``, and
+    ``commercial_cleared`` are kept untouched.
+    """
+    path = runners_path()
+    _ensure_no_symlink(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.parent / ".stem_runners.lock"
+    _ensure_no_symlink(lock_path)
+    with file_lock(lock_path):
+        current = load_runners()
+        by_id = {r["id"]: r for r in current}
+        pid = (prior_id or "").strip().lower()
+        pexe = (prior_executable or "").strip()
+        existing = by_id.get(pid) if pid else None
+        if existing is not None and pexe and str(existing.get("executable") or "").strip() == pexe:
+            merged = dict(existing)
+            merged["executable"] = default_raw["executable"]
+            clean = validate_runner(merged, existing_ids=set(by_id))
+            updated = [clean if item["id"] == clean["id"] else item for item in current]
+            write_json(path, {"schema_version": SCHEMA_VERSION, "runners": updated})
+            return clean, True
+        chosen_id = next((c for c in candidate_ids if c not in by_id), None)
+        if chosen_id is None:
+            raise ProjectError(tr("외부 러너를 등록할 빈 ID를 찾지 못했어요: {id}", id=candidate_ids[0] if candidate_ids else ""))
+        payload = {**default_raw, "id": chosen_id}
+        clean = validate_runner(payload, existing_ids=set(by_id))
+        updated = [*current, clean]
+        write_json(path, {"schema_version": SCHEMA_VERSION, "runners": updated})
+        return clean, False
+
+
 def remove_runner(runner_id: str) -> bool:
     rid = (runner_id or "").strip().lower()
     if not rid:

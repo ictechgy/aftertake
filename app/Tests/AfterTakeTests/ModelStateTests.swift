@@ -2423,5 +2423,12 @@ final class ModelStateTests: XCTestCase {
         XCTAssertTrue(model.looping)
         XCTAssertEqual(model.selection?.lowerBound ?? -1, 0.0, accuracy: 1e-6)
         XCTAssertGreaterThan(model.selection?.upperBound ?? 0, 0.5)
+
+        // P1-05: Fmt.time/cs/clock must not overflow on corrupt timestamps (1e20, infinity, nan).
+        XCTAssertEqual(Fmt.time(1e20), "60000:00.0")
+        XCTAssertEqual(Fmt.time(.infinity), "0:00.0")
+        XCTAssertEqual(Fmt.time(.nan), "0:00.0")
+        XCTAssertEqual(Fmt.cs(1e20), "60000:00.00")
+        XCTAssertEqual(Fmt.clock(.infinity), "0:00")
     }
 }

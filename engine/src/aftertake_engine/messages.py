@@ -1415,6 +1415,11 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "ステム音声に破損したサンプル（NaN/Inf）が含まれています: {name}",
         "zh-Hans": "分轨音频包含损坏的采样（NaN/Inf）：{name}",
     },
+    "CUDA 가속 PyTorch 패키지를 확인하지 못했어요 ({ver}). 네트워크 상태를 확인한 뒤 다시 시도해 주세요.": {
+        "en": "Couldn't verify the CUDA PyTorch build ({ver}). Check your network connection and try again.",
+        "ja": "CUDA 対応 PyTorch パッケージを確認できませんでした ({ver})。ネットワーク接続を確認してもう一度お試しください。",
+        "zh-Hans": "无法确认 CUDA 加速版 PyTorch 包 ({ver})。请检查网络后重试。",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

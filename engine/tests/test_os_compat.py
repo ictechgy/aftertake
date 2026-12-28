@@ -1429,3 +1429,11 @@ def test_detect_nvidia_gpu_parses_windows_nvidia_smi():
         raise FileNotFoundError("nvidia-smi")
 
     assert _os.detect_nvidia_gpu(platform="win32", runner=boom) is None
+    diag = lambda *a, **kw: types.SimpleNamespace(returncode=0, stdout="No devices were found\n")
+    assert _os.detect_nvidia_gpu(platform="win32", runner=diag) is None
+    inf_mem = lambda *a, **kw: types.SimpleNamespace(returncode=0, stdout="NVIDIA GeForce RTX 4090, 566.36, inf\n")
+    assert _os.detect_nvidia_gpu(platform="win32", runner=inf_mem) == {
+        "name": "NVIDIA GeForce RTX 4090",
+        "driver_version": "566.36",
+        "memory_mb": None,
+    }

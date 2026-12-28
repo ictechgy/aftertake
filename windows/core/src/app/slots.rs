@@ -893,17 +893,31 @@ impl SongApp {
             self.apply_band(deck);
         }
         self.codec_partner = None;
+        self.hearing_removed = false;
+        self.set_active(MASTER_SLOT, deck);
         if let Some((a, b)) = around.filter(|(a, b)| a.is_finite() && b.is_finite()) {
             self.mark_focused = false;
-            let dur = self.duration();
-            let (lo_raw, hi_raw) = (a.min(b), a.max(b));
+            let dur = self
+                .master
+                .as_ref()
+                .map(|m| m.duration)
+                .filter(|d| d.is_finite() && *d > 0.0)
+                .unwrap_or_else(|| self.duration());
+            let (mut lo_raw, mut hi_raw) = (a.min(b), a.max(b));
+            if dur > 0.0 {
+                lo_raw = lo_raw.clamp(0.0, dur);
+                hi_raw = hi_raw.clamp(0.0, dur);
+            } else {
+                lo_raw = lo_raw.max(0.0);
+                hi_raw = hi_raw.max(lo_raw);
+            }
             let (lo_exp, hi_exp) = if hi_raw - lo_raw <= 0.02 {
                 ((lo_raw - 1.0).max(0.0), hi_raw + 1.0)
             } else {
-                (lo_raw.max(0.0), hi_raw)
+                (lo_raw, hi_raw)
             };
-            let lo = lo_exp.max(0.0);
-            let hi = if dur > 0.0 { hi_exp.min(dur).max(lo) } else { hi_exp.max(lo) };
+            let lo = if dur > 0.0 { lo_exp.clamp(0.0, dur) } else { lo_exp.max(0.0) };
+            let hi = if dur > 0.0 { hi_exp.clamp(lo, dur) } else { hi_exp.max(lo) };
             if hi - lo > 0.02 {
                 self.selection = Some((lo, hi));
                 self.selection_band = None;
@@ -915,8 +929,6 @@ impl SongApp {
                 deck.seek(lo);
             }
         }
-        self.hearing_removed = false;
-        self.set_active(MASTER_SLOT, deck);
         self.play_if_stopped(deck);
     }
 

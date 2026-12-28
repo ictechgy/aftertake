@@ -1604,3 +1604,93 @@ def test_cuda_accelerator_flags_specs_and_cpu_to_cuda_rebuild(
     assert sib_cuda["cuda_tag"] == "cu128"
     assert sib_cuda["gpu_name"] == "RTX 4070"
     sib_path.unlink()
+
+
+def test_cuda_switch_rollback_preserves_venv_receipts_and_user_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+
+    # P1-04: CUDA reinstall on owned managed runner preserves user-edited name, args, and timeout_seconds.
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
+    cpu_sep = installer.install_managed_runner("audio-separator", accept_terms=True)
+    edited = dict(stems_custom.get_runner("audio-separator"))
+    edited["name"] = "my-preset"
+    edited["timeout_seconds"] = 301
+    edited["args"] = ["--model_filename", "my.onnx", "--output_dir", "{output_dir}", "{input}"]
+    stems_custom.upsert_runner(edited)
+
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cuda", "cuda_tag": "cu128", "gpu_name": "RTX 4080"})
+    cuda_sep = installer.install_managed_runner("audio-separator", accept_terms=True)
+    assert cuda_sep["runner"]["id"] == "audio-separator"
+    assert cuda_sep["runner"]["name"] == "my-preset"
+    assert cuda_sep["runner"]["timeout_seconds"] == 301
+    assert cuda_sep["runner"]["args"] == ["--model_filename", "my.onnx", "--output_dir", "{output_dir}", "{input}"]
+    assert cuda_sep["runner"]["executable"] == cpu_sep["runner"]["executable"]
+
+    # P1-03: Failed CUDA -> CPU switch restores working CUDA venv, executable, and receipt intact.
+    sep_exe = Path(cuda_sep["receipt"]["executable"])
+    sep_exe.write_text("#!/bin/sh\n# cuda-marker\n", encoding="utf-8")
+    real_run = installer._run_streaming
+
+    def _fail_first_uv(argv, **kw):
+        raise RuntimeError("interrupted switch")
+
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
+    monkeypatch.setattr(installer, "_run_streaming", _fail_first_uv)
+    with pytest.raises(RuntimeError, match="interrupted switch"):
+        installer.install_managed_runner("audio-separator", accept_terms=True)
+    assert sep_exe.is_file() and "cuda-marker" in sep_exe.read_text(encoding="utf-8")
+    assert installer._read_receipt("audio-separator")["accelerator"] == "cuda"
+    monkeypatch.setattr(installer, "_run_streaming", real_run)
+
+    # P1-03: Shared venv rollback when adding CUDA DeFormer-S fails after CPU DeFormer-M is installed.
+    def _fake_dl(url, dest: Path, **kw):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"ckpt")
+        return dest
+
+    monkeypatch.setattr(installer, "_download_verified", _fake_dl)
+    monkeypatch.setattr(installer, "_sha256_file", lambda p, *a: installer.DEFORMER_M_SHA256 if p.name == "deformer_m.pt" else installer.DEFORMER_S_SHA256)
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
+    # Fake deformer venv + receipt directly so we don't depend on tar contents.
+    def_venv = installer._venvs_dir() / "deformer"
+    def_bin = installer._venv_bin_dir(def_venv)
+    def_bin.mkdir(parents=True, exist_ok=True)
+    def_py = installer._venv_python(def_venv)
+    def_exe = installer._venv_entrypoint(def_venv, "deformer-separate")
+    def_py.write_text("#!/bin/sh\n# cpu-deformer-py\n", encoding="utf-8")
+    def_exe.write_text("#!/bin/sh\n# cpu-deformer-exe\n", encoding="utf-8")
+    def_ckpt = installer._checkpoints_dir() / "deformer_m.pt"
+    def_ckpt.parent.mkdir(parents=True, exist_ok=True)
+    def_ckpt.write_bytes(b"m")
+    installer.write_json(installer._receipt_path("deformer-m"), {
+        "schema_version": 1, "id": "deformer-m", "registered_id": "deformer-m",
+        "venv_group": "deformer", "executable": str(def_exe), "accelerator": "cpu",
+        "cuda_tag": None, "gpu_name": None,
+    })
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cuda", "cuda_tag": "cu128", "gpu_name": "RTX 4080"})
+    monkeypatch.setattr(installer, "_run_streaming", _fail_first_uv)
+    with pytest.raises(RuntimeError, match="interrupted switch"):
+        installer.install_managed_runner("deformer-s", accept_terms=True, accept_noncommercial=True)
+    assert def_exe.is_file() and "cpu-deformer-exe" in def_exe.read_text(encoding="utf-8")
+    assert installer._read_receipt("deformer-m")["accelerator"] == "cpu"
+    assert not installer._receipt_path("deformer-s").exists()
+
+    # P2-01: Mismatched torch==2.0+cpu under CUDA target is refused and rolls back.
+    monkeypatch.setattr(installer, "_run_streaming", real_run)
+    monkeypatch.setattr(installer, "_detect_venv_torch_accel", lambda uv, py, env: "cpu")
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {
+        "uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": "2.0.0+cpu"},
+    })
+    with pytest.raises(ProjectError, match="CUDA"):
+        installer.install_managed_runner("audio-separator", accept_terms=True)
+    assert sep_exe.is_file() and "cuda-marker" in sep_exe.read_text(encoding="utf-8")
+    assert installer._read_receipt("audio-separator")["accelerator"] == "cuda"
+
+    # P2-01: Fresh runner with mismatched torch==2.0+cpu under CUDA target leaves no receipt.
+    monkeypatch.setattr(installer, "_detect_venv_torch_accel", lambda uv, py, env: None)
+    with pytest.raises(ProjectError, match="CUDA"):
+        installer.install_managed_runner("demucs-cli", accept_terms=True, accept_noncommercial=True)
+    assert not installer._receipt_path("demucs-cli").exists()

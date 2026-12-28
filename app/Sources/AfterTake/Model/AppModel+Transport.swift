@@ -381,24 +381,39 @@ extension AppModel {
     /// so a 180 ms edit does not skew the loudness-match gain; longer loops and the no-loop ±2 s fallback stay as before.
     static func loudnessReferenceRange(loopRange: ClosedRange<Double>?, cursor: Double, duration: Double) -> ClosedRange<Double> {
         let win = Self.easyLoop
-        guard let r = loopRange else {
-            let lo = max(0, cursor - 2)
-            let hi = duration > 0 ? min(duration, cursor + 2) : (cursor + 2)
+        let dur = duration.isFinite && duration > 0 ? duration : 0
+        let safeCursor: Double = {
+            guard cursor.isFinite else { return 0 }
+            let c = max(0, cursor)
+            return dur > 0 ? min(dur, c) : c
+        }()
+        let validLoop = loopRange.flatMap { r -> ClosedRange<Double>? in
+            guard r.lowerBound.isFinite, r.upperBound.isFinite else { return nil }
+            let lo = max(0, r.lowerBound), hi = max(lo, r.upperBound)
+            if dur > 0 {
+                let cLo = min(dur, lo), cHi = min(dur, max(cLo, hi))
+                return cLo...cHi
+            }
+            return lo...hi
+        }
+        guard let r = validLoop else {
+            let lo = max(0, safeCursor - 2)
+            let hi = dur > 0 ? min(dur, safeCursor + 2) : (safeCursor + 2)
             return lo...max(lo, hi)
         }
         if r.upperBound - r.lowerBound >= win { return r }
         let mid = (r.lowerBound + r.upperBound) / 2
-        if duration > 0 {
-            if duration <= win { return 0...duration }
+        if dur > 0 {
+            if dur <= win { return 0...dur }
             var a = mid - win / 2
             var b = mid + win / 2
             if a < 0 {
-                b = min(duration, b - a)
+                b = min(dur, b - a)
                 a = 0
             }
-            if b > duration {
-                a = max(0, a - (b - duration))
-                b = duration
+            if b > dur {
+                a = max(0, a - (b - dur))
+                b = dur
             }
             return a...b
         }
@@ -412,7 +427,10 @@ extension AppModel {
         guard loudnessMatch, let p = player, let orig = p.source(0) else { return gains }
         let songDur = max(duration, orig.duration)
         let r = Self.loudnessReferenceRange(loopRange: loopRange, cursor: cursor, duration: songDur)
-        let a = Int(r.lowerBound * orig.sampleRate), b = Int(r.upperBound * orig.sampleRate)
+        guard r.lowerBound.isFinite, r.upperBound.isFinite, orig.sampleRate.isFinite, orig.sampleRate > 0 else { return gains }
+        let maxFrames = Double(max(0, orig.frames))
+        let a = Int(min(maxFrames, max(0, r.lowerBound * orig.sampleRate)))
+        let b = Int(min(maxFrames, max(Double(a), r.upperBound * orig.sampleRate)))
         let ro = orig.rms(a, b)
         for s in 1..<Player.slotCount where !Player.isCodec(s) {
             guard let c = p.source(s) else { continue }

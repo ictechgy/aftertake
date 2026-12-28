@@ -126,7 +126,9 @@ extension AppModel {
         guard loadedSlots.contains(Player.masterSlot) else { status = String(localized: "완성본을 읽는 중이에요"); return }
         if bandSolo { bandSolo = false; applyBand() }
         codecPartner = nil
-        let end = max(player?.source(Player.masterSlot)?.duration ?? 0, duration)
+        let end = player?.source(Player.masterSlot)?.duration
+            ?? (master?.duration).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            ?? duration
         let target = max(0, end > 0 ? min(time, end) : time)
         let lo = max(0, target - 1.0)
         let hi = end > 0 ? min(end, target + 1.0) : target + 1.0

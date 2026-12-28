@@ -194,26 +194,32 @@ struct CodecBlock: View {
                     .font(.system(size: 12).monospacedDigit())
                     .foregroundStyle(Color(pm < 0 ? Theme.accentText : Theme.sub))
             }
+            let maxDur = (model.master?.duration).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? model.duration
+            let safeTime: (Double) -> Bool = { $0.isFinite && $0 >= 0 && (maxDur <= 0 || $0 <= maxDur + 1.0) }
             if v.overs.count > 0 {
+                let validPlaces = Array(v.overs.places.filter { $0.first.map(safeTime) ?? false }.prefix(3))
                 HStack(spacing: 8) {
                     Text(String(format: String(localized: "0 dBFS를 넘는 곳 %d곳"), v.overs.count))
                         .font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(Color(Theme.accentText))
-                    ForEach(Array(v.overs.places.prefix(3).enumerated()), id: \.offset) { _, p in
+                    ForEach(Array(validPlaces.enumerated()), id: \.offset) { _, p in
                         Button(Fmt.time(p.first ?? 0)) { model.listenCodec(v, around: p) }
                             .buttonStyle(TextButtonStyle(size: 12, accent: true))
                             .help("이곳을 이 압축본으로 반복해 들어요")
                     }
                 }
             } else if let tps = v.tp_peaks, !tps.isEmpty {
-                HStack(spacing: 8) {
-                    Text(String(format: String(localized: "목표 최대치를 넘는 곳 %d곳"), tps.count))
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(Color(Theme.accentText))
-                    ForEach(Array(tps.prefix(3).enumerated()), id: \.offset) { _, p in
-                        Button(Fmt.time(p.at)) { model.listenCodec(v, around: [p.at, p.at]) }
-                            .buttonStyle(TextButtonStyle(size: 12, accent: true))
-                            .help("이곳을 이 압축본으로 반복해 들어요")
+                let validPeaks = Array(tps.filter { safeTime($0.at) }.prefix(3))
+                if !validPeaks.isEmpty {
+                    HStack(spacing: 8) {
+                        Text(String(format: String(localized: "목표 최대치를 넘는 곳 %d곳"), tps.count))
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(Color(Theme.accentText))
+                        ForEach(Array(validPeaks.enumerated()), id: \.offset) { _, p in
+                            Button(Fmt.time(p.at)) { model.listenCodec(v, around: [p.at, p.at]) }
+                                .buttonStyle(TextButtonStyle(size: 12, accent: true))
+                                .help("이곳을 이 압축본으로 반복해 들어요")
+                        }
                     }
                 }
             } else if let t = v.tp, t >= 0 {

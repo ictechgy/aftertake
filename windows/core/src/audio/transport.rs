@@ -43,28 +43,49 @@ pub struct Transport {
 /// bounds so a short edit does not skew loudness-match gain; longer loops and the no-loop ±2 s fallback stay.
 pub fn loudness_reference_range(loop_range: Option<(f64, f64)>, cursor: f64, duration: f64) -> (f64, f64) {
     let win = EASY_LOOP;
-    let Some((lo, hi)) = loop_range else {
-        let a = (cursor - 2.0).max(0.0);
-        let b = if duration > 0.0 { (cursor + 2.0).min(duration) } else { cursor + 2.0 };
+    let dur = if duration.is_finite() && duration > 0.0 { duration } else { 0.0 };
+    let safe_cursor = if cursor.is_finite() {
+        let c = cursor.max(0.0);
+        if dur > 0.0 { c.min(dur) } else { c }
+    } else {
+        0.0
+    };
+    let valid_loop = loop_range.and_then(|(raw_lo, raw_hi)| {
+        if !raw_lo.is_finite() || !raw_hi.is_finite() {
+            return None;
+        }
+        let lo = raw_lo.max(0.0);
+        let hi = raw_hi.max(lo);
+        if dur > 0.0 {
+            let c_lo = lo.min(dur);
+            let c_hi = hi.clamp(c_lo, dur);
+            Some((c_lo, c_hi))
+        } else {
+            Some((lo, hi))
+        }
+    });
+    let Some((lo, hi)) = valid_loop else {
+        let a = (safe_cursor - 2.0).max(0.0);
+        let b = if dur > 0.0 { (safe_cursor + 2.0).min(dur) } else { safe_cursor + 2.0 };
         return (a, b.max(a));
     };
     if hi - lo >= win {
         return (lo, hi);
     }
     let mid = (lo + hi) * 0.5;
-    if duration > 0.0 {
-        if duration <= win {
-            return (0.0, duration);
+    if dur > 0.0 {
+        if dur <= win {
+            return (0.0, dur);
         }
         let mut a = mid - win * 0.5;
         let mut b = mid + win * 0.5;
         if a < 0.0 {
-            b = (b - a).min(duration);
+            b = (b - a).min(dur);
             a = 0.0;
         }
-        if b > duration {
-            a = (a - (b - duration)).max(0.0);
-            b = duration;
+        if b > dur {
+            a = (a - (b - dur)).max(0.0);
+            b = dur;
         }
         return (a, b);
     }
@@ -325,7 +346,13 @@ impl Transport {
         let Some(orig) = self.player.source(0).filter(|_| self.loudness_match) else { return gains };
         let song_dur = self.duration.max(orig.duration());
         let (lo, hi) = loudness_reference_range(self.loop_range(), self.cursor, song_dur);
-        let (a, b) = ((lo * orig.sample_rate()) as i64, (hi * orig.sample_rate()) as i64);
+        let sr = orig.sample_rate();
+        if !lo.is_finite() || !hi.is_finite() || !sr.is_finite() || sr <= 0.0 {
+            return gains;
+        }
+        let max_frames = orig.frames() as f64;
+        let a = (lo * sr).clamp(0.0, max_frames) as i64;
+        let b = (hi * sr).clamp(a as f64, max_frames) as i64;
         let ro = orig.rms(a, b);
         for (slot, gain) in gains.iter_mut().enumerate().skip(1) {
             if is_codec(slot) {

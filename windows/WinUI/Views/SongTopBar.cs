@@ -424,8 +424,9 @@ public sealed partial class MainWindow
                     string rname = runner["name"]?.GetValue<string>() ?? rid;
                     string exe = runner["executable"]?.GetValue<string>() ?? "";
                     string[] args = (runner["args"] as JsonArray)?.Select(n => n?.GetValue<string>() ?? "").ToArray() ?? [];
-                    bool useCudaGpu = StemTimeEstimator.IsCudaManagedRunner(exe, _managedRunners.Runners);
-                    string rEta = StemTimeEstimator.Estimate(StemEstimateTarget.FromCustomRunner(rid, rname, exe, args), duration, "fast", args, useCudaGpu: useCudaGpu).CompactBadgeText;
+                    bool isManaged = StemTimeEstimator.IsManagedDeFormerExecutable(exe);
+                    bool useCudaGpu = StemTimeEstimator.EffectiveCudaGpu(exe, args, _managedRunners.Runners);
+                    string rEta = StemTimeEstimator.Estimate(StemEstimateTarget.FromCustomRunner(rid, rname, exe, args), duration, "fast", args, isManagedRunner: isManaged, useCudaGpu: useCudaGpu).CompactBadgeText;
                     string capturedId = rid;
                     string capturedName = rname;
                     toolsCard.Children.Add(ActionRow("\uE756", rname, null, rEta, async () =>
@@ -434,7 +435,7 @@ public sealed partial class MainWindow
                         if (EngineJobs.JobOf(job) is not long jobId) return;
                         _jobs.Begin(T("커스텀 러너 실행 중: %@", capturedName));
                         _jobs.Track(jobId);
-                        TrackStemsJob(jobId, StemEstimateTarget.FromCustomRunner(capturedId, capturedName, exe, args), "fast", args, useCudaGpu);
+                        TrackStemsJob(jobId, StemEstimateTarget.FromCustomRunner(capturedId, capturedName, exe, args), "fast", args, useCudaGpu, isManaged);
                         await RefreshStateAsync();
                     }));
                 }

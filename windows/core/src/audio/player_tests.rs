@@ -132,6 +132,10 @@ fn loudness_reference_range_and_compute_gains_match_mac() {
     // 5. No loop keeps ±2 s; short song < 3.0 s returns (0.0, duration).
     assert_eq!(loudness_reference_range(None, 5.0, 30.0), (3.0, 7.0));
     assert_eq!(loudness_reference_range(Some((0.5, 0.7)), 0.5, 2.0), (0.0, 2.0));
+    // 6. Out-of-range and non-finite cursor clamp safely inside duration.
+    assert_eq!(loudness_reference_range(None, 40.0, 30.0), (28.0, 30.0));
+    assert_eq!(loudness_reference_range(None, f64::INFINITY, 30.0), (0.0, 2.0));
+    assert_eq!(loudness_reference_range(None, f64::NAN, 30.0), (0.0, 2.0));
 
     // Verify Transport::compute_gains uses the expanded 3.0 s window instead of just a 0.2 s loop.
     let sr = 1000.0;

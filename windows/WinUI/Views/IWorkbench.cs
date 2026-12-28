@@ -25,7 +25,7 @@ internal interface IWorkbench
     ManagedRunnerController ManagedRunners { get; }
 
     /// <summary>Registers an active stems/import/restore/runner job with the floating HUD and session tracker.</summary>
-    void TrackStemsJob(long jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs = null, bool useCudaGpu = false);
+    void TrackStemsJob(long jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs = null, bool useCudaGpu = false, bool isManagedRunner = false);
 
     /// <summary>The window's root: a dialog takes its XamlRoot, a drawing its theme.</summary>
     FrameworkElement Root { get; }
