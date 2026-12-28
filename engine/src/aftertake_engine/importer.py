@@ -547,9 +547,8 @@ def _import_destination(dst: Path, force: bool, target: Path, with_stems: bool, 
             old_audio_sha = None
             if isinstance(old_meta.get("audio"), str):
                 old_audio = safe_project_path(dst, old_meta["audio"])
-                if old_audio.is_file():
+                if old_audio.is_file() and not _os.is_link(old_audio):
                     old_audio_sha = stems._audio_sha256(old_audio)
-                    paths.append(old_audio)
             # Publishing a stem generation retires its predecessor, and either importer
             # can rebuild melody.json. Restore those payloads before their manifests.
             if with_stems:

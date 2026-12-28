@@ -522,6 +522,57 @@ def test_publish_exclusive_posix_and_mocked_windows(tmp_path, monkeypatch):
         _os.publish_exclusive(src4, link, tries=3, wait=0)
 
 
+def test_publish_exclusive_posix_fallbacks_when_link_unsupported(tmp_path, monkeypatch):
+    if _os.IS_WINDOWS:
+        pytest.skip("POSIX fallback test")
+    monkeypatch.setattr(_os.os, "link", lambda s, d: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "not supported")))
+
+    target = tmp_path / "outside.json"
+    target.write_bytes(b"keep")
+    link = tmp_path / "link.json"
+    symlink(link, target)
+    dangling = tmp_path / "dangling.json"
+    symlink(dangling, tmp_path / "missing-target.json")
+
+    if _os.IS_MAC:
+        s1 = tmp_path / "mac1.tmp"
+        d1 = tmp_path / "mac1.json"
+        s1.write_bytes(b'{"via": "renameatx_np"}\n')
+        assert _os.publish_exclusive(s1, d1) is True
+        assert not s1.exists()
+        assert d1.read_bytes() == b'{"via": "renameatx_np"}\n'
+
+        s2 = tmp_path / "mac2.tmp"
+        s2.write_bytes(b'{"overwrite": true}\n')
+        assert _os.publish_exclusive(s2, d1) is False
+        assert d1.read_bytes() == b'{"via": "renameatx_np"}\n'
+
+        with pytest.raises(_os.LinkRefused):
+            _os.publish_exclusive(s2, link)
+        assert target.read_bytes() == b"keep"
+
+    # Simulate filesystem where both os.link and renameatx_np(RENAME_EXCL) are unsupported (e.g. exFAT).
+    monkeypatch.setattr(_os, "_rename_excl_mac", lambda s, d: None)
+    f1 = tmp_path / "fb1.tmp"
+    fd1 = tmp_path / "fb1.json"
+    f1.write_bytes(b'{"via": "o_excl"}\n')
+    assert _os.publish_exclusive(f1, fd1) is True
+    assert not f1.exists()
+    assert fd1.read_bytes() == b'{"via": "o_excl"}\n'
+
+    f2 = tmp_path / "fb2.tmp"
+    f2.write_bytes(b'{"overwrite": true}\n')
+    assert _os.publish_exclusive(f2, fd1) is False
+    assert fd1.read_bytes() == b'{"via": "o_excl"}\n'
+
+    with pytest.raises(_os.LinkRefused):
+        _os.publish_exclusive(f2, link)
+    with pytest.raises(_os.LinkRefused):
+        _os.publish_exclusive(f2, dangling)
+    assert target.read_bytes() == b"keep"
+    assert not (tmp_path / "missing-target.json").exists()
+
+
 def test_read_json_retries_transient_windows_sharing_violation(tmp_path, monkeypatch):
     from aftertake_engine.project import read_json
 

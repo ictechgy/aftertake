@@ -163,8 +163,12 @@ extension AppModel {
         case .openSetupGuide:
             refreshEnvironmentStatus(force: true)
             showSetupGuide = true
-        case .discardPendingRecordingFailure:
-            beat?.discardPendingRecordingFailure()
+        case .discardAudioRecordingFailure:
+            beat?.discardAudioRecordingFailure()
+        case .rebindMissingPendingMIDIToKeys(let ids):
+            _ = beat?.rebindMissingPendingMIDITracksToKeys(ids: ids)
+        case .discardPendingMIDIRecordings(let ids):
+            beat?.discardPendingMIDIRecordings(ids: ids)
         }
     }
 

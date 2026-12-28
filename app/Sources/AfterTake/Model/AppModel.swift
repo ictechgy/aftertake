@@ -383,7 +383,9 @@ final class AppModel: ObservableObject {
             case remakeStaleFixes
             case retryCodec
             case openSetupGuide
-            case discardPendingRecordingFailure
+            case discardAudioRecordingFailure
+            case rebindMissingPendingMIDIToKeys([String])
+            case discardPendingMIDIRecordings([String])
         }
         struct Action: Identifiable, Equatable {
             let id = UUID()

@@ -714,6 +714,34 @@ def test_create_json_exclusive_publishes_complete_bytes_and_preserves_existing_o
     assert not list(dst.glob(".marks.json.*.tmp"))
 
 
+def test_force_rollback_does_not_snapshot_marks_or_candidates_via_bogus_audio_meta(tmp_path, monkeypatch):
+    from aftertake_engine import importer
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    src = tmp_path / "song.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), src, SR)
+    for target_json in ("marks.json", "candidates.json"):
+        dst = import_song(src, slug=f"bogus-{target_json.split('.')[0]}")
+        meta = read_json(dst / "project.json")
+        meta["audio"] = target_json
+        importer.write_json(dst / "project.json", meta)
+        concurrent = {"schema_version": 1, "marker": f"concurrent-{target_json}"}
+        original_write = importer.write_json
+
+        def concurrent_edit_then_fail(path, data):
+            if path.name == "project.json":
+                original_write(dst / target_json, concurrent)
+                raise OSError("failed after bogus audio snapshot")
+            return original_write(path, data)
+
+        monkeypatch.setattr(importer, "write_json", concurrent_edit_then_fail)
+        with pytest.raises(OSError, match="failed after bogus audio snapshot"):
+            import_song(src, slug=dst.name, force=True)
+        assert read_json(dst / "project.json") == meta
+        assert read_json(dst / target_json) == concurrent
+        monkeypatch.setattr(importer, "write_json", original_write)
+
+
 def test_force_rollback_does_not_mask_original_error_when_app_write_lock_is_symlink(tmp_path, monkeypatch):
     from aftertake_engine import importer
 

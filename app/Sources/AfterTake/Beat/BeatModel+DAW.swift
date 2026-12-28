@@ -322,6 +322,10 @@ extension BeatModel {
 
     func removeInstrumentTrack(_ id: String) {
         guard doc.instrument(id) != nil else { return }
+        guard !pendingMIDIRecordings.contains(where: { $0.clip.track_id == id }) else {
+            showSoundWarnings([String(localized: "대기 중인 MIDI 녹음이 남아 있는 트랙은 삭제할 수 없어요")])
+            return
+        }
         change(String(localized: "악기 트랙 삭제")) { d in
             var list = d.instruments ?? []
             list.removeAll { $0.id == id }

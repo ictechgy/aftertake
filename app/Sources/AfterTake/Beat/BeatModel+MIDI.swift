@@ -51,6 +51,10 @@ struct BeatRecoveryDocument: Encodable {
     }
 }
 
+enum BeatRecoveryError: Error {
+    case invalidPendingRecording
+}
+
 enum MIDIRecordingCommitFailure: Error, Equatable {
     case missingTrack
     case clipLimit
@@ -511,13 +515,18 @@ extension BeatModel {
         }
     }
 
-    static func sanitizePendingMIDIRecordings(_ raw: [PendingMIDIRecording]) -> [PendingMIDIRecording] {
-        raw.compactMap { entry in
+    static func sanitizePendingMIDIRecordings(_ raw: [PendingMIDIRecording]) throws -> [PendingMIDIRecording] {
+        try raw.map { entry in
             var clip = entry.clip
+            guard clip.start_bar >= 0,
+                  clip.start_bar <= BeatDocument.maxMIDIStartBar,
+                  clip.bars >= 1,
+                  clip.bars <= 64,
+                  !clip.start_bar.addingReportingOverflow(clip.bars).overflow else {
+                throw BeatRecoveryError.invalidPendingRecording
+            }
             let cid = clip.id.trimmingCharacters(in: .whitespaces)
             clip.id = cid.isEmpty ? "clip-" + BeatDocument.newID() : cid
-            clip.start_bar = max(0, clip.start_bar)
-            clip.bars = min(64, max(1, clip.bars))
             clip.loop_bars = clip.loop_bars.flatMap { l -> Int? in
                 let clamped = min(clip.bars, max(1, l))
                 return clamped >= clip.bars ? nil : clamped
@@ -540,7 +549,9 @@ extension BeatModel {
                     vel: min(1.0, max(0.05, (nt.vel * 1000).rounded() / 1000))
                 )
             }.sorted { ($0.step, $0.pitch) < ($1.step, $1.pitch) }
-            guard !cleanNotes.isEmpty else { return nil }
+            guard !cleanNotes.isEmpty else {
+                throw BeatRecoveryError.invalidPendingRecording
+            }
             clip.notes = cleanNotes
             return PendingMIDIRecording(clip: clip, mode: entry.mode)
         }
@@ -553,13 +564,30 @@ extension BeatModel {
         guard row == "keys" || row == "bass" || base.instrument(row) != nil else {
             return .failure(.missingTrack)
         }
+        guard recorded.start_bar >= 0,
+              recorded.start_bar <= BeatDocument.maxMIDIStartBar,
+              recorded.bars >= 1,
+              recorded.bars <= 64 else {
+            return .failure(.invalidDocument)
+        }
+        let (rangeEnd, rangeOverflow) = recorded.start_bar.addingReportingOverflow(recorded.bars)
+        guard !rangeOverflow, rangeEnd >= recorded.start_bar else {
+            return .failure(.invalidDocument)
+        }
         var clips = base.effectiveClips
-        let range = recorded.start_bar..<(recorded.start_bar + recorded.bars)
+        let range = recorded.start_bar..<rangeEnd
         var selection = recorded.id
         if pending.mode == .overdub,
-           let index = clips.firstIndex(where: { $0.track_id == row && $0.muted != true
-               && $0.start_bar <= range.lowerBound && $0.start_bar + $0.bars >= range.upperBound }) {
-            let existing = expandedMIDIClip(clips[index], in: clips[index].start_bar..<(clips[index].start_bar + clips[index].bars))
+           let index = clips.firstIndex(where: { clip in
+               guard clip.track_id == row, clip.muted != true, clip.start_bar >= 0, clip.bars >= 1 else { return false }
+               let (clipEnd, overflow) = clip.start_bar.addingReportingOverflow(clip.bars)
+               return !overflow && clip.start_bar <= range.lowerBound && clipEnd >= range.upperBound
+           }) {
+            let (existingEnd, existingOverflow) = clips[index].start_bar.addingReportingOverflow(clips[index].bars)
+            guard !existingOverflow, existingEnd >= clips[index].start_bar else {
+                return .failure(.invalidDocument)
+            }
+            let existing = expandedMIDIClip(clips[index], in: clips[index].start_bar..<existingEnd)
             let offset = Double((recorded.start_bar - existing.start_bar) * 16)
             clips[index] = existing
             clips[index].notes += recorded.notes.map { note in
@@ -572,8 +600,9 @@ extension BeatModel {
         } else {
             if pending.mode == .replace {
                 clips = clips.flatMap { clip -> [MidiClip] in
-                    let end = clip.start_bar + clip.bars
-                    guard clip.track_id == row, clip.start_bar < range.upperBound, end > range.lowerBound else { return [clip] }
+                    guard clip.track_id == row, clip.start_bar >= 0, clip.bars >= 1 else { return [clip] }
+                    let (end, overflow) = clip.start_bar.addingReportingOverflow(clip.bars)
+                    guard !overflow, clip.start_bar < range.upperBound, end > range.lowerBound else { return [clip] }
                     var pieces: [MidiClip] = []
                     if clip.start_bar < range.lowerBound {
                         pieces.append(expandedMIDIClip(clip, in: clip.start_bar..<range.lowerBound))

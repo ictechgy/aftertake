@@ -3258,4 +3258,77 @@ T: dict[str, tuple[str, str, str]] = {
     '60분': ('60 min', '60分', '60 分钟'),
     '120분 (최대 · 12스템 권장)': ('120 min (max · recommended for 12 stems)', '120分（最大・12ステム推奨）', '120 分钟（最大 · 推荐用于 12 轨）'),
     '%lld초 (사용자 지정)': ('%lld s (custom)', '%lld秒（カスタム）', '%lld 秒（自定义）'),
+    # Beat MIDI/audio recording failure recovery & isolated discard banners.
+    'MIDI 녹음을 비트 문서에 반영하지 못했어요. 복구 사본을 저장해 두세요': (
+        'Couldn’t apply the MIDI recording to the beat document. Save a recovery copy.',
+        'MIDI 録音をビートに反映できませんでした。復旧用コピーを保存してください。',
+        '无法将 MIDI 录音应用到节拍文档。请保存恢复副本。'),
+    'MIDI 녹음을 아직 반영하지 못했어요': (
+        'MIDI recording hasn’t been applied yet',
+        'MIDI 録音がまだ反映されていません',
+        'MIDI 录音尚未应用'),
+    '건반 트랙으로 옮겨 반영': (
+        'Move to Keys & Apply',
+        '鍵盤トラックに移して反映',
+        '移至键盘轨并应用'),
+    '녹음한 악기 트랙이 삭제되어 MIDI 테이크를 반영하지 못했어요. 실행 취소(⌘Z)로 트랙을 되돌리거나 복구 사본을 저장하세요': (
+        'The recorded instrument track was deleted, so the MIDI take couldn’t be applied. Undo (⌘Z) to restore the track or save a recovery copy.',
+        '録音した楽器トラックが削除されたため、MIDI テイクを反映できませんでした。取り消し（⌘Z）でトラックを戻すか、復旧用コピーを保存してください。',
+        '录制的乐器轨已被删除，无法应用该 MIDI 片段。请撤销（⌘Z）以恢复音轨，或保存恢复副本。'),
+    '대기 중인 MIDI 녹음 %lld건은 복구 사본에 함께 저장되지만, 실패한 오디오 녹음은 복구 가능한 오디오 파일이 없어 문서 사본에 포함되지 않아요.': (
+        '%lld pending MIDI recording(s) will be saved with a recovery copy, but the failed audio recording has no recoverable file and isn’t included in a document copy.',
+        '待機中の MIDI 録音 %lld 件は復旧用コピーに一緒に保存されますが、失敗したオーディオ録音には復元できるファイルがないため文書コピーに含まれません。',
+        '%lld 条待处理的 MIDI 录音会随恢复副本一同保存，但失败的音频录音没有可恢复的文件，不会包含在文档副本中。'),
+    '대기 중인 MIDI 녹음 %lld건의 대상 트랙이 없어졌어요. 건반 트랙으로 옮겨 반영하거나 폐기하고, 필요하면 복구 사본을 저장하세요.': (
+        'The target track for %lld pending MIDI recording(s) is missing. Move them to Keys to apply, discard them, or save a recovery copy.',
+        '待機中の MIDI 録音 %lld 件の対象トラックが見つかりません。鍵盤トラックに移して反映するか破棄し、必要なら復旧用コピーを保存してください。',
+        '%lld 条待处理的 MIDI 录音缺少目标音轨。请将其移至键盘轨并应用、丢弃，或根据需要保存恢复副本。'),
+    '대기 중인 MIDI 녹음 %lld건이 있어요. 클립 자리를 비우거나 삭제한 트랙을 되돌린 뒤 다시 시도하고, 필요하면 복구 사본을 저장하세요.': (
+        '%lld MIDI recording(s) are pending. Free a clip slot or restore the deleted track and try again, or save a recovery copy.',
+        '待機中の MIDI 録音 %lld 件があります。クリップの空きを作るか削除したトラックを戻してから再試行し、必要なら復旧用コピーを保存してください。',
+        '有 %lld 条待处理的 MIDI 录音。请腾出片段空位或恢复已删除的音轨后重试，必要时保存恢复副本。'),
+    '대기 중인 MIDI 녹음 폐기': (
+        'Discard Pending MIDI',
+        '待機中の MIDI 録音を破棄',
+        '丢弃待处理的 MIDI 录音'),
+    '대기 중인 MIDI 녹음이 남아 있는 트랙은 삭제할 수 없어요': (
+        'You can’t delete a track that still has pending MIDI recordings.',
+        '待機中の MIDI 録音が残っているトラックは削除できません。',
+        '无法删除仍有待处理 MIDI 录音的音轨。'),
+    '문서 사본 저장…': (
+        'Save Document Copy…',
+        '文書コピーを保存…',
+        '保存文档副本…'),
+    '문서 사본을 저장하지 못했어요': (
+        'Couldn’t save document copy',
+        '文書コピーを保存できませんでした',
+        '无法保存文档副本'),
+    '문서 사본을 저장했어요 (실패한 오디오 녹음 제외)': (
+        'Saved document copy (failed audio recording excluded)',
+        '文書コピーを保存しました（失敗したオーディオ録音は除外）',
+        '已保存文档副本（不含失败的音频录音）'),
+    '미반영 MIDI 녹음은 복구 사본에 함께 저장되지만, 실패한 오디오 녹음은 복구 사본에 포함되지 않아요.': (
+        'Pending MIDI recordings are included in a recovery copy, but the failed audio recording isn’t included.',
+        '未反映の MIDI 録音は復旧用コピーに一緒に保存されますが、失敗したオーディオ録音は含まれません。',
+        '未应用的 MIDI 录音会包含在恢复副本中，但失败的音频录音不会包含在内。'),
+    '복구 사본의 미반영 MIDI 녹음 %lld건이 대기 중이에요': (
+        '%lld pending MIDI recording(s) from the recovery copy are waiting.',
+        '復旧用コピーの未反映 MIDI 録音 %lld 件が待機中です。',
+        '来自恢复副本的 %lld 条未应用 MIDI 录音正在等待处理。'),
+    '실패한 오디오 녹음 무시': (
+        'Ignore Failed Audio Recording',
+        '失敗したオーディオ録音を無視',
+        '忽略失败的音频录音'),
+    '실패한 오디오 녹음은 문서 사본에 포함되지 않아요. 문서 사본만 저장하거나, 무시하고 종료할 수 있어요.': (
+        'The failed audio recording isn’t included in a document copy. You can save the document copy only, or ignore it and quit.',
+        '失敗したオーディオ録音は文書コピーに含まれません。文書コピーだけ保存するか、無視して終了できます。',
+        '失败的音频录音不会包含在文档副本中。您可以仅保存文档副本，或忽略后退出。'),
+    '실패한 오디오 녹음은 복구 가능한 오디오 파일이 없어 문서 사본에 포함되지 않아요. 무시하고 닫거나 문서를 별도로 저장할 수 있어요.': (
+        'The failed audio recording has no recoverable audio file and isn’t included in a document copy. You can ignore it and close, or save a separate copy of the document.',
+        '失敗したオーディオ録音には復元できるオーディオファイルがないため文書コピーに含まれません。無視して閉じるか、文書を別名で保存できます。',
+        '失败的音频录音没有可恢复的音频文件，不会包含在文档副本中。您可以忽略并关闭，或另存文档副本。'),
+    '오디오 녹음을 저장하지 못했어요': (
+        'Couldn’t save audio recording',
+        'オーディオ録音を保存できませんでした',
+        '无法保存音频录音'),
 }

@@ -80,8 +80,11 @@ final class BeatModel: ObservableObject {
     var recordWhenReady = false
     @Published var pendingMIDIRecordings: [PendingMIDIRecording] = []
     @Published var audioRecordingCommitFailed = false
-    private var loadedPendingMIDIFromDisk = false
+    private var pendingMIDIRecordingsOnDisk = false
     var hasPendingRecordingFailure: Bool { !pendingMIDIRecordings.isEmpty || audioRecordingCommitFailed }
+    var missingTrackPendingMIDIIDs: [String] {
+        pendingMIDIRecordings.filter { !isMIDIRow($0.clip.track_id) }.map(\.clip.id)
+    }
     var inputGeneration = 0
     var recordingBusy: Bool { recordingState != .idle || midiRecordingTrackID != nil || midiRecordWhenReady }
     /// First-time 6-card vibe picker shown when creating a brand-new beat or previewing styles on an existing beat.
@@ -180,9 +183,9 @@ final class BeatModel: ObservableObject {
                 let read = try JSONDecoder().decode(BeatDocument.self, from: data)
                 d = read.sanitized(soundBank: soundBank)
                 repaired = d != read
-                if let env = try? JSONDecoder().decode(BeatRecoveryEnvelope.self, from: data),
-                   let rawPending = env.pending_midi_recordings, !rawPending.isEmpty {
-                    loadedPending = Self.sanitizePendingMIDIRecordings(rawPending)
+                let env = try JSONDecoder().decode(BeatRecoveryEnvelope.self, from: data)
+                if let rawPending = env.pending_midi_recordings, !rawPending.isEmpty {
+                    loadedPending = try Self.sanitizePendingMIDIRecordings(rawPending)
                 }
             } catch {
                 NSLog("AfterTake: cannot decode beat.json: \(error)")
@@ -210,7 +213,7 @@ final class BeatModel: ObservableObject {
         if bad { showError(String(localized: "beat.json을 읽지 못해 저장하지 않아요")) }
         if !loadedPending.isEmpty {
             pendingMIDIRecordings = loadedPending
-            loadedPendingMIDIFromDisk = true
+            pendingMIDIRecordingsOnDisk = true
             showSoundWarnings([String(localized: "복구 사본의 미반영 MIDI 녹음 \(loadedPending.count)건이 대기 중이에요")])
         }
         loadExports()
@@ -254,8 +257,9 @@ final class BeatModel: ObservableObject {
             guard commitSingleMIDIRecording(first) else { return false }
             pendingMIDIRecordings.removeFirst()
         }
-        if loadedPendingMIDIFromDisk && pendingMIDIRecordings.isEmpty {
-            loadedPendingMIDIFromDisk = false
+        if pendingMIDIRecordings.isEmpty && pendingMIDIRecordingsOnDisk && !isDirty && !unreadable {
+            isDirty = true
+            scheduleSave()
         }
         return true
     }
@@ -266,16 +270,39 @@ final class BeatModel: ObservableObject {
         return midiOK && !audioRecordingCommitFailed
     }
 
-    func discardPendingRecordingFailure() {
-        pendingMIDIRecordings.removeAll()
+    func discardAudioRecordingFailure() {
         audioRecordingCommitFailed = false
-        if loadedPendingMIDIFromDisk {
-            loadedPendingMIDIFromDisk = false
-            if !unreadable {
-                isDirty = true
-                scheduleSave()
+    }
+
+    func discardPendingMIDIRecordings(ids: [String]) {
+        let targets = Set(ids)
+        let before = pendingMIDIRecordings.count
+        pendingMIDIRecordings.removeAll { targets.contains($0.clip.id) }
+        guard pendingMIDIRecordings.count != before else { return }
+        if pendingMIDIRecordingsOnDisk, !unreadable {
+            isDirty = true
+            scheduleSave()
+        }
+    }
+
+    @discardableResult
+    func rebindMissingPendingMIDITracksToKeys(ids: [String]) -> Bool {
+        let targets = Set(ids)
+        var changed = false
+        for i in pendingMIDIRecordings.indices {
+            if targets.contains(pendingMIDIRecordings[i].clip.id),
+               !isMIDIRow(pendingMIDIRecordings[i].clip.track_id) {
+                pendingMIDIRecordings[i].clip.track_id = "keys"
+                changed = true
             }
         }
+        guard changed else { return retryPendingMIDIRecordings() }
+        let ok = retryPendingMIDIRecordings()
+        if !ok, pendingMIDIRecordingsOnDisk, !unreadable {
+            isDirty = true
+            scheduleSave()
+        }
+        return ok
     }
 
     @discardableResult
@@ -290,7 +317,7 @@ final class BeatModel: ObservableObject {
         stopRecording(synchronously: true)
         pendingMIDIRecordings.removeAll()
         audioRecordingCommitFailed = false
-        loadedPendingMIDIFromDisk = false
+        pendingMIDIRecordingsOnDisk = false
         auWindow.close()
         stopMIDIHardware()
         closed = true
@@ -1726,6 +1753,7 @@ final class BeatModel: ObservableObject {
         }
         guard files.write(data: data, "beat.json") else { return false }
         diskSignature = Self.signature(data)
+        pendingMIDIRecordingsOnDisk = !pendingMIDIRecordings.isEmpty
         if let kept {
             lastConflictBackup = kept
             showError(String(localized: "beat.json이 다른 곳에서 바뀌어 있었어요. 그 내용은 \(kept.lastPathComponent)에 남겨 두고 지금 비트를 저장했어요"))

@@ -89,6 +89,7 @@ struct BeatDocument: Codable, Equatable {
     static let maxTracks = 24
     static let maxInstruments = 16
     static let maxClips = 128
+    static let maxMIDIStartBar = maxSections * maxSectionBars
 
     var totalBars: Int { sections.reduce(0) { $0 + $1.bars } }
 
@@ -312,7 +313,7 @@ struct BeatDocument: Codable, Equatable {
                     id: cid,
                     track_id: target,
                     name: clip.name,
-                    start_bar: max(0, clip.start_bar),
+                    start_bar: min(Self.maxMIDIStartBar, max(0, clip.start_bar)),
                     bars: cb,
                     loop_bars: lb,
                     notes: cleanNotes,

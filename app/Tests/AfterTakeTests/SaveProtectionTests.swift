@@ -729,17 +729,10 @@ final class SaveProtectionTests: ProjectTestCase {
         })
         XCTAssertTrue(reloadedFromRecovery.close(force: true))
 
-        // 2. Deleted target track rejects retry until Undo restores the track (Finding E).
+        // 2. Removing the target track of a pending MIDI take is refused (Finding #2).
         separateUndo { beat.removeInstrumentTrack(row) }
-        separateUndo { beat.change("free-slot-after-delete") { $0.clips?.removeLast() } }
-        XCTAssertFalse(beat.retryPendingRecordingCommit())
-        XCTAssertFalse(app.flush())
-        XCTAssertEqual(beat.pendingMIDIRecordings.count, 1)
-        beat.undo()
-        beat.undo()
         XCTAssertNotNil(beat.doc.instrument(row))
-        XCTAssertEqual(beat.doc.effectiveClips.count, BeatDocument.maxClips)
-        XCTAssertFalse(beat.retryPendingRecordingCommit())
+        XCTAssertEqual(beat.pendingMIDIRecordings.count, 1)
 
         // 3. Second recording never discards take A (Finding B).
         // B1: Still at 128 clips -> toggleRecording() is blocked; direct stopMIDIRecording queues [A, B].
@@ -835,7 +828,7 @@ final class SaveProtectionTests: ProjectTestCase {
         XCTAssertEqual(rowClips[2].notes.map(\.pitch), [64, 65])
         XCTAssertTrue(replaceApp.closeProject(force: true))
 
-        // 5. Audio recorder finish() failure stays sticky across no-op toggleRecording() until discarded (Finding F).
+        // 5. Audio failure banner NEVER discards a later pending MIDI take (Finding #1 P0).
         beat.midiArmedTrackID = nil
         beat.armedAudioTracks.removeAll()
         let rec = try BeatRecorder(root: dBeat,
@@ -856,34 +849,198 @@ final class SaveProtectionTests: ProjectTestCase {
         XCTAssertTrue(beat.audioRecordingCommitFailed)
         XCTAssertFalse(app.flush())
 
-        // While audioRecordingCommitFailed is true, unblocking a pending MIDI take still commits MIDI alone.
+        // Capture the stale audio-ignore banner action BEFORE recording a pending MIDI take.
+        XCTAssertFalse(app.open(dSong))
+        XCTAssertEqual(app.root, dBeat)
+        let staleAudioDiscard = try XCTUnwrap(app.activeError?.actions.first {
+            $0.kind == .discardAudioRecordingFailure
+        })
+
+        // Now record a pending MIDI take at bar 3 (128 clips already full).
         beat.midiTake = makeTake(row: row, startBar: 3, pitch: 74)
         beat.midiRecordingTrackID = row
         var stoppedWithAudioFail = true
         separateUndo { stoppedWithAudioFail = beat.stopMIDIRecording() }
         XCTAssertFalse(stoppedWithAudioFail)
         XCTAssertEqual(beat.pendingMIDIRecordings.map { $0.clip.notes.first?.pitch }, [74])
-        separateUndo { beat.change("free-slot-during-audio-fail") { $0.clips?.removeAll { $0.id == "filler-2" } } }
-        var midiRetried = false
-        separateUndo { midiRetried = beat.retryPendingMIDIRecordings() }
-        XCTAssertTrue(midiRetried)
-        XCTAssertTrue(beat.pendingMIDIRecordings.isEmpty)
-        XCTAssertTrue(beat.doc.effectiveClips.contains {
-            $0.track_id == row && $0.notes.contains { $0.pitch == 74 }
-        })
-        XCTAssertTrue(beat.flush())
-        XCTAssertTrue(beat.audioRecordingCommitFailed)
-        XCTAssertFalse(app.flush())
 
-        XCTAssertFalse(app.open(dSong))
-        XCTAssertEqual(app.root, dBeat)
-        let discardAction = try XCTUnwrap(app.activeError?.actions.first {
-            $0.kind == .discardPendingRecordingFailure
-        })
-        app.performErrorAction(discardAction)
+        // Invoking the stale audio-ignore button clears ONLY audioRecordingCommitFailed; MIDI stays intact!
+        app.performErrorAction(staleAudioDiscard)
         XCTAssertFalse(beat.audioRecordingCommitFailed)
+        XCTAssertEqual(beat.pendingMIDIRecordings.map { $0.clip.notes.first?.pitch }, [74])
+        XCTAssertFalse(app.flush())
+        XCTAssertFalse(beat.retryPendingRecordingCommit())
+
+        // Auto-save while pending persists pending_midi_recordings; targeted discard clears only named IDs.
+        separateUndo { beat.change("tempo-auto-save-pending") { $0.tempo = 108 } }
+        XCTAssertTrue(beat.flush())
+        beat.midiTake = makeTake(row: row, startBar: 4, pitch: 76)
+        beat.midiRecordingTrackID = row
+        var stoppedExtra = true
+        separateUndo { stoppedExtra = beat.stopMIDIRecording() }
+        XCTAssertFalse(stoppedExtra)
+        let pendingIDs = beat.pendingMIDIRecordings.map(\.clip.id)
+        XCTAssertEqual(pendingIDs.count, 2)
+        beat.discardPendingMIDIRecordings(ids: [pendingIDs[1]])
+        XCTAssertEqual(beat.pendingMIDIRecordings.map(\.clip.id), [pendingIDs[0]])
+        beat.discardPendingMIDIRecordings(ids: [pendingIDs[0]])
+        XCTAssertTrue(beat.pendingMIDIRecordings.isEmpty)
+        XCTAssertTrue(beat.isDirty)
         XCTAssertTrue(app.flush())
+        let clearedAfterDiscard = BeatModel(root: dBeat, title: "Cleared")
+        clearedAfterDiscard.player.headless = true
+        clearedAfterDiscard.previewOnPick = false
+        XCTAssertTrue(clearedAfterDiscard.pendingMIDIRecordings.isEmpty)
+        XCTAssertTrue(clearedAfterDiscard.close(force: true))
         XCTAssertTrue(app.closeProject(force: true))
         XCTAssertNil(app.root)
+    }
+
+    /// Reopened recovery files with missing tracks offer rebind-to-keys and targeted discard (Finding #2).
+    func testReopenedMissingTrackPendingMIDIOffersRebindAndDiscard() throws {
+        let dSong = try makeProject("missing-track-switch-song")
+        for actionKind in ["rebind", "discard"] {
+            let dBeat = try makeBeatFolder("beat-missing-\(actionKind)")
+            let baseDoc = BeatDocument.template(.boomBap)
+            let pending = PendingMIDIRecording(
+                clip: MidiClip(id: "pending-missing-1", track_id: "inst-gone", name: "Synth",
+                               start_bar: 0, bars: 1, notes: [MidiNote(pitch: 67, step: 0, len: 1, vel: 0.8)]),
+                mode: .overdub
+            )
+            let envData = try XCTUnwrap(ProjectFiles.encoded(BeatRecoveryDocument(beat: baseDoc, pending_midi_recordings: [pending])))
+            try envData.write(to: dBeat.appendingPathComponent("beat.json"), options: .atomic)
+
+            let app = AppModel()
+            let undo = UndoManager()
+            app.undoManager = undo
+            app.open(dBeat)
+            let beat = try XCTUnwrap(app.beat)
+            beat.player.headless = true
+            beat.previewOnPick = false
+            XCTAssertEqual(beat.pendingMIDIRecordings.count, 1)
+            XCTAssertFalse(app.flush())
+            XCTAssertFalse(app.open(dSong))
+            XCTAssertEqual(app.root, dBeat)
+
+            if actionKind == "rebind" {
+                let rebindAction = try XCTUnwrap(app.activeError?.actions.first {
+                    if case .rebindMissingPendingMIDIToKeys = $0.kind { return true }
+                    return false
+                })
+                app.performErrorAction(rebindAction)
+                XCTAssertTrue(beat.pendingMIDIRecordings.isEmpty)
+                XCTAssertTrue(app.flush())
+                let reloaded = BeatModel(root: dBeat, title: "Rebound")
+                reloaded.player.headless = true
+                reloaded.previewOnPick = false
+                XCTAssertTrue(reloaded.pendingMIDIRecordings.isEmpty)
+                XCTAssertTrue(reloaded.doc.effectiveClips.contains {
+                    $0.track_id == "keys" && $0.notes.contains { $0.pitch == 67 }
+                })
+                XCTAssertTrue(reloaded.close(force: true))
+            } else {
+                let discardAction = try XCTUnwrap(app.activeError?.actions.first {
+                    if case .discardPendingMIDIRecordings = $0.kind { return true }
+                    return false
+                })
+                app.performErrorAction(discardAction)
+                XCTAssertTrue(beat.pendingMIDIRecordings.isEmpty)
+                XCTAssertTrue(app.flush())
+                let reloaded = BeatModel(root: dBeat, title: "Discarded")
+                reloaded.player.headless = true
+                reloaded.previewOnPick = false
+                XCTAssertTrue(reloaded.pendingMIDIRecordings.isEmpty)
+                XCTAssertTrue(reloaded.doc.effectiveClips.isEmpty)
+                XCTAssertTrue(reloaded.close(force: true))
+            }
+            XCTAssertTrue(app.closeProject(force: true))
+        }
+    }
+
+    /// Corrupt recovery entries and overflowing start_bar values mark beat.json unreadable without overwriting bytes (Findings #3, #4).
+    func testMalformedOrOverflowingPendingMIDIRecoveryPreservesDiskBytes() throws {
+        let validDoc = BeatDocument.template(.boomBap)
+        let baseData = try XCTUnwrap(ProjectFiles.encoded(validDoc))
+
+        // Finding #3: one valid entry + one entry with invalid mode.
+        var json1 = try XCTUnwrap(JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        json1["pending_midi_recordings"] = [
+            [
+                "mode": "overdub",
+                "clip": [
+                    "id": "good-1",
+                    "track_id": "keys",
+                    "name": "Good",
+                    "start_bar": 0,
+                    "bars": 1,
+                    "notes": [["id": "n1", "pitch": 60, "step": 0, "len": 1, "vel": 0.8]],
+                ],
+            ],
+            [
+                "mode": "unknown",
+                "clip": [
+                    "id": "bad-1",
+                    "track_id": "keys",
+                    "name": "Bad",
+                    "start_bar": 1,
+                    "bars": 1,
+                    "notes": [["id": "n2", "pitch": 62, "step": 0, "len": 1, "vel": 0.8]],
+                ],
+            ],
+        ]
+        let corruptData = try JSONSerialization.data(withJSONObject: json1, options: [.sortedKeys])
+        let dCorrupt = try makeBeatFolder("beat-corrupt-pending")
+        try corruptData.write(to: dCorrupt.appendingPathComponent("beat.json"), options: .atomic)
+        let corruptBeat = BeatModel(root: dCorrupt, title: "Corrupt")
+        corruptBeat.player.headless = true
+        corruptBeat.previewOnPick = false
+        XCTAssertTrue(corruptBeat.unreadable)
+        XCTAssertFalse(corruptBeat.flush())
+        XCTAssertEqual(try bytes(dCorrupt, "beat.json"), corruptData)
+        XCTAssertTrue(corruptBeat.close(force: true))
+
+        // Finding #4: Int.max start_bar with bars=1 must refuse cleanly without overflow trap.
+        var json2 = try XCTUnwrap(JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        json2["pending_midi_recordings"] = [
+            [
+                "mode": "overdub",
+                "clip": [
+                    "id": "overflow-1",
+                    "track_id": "keys",
+                    "name": "Overflow",
+                    "start_bar": Int.max,
+                    "bars": 1,
+                    "notes": [["id": "n1", "pitch": 60, "step": 0, "len": 1, "vel": 0.8]],
+                ],
+            ],
+        ]
+        let overflowData = try JSONSerialization.data(withJSONObject: json2, options: [.sortedKeys])
+        let dOverflow = try makeBeatFolder("beat-overflow-pending")
+        try overflowData.write(to: dOverflow.appendingPathComponent("beat.json"), options: .atomic)
+        let overflowBeat = BeatModel(root: dOverflow, title: "Overflow")
+        overflowBeat.player.headless = true
+        overflowBeat.previewOnPick = false
+        XCTAssertTrue(overflowBeat.unreadable)
+        XCTAssertFalse(overflowBeat.flush())
+        XCTAssertEqual(try bytes(dOverflow, "beat.json"), overflowData)
+        XCTAssertTrue(overflowBeat.close(force: true))
+
+        // Direct applyMIDIRecording with Int.max start_bar returns .invalidDocument instead of trapping.
+        let dClean = try makeBeatFolder("beat-direct-overflow")
+        let cleanBeat = BeatModel(root: dClean, title: "Clean")
+        cleanBeat.player.headless = true
+        cleanBeat.previewOnPick = false
+        let overflowPending = PendingMIDIRecording(
+            clip: MidiClip(track_id: "keys", start_bar: Int.max, bars: 1,
+                           notes: [MidiNote(pitch: 60, step: 0, len: 1, vel: 0.8)]),
+            mode: .overdub
+        )
+        let res = cleanBeat.applyMIDIRecording(overflowPending, to: cleanBeat.doc)
+        if case .failure(.invalidDocument) = res {
+            // Expected
+        } else {
+            XCTFail("Expected .failure(.invalidDocument), got \(res)")
+        }
+        XCTAssertTrue(cleanBeat.close(force: true))
     }
 }

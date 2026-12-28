@@ -277,6 +277,63 @@ def rename(src, dst, *, tries: int = 40, wait: float = 0.05) -> None:
         time.sleep(wait)
 
 
+_AT_FDCWD = -2
+_RENAME_EXCL = 0x00000004
+_LINK_UNSUPPORTED = frozenset(
+    e for e in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", None), errno.EINVAL) if e is not None
+)
+
+
+def _rename_excl_mac(src, dst) -> bool | None:
+    """macOS atomic non-replacing rename (`renameatx_np(..., RENAME_EXCL)`).
+    Returns True if published, False if dst exists, None if unsupported on this filesystem."""
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    fn = libc.renameatx_np
+    fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
+    ctypes.set_errno(0)
+    if fn(_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dst), _RENAME_EXCL) == 0:
+        return True
+    err = ctypes.get_errno()
+    if err == errno.EEXIST:
+        if is_link(dst):
+            raise LinkRefused(errno.ELOOP, "link", str(dst))
+        return False
+    if err in _LINK_UNSUPPORTED:
+        return None
+    raise OSError(err, os.strerror(err), str(dst))
+
+
+def _create_exclusive_from_file(src, dst) -> bool:
+    """Fallback for POSIX volumes without hard links or RENAME_EXCL (e.g. exFAT/FAT32).
+    Never overwrites or unlinks dst on error."""
+    payload = Path(src).read_bytes()
+    flags = (os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        fd = os.open(dst, flags, 0o644)
+    except FileExistsError:
+        if is_link(dst):
+            raise LinkRefused(errno.ELOOP, "link", str(dst)) from None
+        return False
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise LinkRefused(errno.ELOOP, "link", str(dst)) from exc
+        raise
+    try:
+        f = os.fdopen(fd, "wb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with f:
+        f.write(payload)
+    try:
+        unlink(src)
+    except OSError:
+        pass
+    return True
+
+
 def publish_exclusive(src, dst, *, tries: int = 40, wait: float = 0.05) -> bool:
     """Atomically publish a completed file `src` to `dst` only if `dst` does not exist.
     Never overwrites or removes `dst`, and refuses links (including dangling symlinks)."""
@@ -306,6 +363,14 @@ def publish_exclusive(src, dst, *, tries: int = 40, wait: float = 0.05) -> bool:
         if is_link(dst):
             raise LinkRefused(errno.ELOOP, "link", str(dst)) from None
         return False
+    except OSError as exc:
+        if exc.errno not in _LINK_UNSUPPORTED:
+            raise
+        if IS_MAC:
+            res = _rename_excl_mac(src, dst)
+            if res is not None:
+                return res
+        return _create_exclusive_from_file(src, dst)
     try:
         unlink(src)
     except OSError:
