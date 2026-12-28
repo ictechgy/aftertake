@@ -940,7 +940,7 @@ final class SaveProtectionTests: ProjectTestCase {
                 XCTAssertTrue(reloaded.close(force: true))
             } else {
                 let discardAction = try XCTUnwrap(app.activeError?.actions.first {
-                    if case .discardPendingMIDIRecordings = $0.kind { return true }
+                    if case .discardPendingMIDIRecordings(_, let missingOnly) = $0.kind { return !missingOnly }
                     return false
                 })
                 app.performErrorAction(discardAction)
@@ -1011,17 +1011,126 @@ final class SaveProtectionTests: ProjectTestCase {
         mixedBeat.previewOnPick = false
         XCTAssertFalse(mixedApp.open(dSong))
         let discardOnlyMissing = try XCTUnwrap(mixedApp.activeError?.actions.first {
-            if case .discardPendingMIDIRecordings(let ids) = $0.kind { return ids == ["miss-p"] }
+            if case .discardPendingMIDIRecordings(let ids, let missingOnly) = $0.kind {
+                return missingOnly && ids == ["miss-p"]
+            }
             return false
         })
         XCTAssertTrue(mixedApp.activeError?.actions.contains {
-            if case .discardPendingMIDIRecordings(let ids) = $0.kind { return ids == ["miss-p", "valid-q"] }
+            if case .discardPendingMIDIRecordings(let ids, let missingOnly) = $0.kind {
+                return !missingOnly && ids == ["miss-p", "valid-q"]
+            }
             return false
         } == true)
         mixedApp.performErrorAction(discardOnlyMissing)
         XCTAssertEqual(mixedBeat.pendingMIDIRecordings.map(\.clip.id), ["valid-q"])
         XCTAssertTrue(mixedApp.flush())
         XCTAssertTrue(mixedApp.closeProject(force: true))
+
+        // R5 P1-1: Valid keys .replace queued after or before a missing-track .replace must not erase the rebound take.
+        for (name, order) in [("missing-first", true), ("keys-first", false)] {
+            let dOrder = try makeBeatFolder("beat-rebind-order-\(name)")
+            var docWithKeys = BeatDocument.template(.boomBap)
+            docWithKeys.clips = [
+                MidiClip(id: "old-keys", track_id: "keys", name: "Old", start_bar: 0, bars: 1,
+                         notes: [MidiNote(pitch: 64, step: 0, len: 1, vel: 0.8)]),
+            ]
+            let missTake = PendingMIDIRecording(
+                clip: MidiClip(id: "miss-60", track_id: "inst-gone", name: "Miss", start_bar: 0, bars: 1,
+                               notes: [MidiNote(pitch: 60, step: 0, len: 1, vel: 0.8)]),
+                mode: .replace
+            )
+            let keysReplace = PendingMIDIRecording(
+                clip: MidiClip(id: "keys-72", track_id: "keys", name: "Keys", start_bar: 0, bars: 1,
+                               notes: [MidiNote(pitch: 72, step: 0, len: 1, vel: 0.8)]),
+                mode: .replace
+            )
+            let queue = order ? [missTake, keysReplace] : [keysReplace, missTake]
+            let orderData = try XCTUnwrap(ProjectFiles.encoded(
+                BeatRecoveryDocument(beat: docWithKeys, pending_midi_recordings: queue)
+            ))
+            try orderData.write(to: dOrder.appendingPathComponent("beat.json"), options: .atomic)
+            let oBeat = BeatModel(root: dOrder, title: "Order-\(name)")
+            oBeat.player.headless = true
+            oBeat.previewOnPick = false
+            XCTAssertTrue(oBeat.rebindMissingPendingMIDITracksToKeys(ids: ["miss-60"]))
+            XCTAssertTrue(oBeat.pendingMIDIRecordings.isEmpty)
+            XCTAssertTrue(oBeat.flush())
+            XCTAssertTrue(oBeat.close())
+            let oReload = BeatModel(root: dOrder, title: "OrderReload-\(name)")
+            oReload.player.headless = true
+            oReload.previewOnPick = false
+            let pitches = Set(oReload.doc.effectiveClips.filter { $0.track_id == "keys" }.flatMap { $0.notes.map(\.pitch) })
+            XCTAssertEqual(pitches, [60, 72], "failed for \(name)")
+            XCTAssertTrue(oReload.pendingMIDIRecordings.isEmpty)
+            XCTAssertTrue(oReload.close(force: true))
+        }
+
+        // R5 P1-2: Identical or whitespace-colliding recovery IDs are deduplicated and missing-track-only discard keeps valid bass.
+        for (name, secondID) in [("exact", "p"), ("whitespace", " p ")] {
+            let dDup = try makeBeatFolder("beat-dup-id-\(name)")
+            let dupMiss = PendingMIDIRecording(
+                clip: MidiClip(id: "p", track_id: "inst-gone", name: "Miss", start_bar: 0, bars: 1,
+                               notes: [MidiNote(pitch: 67, step: 0, len: 1, vel: 0.8)]),
+                mode: .overdub
+            )
+            let dupBass = PendingMIDIRecording(
+                clip: MidiClip(id: secondID, track_id: "bass", name: "Bass", start_bar: 1, bars: 1,
+                               notes: [MidiNote(pitch: 48, step: 0, len: 1, vel: 0.8)]),
+                mode: .overdub
+            )
+            let dupData = try XCTUnwrap(ProjectFiles.encoded(
+                BeatRecoveryDocument(beat: BeatDocument.template(.boomBap), pending_midi_recordings: [dupMiss, dupBass])
+            ))
+            try dupData.write(to: dDup.appendingPathComponent("beat.json"), options: .atomic)
+            let dupApp = AppModel()
+            let dupUndo = UndoManager()
+            dupApp.undoManager = dupUndo
+            dupApp.open(dDup)
+            let dupBeat = try XCTUnwrap(dupApp.beat)
+            dupBeat.player.headless = true
+            dupBeat.previewOnPick = false
+            XCTAssertEqual(dupBeat.pendingMIDIRecordings.count, 2)
+            XCTAssertEqual(Set(dupBeat.pendingMIDIRecordings.map(\.clip.id)).count, 2)
+            XCTAssertFalse(dupApp.open(dSong))
+            let discardMissing = try XCTUnwrap(dupApp.activeError?.actions.first {
+                if case .discardPendingMIDIRecordings(_, let missingOnly) = $0.kind { return missingOnly }
+                return false
+            })
+            dupApp.performErrorAction(discardMissing)
+            XCTAssertEqual(dupBeat.pendingMIDIRecordings.map(\.clip.track_id), ["bass"])
+            XCTAssertTrue(dupApp.flush())
+            XCTAssertTrue(dupApp.closeProject(force: true))
+            let dupReload = BeatModel(root: dDup, title: "DupReload-\(name)")
+            dupReload.player.headless = true
+            dupReload.previewOnPick = false
+            XCTAssertTrue(dupReload.pendingMIDIRecordings.isEmpty)
+            XCTAssertTrue(dupReload.doc.effectiveClips.contains {
+                $0.track_id == "bass" && $0.notes.contains { $0.pitch == 48 }
+            })
+            XCTAssertTrue(dupReload.close(force: true))
+        }
+
+        // Direct in-memory defense-in-depth check: missingTrackOnly removes only missing-track entries even if IDs match.
+        let dMem = try makeBeatFolder("beat-dup-mem")
+        let memBeat = BeatModel(root: dMem, title: "DupMem")
+        memBeat.player.headless = true
+        memBeat.previewOnPick = false
+        memBeat.pendingMIDIRecordings = [
+            PendingMIDIRecording(
+                clip: MidiClip(id: "dup", track_id: "inst-gone", name: "M", start_bar: 0, bars: 1,
+                               notes: [MidiNote(pitch: 67, step: 0, len: 1, vel: 0.8)]),
+                mode: .overdub
+            ),
+            PendingMIDIRecording(
+                clip: MidiClip(id: "dup", track_id: "bass", name: "B", start_bar: 1, bars: 1,
+                               notes: [MidiNote(pitch: 48, step: 0, len: 1, vel: 0.8)]),
+                mode: .overdub
+            ),
+        ]
+        memBeat.discardPendingMIDIRecordings(ids: ["dup"], missingTrackOnly: true)
+        XCTAssertEqual(memBeat.pendingMIDIRecordings.map(\.clip.track_id), ["bass"])
+        XCTAssertTrue(memBeat.close(force: true))
     }
 
     /// Audio-extended MIDI recordings (e.g. bar 2049) round-trip through recovery while bars past maxMIDIStartBar are refused (P1-B).

@@ -110,18 +110,18 @@ extension AppModel {
                     actions.append(AppError.Action(
                         label: String(localized: "누락 트랙 MIDI 녹음 폐기"),
                         primary: false,
-                        kind: .discardPendingMIDIRecordings(missingIDs)
+                        kind: .discardPendingMIDIRecordings(missingIDs, missingTrackOnly: true)
                     ))
                     actions.append(AppError.Action(
                         label: String(localized: "대기 중인 MIDI 녹음 모두 폐기"),
                         primary: false,
-                        kind: .discardPendingMIDIRecordings(allPendingIDs)
+                        kind: .discardPendingMIDIRecordings(allPendingIDs, missingTrackOnly: false)
                     ))
                 } else {
                     actions.append(AppError.Action(
                         label: String(localized: "대기 중인 MIDI 녹음 폐기"),
                         primary: false,
-                        kind: .discardPendingMIDIRecordings(allPendingIDs)
+                        kind: .discardPendingMIDIRecordings(allPendingIDs, missingTrackOnly: false)
                     ))
                 }
             }

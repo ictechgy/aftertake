@@ -167,8 +167,8 @@ extension AppModel {
             beat?.discardAudioRecordingFailure()
         case .rebindMissingPendingMIDIToKeys(let ids):
             _ = beat?.rebindMissingPendingMIDITracksToKeys(ids: ids)
-        case .discardPendingMIDIRecordings(let ids):
-            beat?.discardPendingMIDIRecordings(ids: ids)
+        case .discardPendingMIDIRecordings(let ids, let missingTrackOnly):
+            beat?.discardPendingMIDIRecordings(ids: ids, missingTrackOnly: missingTrackOnly)
         }
     }
 

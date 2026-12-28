@@ -274,10 +274,12 @@ final class BeatModel: ObservableObject {
         audioRecordingCommitFailed = false
     }
 
-    func discardPendingMIDIRecordings(ids: [String]) {
+    func discardPendingMIDIRecordings(ids: [String], missingTrackOnly: Bool = false) {
         let targets = Set(ids)
         let before = pendingMIDIRecordings.count
-        pendingMIDIRecordings.removeAll { targets.contains($0.clip.id) }
+        pendingMIDIRecordings.removeAll { entry in
+            targets.contains(entry.clip.id) && (!missingTrackOnly || !isMIDIRow(entry.clip.track_id))
+        }
         guard pendingMIDIRecordings.count != before else { return }
         if pendingMIDIRecordingsOnDisk, !unreadable {
             isDirty = true
@@ -288,16 +290,20 @@ final class BeatModel: ObservableObject {
     @discardableResult
     func rebindMissingPendingMIDITracksToKeys(ids: [String]) -> Bool {
         let targets = Set(ids)
-        var changed = false
-        for i in pendingMIDIRecordings.indices {
-            if targets.contains(pendingMIDIRecordings[i].clip.id),
-               !isMIDIRow(pendingMIDIRecordings[i].clip.track_id) {
-                pendingMIDIRecordings[i].clip.track_id = "keys"
-                pendingMIDIRecordings[i].mode = .overdub
-                changed = true
+        var kept: [PendingMIDIRecording] = []
+        var rebound: [PendingMIDIRecording] = []
+        for var entry in pendingMIDIRecordings {
+            if targets.contains(entry.clip.id), !isMIDIRow(entry.clip.track_id) {
+                entry.clip.track_id = "keys"
+                entry.mode = .overdub
+                rebound.append(entry)
+            } else {
+                kept.append(entry)
             }
         }
-        guard changed else { return retryPendingMIDIRecordings() }
+        guard !rebound.isEmpty else { return retryPendingMIDIRecordings() }
+        // Run queued valid takes first (e.g. a keys .replace take) so they cannot erase rebound takes.
+        pendingMIDIRecordings = kept + rebound
         let ok = retryPendingMIDIRecordings()
         if !ok, pendingMIDIRecordingsOnDisk, !unreadable {
             isDirty = true

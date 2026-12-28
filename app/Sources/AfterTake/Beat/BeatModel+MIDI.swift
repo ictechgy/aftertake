@@ -516,7 +516,8 @@ extension BeatModel {
     }
 
     static func sanitizePendingMIDIRecordings(_ raw: [PendingMIDIRecording]) throws -> [PendingMIDIRecording] {
-        try raw.map { entry in
+        var seenIDs = Set<String>()
+        return try raw.map { entry in
             var clip = entry.clip
             guard clip.start_bar >= 0,
                   clip.start_bar <= BeatDocument.maxMIDIStartBar,
@@ -525,8 +526,11 @@ extension BeatModel {
                   !clip.start_bar.addingReportingOverflow(clip.bars).overflow else {
                 throw BeatRecoveryError.invalidPendingRecording
             }
-            let cid = clip.id.trimmingCharacters(in: .whitespaces)
-            clip.id = cid.isEmpty ? "clip-" + BeatDocument.newID() : cid
+            var cid = clip.id.trimmingCharacters(in: .whitespaces)
+            if cid.isEmpty || !seenIDs.insert(cid).inserted {
+                repeat { cid = "clip-" + BeatDocument.newID() } while !seenIDs.insert(cid).inserted
+            }
+            clip.id = cid
             clip.loop_bars = clip.loop_bars.flatMap { l -> Int? in
                 let clamped = min(clip.bars, max(1, l))
                 return clamped >= clip.bars ? nil : clamped
@@ -667,13 +671,19 @@ extension BeatModel {
             giveKeysBack()
             return !hasPendingRecordingFailure
         }
-        let pending = PendingMIDIRecording(clip: recorded, mode: take.mode)
+        var pending = PendingMIDIRecording(clip: recorded, mode: take.mode)
         if !pendingMIDIRecordings.isEmpty, !retryPendingMIDIRecordings() {
+            while pendingMIDIRecordings.contains(where: { $0.clip.id == pending.clip.id }) {
+                pending.clip.id = "clip-" + BeatDocument.newID()
+            }
             pendingMIDIRecordings.append(pending)
             giveKeysBack()
             return false
         }
         guard commitSingleMIDIRecording(pending) else {
+            while pendingMIDIRecordings.contains(where: { $0.clip.id == pending.clip.id }) {
+                pending.clip.id = "clip-" + BeatDocument.newID()
+            }
             pendingMIDIRecordings.append(pending)
             giveKeysBack()
             return false

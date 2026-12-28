@@ -385,7 +385,7 @@ final class AppModel: ObservableObject {
             case openSetupGuide
             case discardAudioRecordingFailure
             case rebindMissingPendingMIDIToKeys([String])
-            case discardPendingMIDIRecordings([String])
+            case discardPendingMIDIRecordings([String], missingTrackOnly: Bool)
         }
         struct Action: Identifiable, Equatable {
             let id = UUID()
