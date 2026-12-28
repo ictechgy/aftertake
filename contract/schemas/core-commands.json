@@ -3,6 +3,7 @@
     {"type": "OpenProject", "dir": "example"},
     {"type": "CreateBeat", "title": "example"},
     {"type": "CloseProject"},
+    {"type": "FlushProject"},
     {"type": "ReadJson", "name": "example"},
     {"type": "WriteJson", "name": "example", "value": {}},
     {"type": "LoadAudioSlot", "slot": 0, "path": "example"},

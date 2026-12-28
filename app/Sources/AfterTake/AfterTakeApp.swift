@@ -108,7 +108,7 @@ struct AfterTakeApp: App {
                 Button("고친 곡 저장…") { model.showSaveSheet = true }.keyboardShortcut("s")
                     .disabled(model.meta == nil || model.beat != nil)
                 Button("프로젝트 파일로 내보내기 (.aftertake)…") { Panels.exportProjectArchive(model) }
-                    .disabled(model.root == nil || model.isImportingOrCreating)
+                    .disabled(!model.canExportProjectArchive)
             }
             CommandGroup(after: .toolbar) {
                 // the detail stage and its timeline groups, in the order they stand at an open marker
@@ -530,7 +530,7 @@ enum Panels {
     }
 
     static func exportProjectArchive(_ model: AppModel) {
-        guard let root = model.root, !model.isImportingOrCreating else { return }
+        guard let root = model.root, model.canExportProjectArchive else { return }
         let p = NSSavePanel()
         p.canCreateDirectories = true
         p.nameFieldStringValue = "\(root.lastPathComponent).aftertake"

@@ -42,14 +42,16 @@ extension AppModel {
 
     /// On quit and on leaving the project for another: cancel the debounced writes and write the current state now.
     @discardableResult
-    func flush() -> Bool {
+    func flush(closingSession: Bool = true) -> Bool {
         var ok = true
         if let b = beat {
             if b.recordingBusy, !b.stopRecording(synchronously: true) { ok = false }
             if !b.retryPendingRecordingCommit() { ok = false }
             if b.isDirty, !b.flush() { ok = false }
         }
-        sessionWork?.cancel()
+        if closingSession {
+            sessionWork?.cancel()
+        }
         if files != nil {
             // only what changed here is written. With nothing changed marks.json is left alone: what another program
             // (or the phone, or a newer app) put there is never replaced by this app's unchanged copy.
@@ -59,7 +61,7 @@ extension AppModel {
                 marksWork?.cancel()
                 _ = marksBrokeUnseen()   // nothing to write, but a file that broke meanwhile is still noticed here
             }
-            if ok {
+            if ok && closingSession {
                 writeSession(open: false)
             }
         }

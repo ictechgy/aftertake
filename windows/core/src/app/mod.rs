@@ -2137,6 +2137,21 @@ impl SongApp {
         self.marks_written_capturing().is_ok()
     }
 
+    /// Flush marks.json before archiving/exporting without closing `session.json` or accepting conflicts.
+    pub(crate) fn flush_for_export(&mut self) -> bool {
+        if self.marks_unreadable && !self.write_marks() {
+            return false;
+        }
+        if self.has_unsaved_marks() {
+            if !self.write_marks() {
+                return false;
+            }
+        } else {
+            let _ = self.marks_broke_unseen();
+        }
+        !(self.marks_write_failed || self.marks_unreadable || self.has_conflict_draft())
+    }
+
     pub(crate) fn marks_written_capturing(&mut self) -> std::result::Result<Option<file_tx::WriteBytes>, ()> {
         if !self.marks_unreadable && !self.has_unsaved_marks() {
             if let Some(files) = self.files.as_ref() {

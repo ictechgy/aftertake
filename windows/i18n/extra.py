@@ -623,4 +623,9 @@ T: "dict[str, tuple[str, str, str]]" = {
         "CUDA で再インストール…",
         "使用 CUDA 重新安装…",
     ),
+    "가사를 불러왔어요": (
+        "Imported lyrics",
+        "歌詞を読み込みました",
+        "已导入歌词",
+    ),
 }

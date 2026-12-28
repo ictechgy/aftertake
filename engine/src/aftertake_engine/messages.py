@@ -1620,6 +1620,61 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "プロジェクトファイルを読み込みました: {title}（{n} ファイル）",
         "zh-Hans": "已导入项目文件：{title}（{n} 个文件）",
     },
+    "AfterTake 프로젝트 파일(.aftertake)의 beat.json 형식이 올바르지 않아요: {path}": {
+        "en": "The .aftertake project file has an invalid beat.json format: {path}",
+        "ja": ".aftertake プロジェクトファイルの beat.json 形式が正しくありません: {path}",
+        "zh-Hans": ".aftertake 项目文件中的 beat.json 格式无效：{path}",
+    },
+    "프로젝트 폴더를 읽지 못했어요: {path}": {
+        "en": "Couldn't read project folder: {path}",
+        "ja": "プロジェクトフォルダを読み込めませんでした: {path}",
+        "zh-Hans": "无法读取项目文件夹：{path}",
+    },
+    "내보내는 동안 프로젝트 파일이 바뀌었어요. 작업이 끝난 뒤 다시 시도해 주세요.": {
+        "en": "Project files changed while exporting. Please try again once other tasks finish.",
+        "ja": "書き出し中にプロジェクトファイルが変更されました。他の作業が終わってからもう一度お試しください。",
+        "zh-Hans": "导出期间项目文件发生了变化。请在其他任务完成后重试。",
+    },
+    "이미 있는 프로젝트예요: {path} (새 이름으로 가져오려면 --slug를 지정하세요. 기존 프로젝트를 통째로 교체하려면 import-project --replace-existing을 쓰세요; 기존 마커·수정본·녹음이 모두 덮어써져요)": {
+        "en": "The project already exists: {path} (use --slug to import under a new name; use import-project --replace-existing to replace the whole project, overwriting all existing markers, fixes, and recordings)",
+        "ja": "プロジェクトはすでにあります: {path}（別の名前で取り込むには --slug を指定してください。既存プロジェクトを丸ごと置き換えるには import-project --replace-existing を使ってください。既存のマーク・修正版・録音はすべて上書きされます）",
+        "zh-Hans": "项目已存在：{path}（要以新名称导入请指定 --slug；要完全替换现有项目请使用 import-project --replace-existing，这会覆盖所有现有标记、修复版和录音）",
+    },
+    "이전 백업 정리를 다시 시도했지만 보류됐어요({backup}): {error}": {
+        "en": "Retrying cleanup of the previous backup was deferred ({backup}): {error}",
+        "ja": "以前のバックアップの整理を再試行しましたが保留されました（{backup}）: {error}",
+        "zh-Hans": "重试清理旧备份时已延后（{backup}）：{error}",
+    },
+    "이전 프로젝트 교체 복구에 실패했어요. 원본 백업은 {backup}에 남아 있어요: {error}": {
+        "en": "Couldn't recover the previous project replacement. The original backup remains at {backup}: {error}",
+        "ja": "以前のプロジェクト置き換えの復旧に失敗しました。元のバックアップは {backup} に残っています: {error}",
+        "zh-Hans": "无法恢复之前的项目替换。原始备份仍保留在 {backup}：{error}",
+    },
+    "프로젝트 교체와 원복이 모두 실패했어요. 원래 프로젝트 백업은 {backup}에 남아 있어요: {error}": {
+        "en": "Both replacing the project and restoring the original failed. The original backup remains at {backup}: {error}",
+        "ja": "プロジェクトの置き換えと復元の両方に失敗しました。元のバックアップは {backup} に残っています: {error}",
+        "zh-Hans": "替换项目和恢复原项目均失败。原始备份仍保留在 {backup}：{error}",
+    },
+    "프로젝트를 교체하지 못해 원래 프로젝트를 되돌렸어요: {path} ({error})": {
+        "en": "Couldn't replace the project, so the original project was restored: {path} ({error})",
+        "ja": "プロジェクトを置き換えられなかったため、元のプロジェクトを復元しました: {path}（{error}）",
+        "zh-Hans": "无法替换项目，已恢复原项目：{path}（{error}）",
+    },
+    "프로젝트를 가져왔지만 이전 백업 정리가 보류됐어요({backup}). 다음 가져오기 때 다시 정리해요.": {
+        "en": "Imported the project, but cleanup of the previous backup was deferred ({backup}). It will be retried on the next import.",
+        "ja": "プロジェクトを取り込みましたが、以前のバックアップの整理は保留されました（{backup}）。次回の取り込み時に再試行します。",
+        "zh-Hans": "已导入项目，但旧备份的清理已延后（{backup}），下次导入时将重试清理。",
+    },
+    "프로젝트를 게시하지 못했어요: {path} ({error})": {
+        "en": "Couldn't publish the project: {path} ({error})",
+        "ja": "プロジェクトを配置できませんでした: {path}（{error}）",
+        "zh-Hans": "无法发布项目：{path}（{error}）",
+    },
+    "LRC 가사를 건너뛰었어요(형식 오류): {name}": {
+        "en": "Skipped LRC lyrics (invalid format): {name}",
+        "ja": "LRC 歌詞をスキップしました（形式エラー）: {name}",
+        "zh-Hans": "已跳过 LRC 歌词（格式无效）：{name}",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

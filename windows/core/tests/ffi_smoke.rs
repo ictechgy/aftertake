@@ -4456,3 +4456,37 @@ fn flush_project_writes_pending_marks_and_requires_open_project() {
 
     unsafe { aftertake_core_destroy(h) };
 }
+
+#[test]
+fn flush_project_refuses_when_marks_conflict_draft_exists() {
+    let make_handle = || {
+        let config = CString::new(json!({"output":"headless","poll_ms":0}).to_string()).unwrap();
+        // SAFETY: valid headless config destroyed before test exits.
+        unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) }
+    };
+    let dir = TempDir::new("flush-project-conflict");
+    let root = dir.0.join("song");
+    make_project(&root);
+    let ha = make_handle();
+    let hb = make_handle();
+    ok(ha, json!({"type":"OpenProject","dir":root}));
+    let id = ok(ha, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    ok(hb, json!({"type":"OpenProject","dir":root}));
+
+    // Create a conflict draft on handle A by blocking lock during A's note edit and editing timing on B.
+    let lock = root.join(".app-write.lock");
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir(&lock).unwrap();
+    ok(ha, json!({"type":"SetNote","id":id,"note":"memo A"}));
+    std::fs::remove_dir(&lock).unwrap();
+    ok(hb, json!({"type":"SetMarkTiming","id":id,"start":0.2,"end":0.3}));
+
+    refused(ha, json!({"type":"FlushProject"}), "io");
+    let on_disk: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+    assert!(on_disk["marks"].as_array().unwrap().iter().all(|m| m["note"].as_str().unwrap_or("") != "memo A"));
+    let rec = ok(ha, json!({"type":"MarksRecovery"}))["file"]["marks"].as_array().unwrap().clone();
+    assert_eq!(rec.iter().find(|m| m["id"] == id).unwrap()["note"], "memo A");
+
+    unsafe { aftertake_core_destroy(ha) };
+    unsafe { aftertake_core_destroy(hb) };
+}

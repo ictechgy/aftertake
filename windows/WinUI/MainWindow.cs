@@ -477,8 +477,10 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     if (success)
                     {
                         _songFilesDue.Add("lyrics.json");
-                        int lineCount = ResultInt(ev, "lines") ?? 0;
-                        Notify(Strings.T("가사 %lld줄을 불러왔어요", lineCount), severity: InfoBarSeverity.Success);
+                        if (ResultInt(ev, "lines") is int lineCount)
+                            Notify(Strings.T("가사 %lld줄을 불러왔어요", lineCount), severity: InfoBarSeverity.Success);
+                        else
+                            Notify(Strings.T("가사를 불러왔어요"), severity: InfoBarSeverity.Success);
                         return Task.FromResult(true);
                     }
                     if (!cancelled) Notify(EngineJobs.Says(ev), Strings.T("가사를 불러오지 못했어요"));
@@ -954,19 +956,23 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private async Task AttachLyricsAsync()
     {
         if (_projectDir is null || IsBeatProject || _importJob != null || _opening || _jobs.Busy) return;
+        string projectDir = _projectDir;
+        int version = _projectVersion;
         var picker = new FileOpenPicker();
         foreach (string type in DropPlan.LyricsTypes) picker.FileTypeFilter.Add(type);
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         var file = await picker.PickSingleFileAsync();
-        if (file is null || _disposed) return;
-        await AttachLyricsFileAsync(file.Path);
+        if (file is null || _disposed || version != _projectVersion || _projectDir != projectDir || IsBeatProject || _importJob != null || _opening || _jobs.Busy)
+            return;
+        await AttachLyricsFileAsync(file.Path, projectDir, version);
     }
 
-    private Task AttachLyricsFileAsync(string path)
+    private Task AttachLyricsFileAsync(string path, string expectedProjectDir, int expectedVersion)
     {
-        if (_projectDir is null || IsBeatProject || _importJob != null || _opening || _jobs.Busy || string.IsNullOrEmpty(path))
+        if (_projectDir != expectedProjectDir || _projectVersion != expectedVersion
+            || IsBeatProject || _importJob != null || _opening || _jobs.Busy || string.IsNullOrEmpty(path))
             return Task.CompletedTask;
-        var job = _core.Command(new { type = "RunEngine", args = new[] { "attach-lyrics", _projectDir, path, "--json" } });
+        var job = _core.Command(new { type = "RunEngine", args = new[] { "attach-lyrics", expectedProjectDir, path, "--json" } });
         long? jobId = EngineJobs.JobOf(job);
         if (jobId is null)
         {
@@ -974,7 +980,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             return Task.CompletedTask;
         }
         _lyricsAttachJob = jobId;
-        _lyricsAttachProjectVersion = _projectVersion;
+        _lyricsAttachProjectVersion = expectedVersion;
         _jobs.Begin(Strings.T("가사 불러오는 중: %@", Path.GetFileName(path)));
         _jobs.Track(_lyricsAttachJob);
         UpdateFooter();
@@ -1074,27 +1080,13 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         else UpdateFooter();
     }
 
-    private static int? ResultInt(JsonObject ev, string key)
-    {
-        try
-        {
-            string? stdout = ev["stdout"]?.GetValue<string>();
-            if (string.IsNullOrEmpty(stdout)) return null;
-            string? line = stdout.Split('\n').Select(s => s.TrimEnd('\r')).LastOrDefault(s => s.StartsWith('{'));
-            if (line is null) return null;
-            return JsonNode.Parse(line)?[key]?.GetValue<int>();
-        }
-        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
-    }
+    private static int? ResultInt(JsonObject ev, string key) =>
+        EngineStdout.LastInt(ev["stdout"]?.GetValue<string>(), key);
 
     private static string? ResultFolder(JsonObject ev)
     {
-        try
-        {
-            string? path = JsonNode.Parse(ev["stdout"]?.GetValue<string>() ?? "")?["folder"]?.GetValue<string>();
-            return Path.IsPathFullyQualified(path ?? "") && Directory.Exists(path) ? path : null;
-        }
-        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
+        string? path = EngineStdout.LastString(ev["stdout"]?.GetValue<string>(), "folder");
+        return Path.IsPathFullyQualified(path ?? "") && Directory.Exists(path) ? path : null;
     }
 
     // MARK: the project
@@ -1445,7 +1437,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             };
             layout.Drop += async (_, e) =>
             {
-                if (_jobs.Busy || _importJob != null || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+                if (_jobs.Busy || _importJob != null || _projectDir is null || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+                string dropProjectDir = _projectDir;
+                int dropVersion = _projectVersion;
                 var view = e.DataView;
                 DragOperationDeferral? deferral = e.GetDeferral();
                 try
@@ -1455,12 +1449,13 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                         var items = (await view.GetStorageItemsAsync()).Select(i => (i.Path, Folder: i is StorageFolder)).ToArray();
                         deferral.Complete();
                         deferral = null;
-                        if (_viewKind != WorkbenchView.Song || items.Length != 1 || items[0].Folder) return;
+                        if (_disposed || _viewKind != WorkbenchView.Song || _projectDir != dropProjectDir || _projectVersion != dropVersion
+                            || items.Length != 1 || items[0].Folder) return;
                         string dropped = items[0].Path;
                         if (DropPlan.IsArchiveFile(dropped))
                             await TakeInAsync(items, allowCloseCurrent: true);
                         else if (DropPlan.IsLyricsFile(dropped))
-                            await AttachLyricsFileAsync(dropped);
+                            await AttachLyricsFileAsync(dropped, dropProjectDir, dropVersion);
                     });
                 }
                 finally { deferral?.Complete(); }

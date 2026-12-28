@@ -193,12 +193,24 @@ extension AppModel {
         }
     }
 
+    var canExportProjectArchive: Bool {
+        guard root != nil, !creatingBeatInApp, activeJobs.isEmpty, !splittingStems, !importingMIDI else { return false }
+        if let beat {
+            return !beat.recordingBusy && !beat.importingAudio && !beat.hasPendingRecordingFailure
+        }
+        return true
+    }
+
     func exportProjectArchive(to outURL: URL) {
-        guard let root = self.root, !isImportingOrCreating else { return }
+        if let beat, beat.hasPendingRecordingFailure {
+            presentUnsavedLeaveError()
+            return
+        }
+        guard let root = self.root, canExportProjectArchive else { return }
         if let beat {
             guard beat.flush(forEngine: true) else { return }
         } else {
-            guard flush() else {
+            guard flush(closingSession: false) else {
                 presentUnsavedLeaveError()
                 return
             }
@@ -366,9 +378,13 @@ extension AppModel {
         ]
         let suffixes = [
             " (다시 가져오려면",
+            " (새 이름으로",
             " (use --force",
+            " (use --slug",
             "（もう一度取り込む",
+            "（別の名前で",
             "（要重新导入",
+            "（要以新名称",
         ]
         for rawLine in output.split(separator: "\n") {
             let line = String(rawLine).replacingOccurrences(of: "✗ ", with: "")

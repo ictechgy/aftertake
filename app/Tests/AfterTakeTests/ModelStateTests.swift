@@ -116,6 +116,22 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(model.dropAction(for: [song.appendingPathComponent("song.wav"), song.appendingPathComponent("lyrics.json")]), .bundle)
     }
 
+    func testFlushForExportKeepsSessionOpenAndParsesArchiveDuplicateURL() throws {
+        let song = try makeProject("export-session-open")
+        let model = AppModel()
+        model.open(song)
+        defer { model.closeProject() }
+        XCTAssertTrue(model.flush(closingSession: false))
+        let sessData = try Data(contentsOf: song.appendingPathComponent("session.json"))
+        let sess = try JSONSerialization.jsonObject(with: sessData) as? [String: Any]
+        XCTAssertEqual(sess?["open"] as? Bool, true)
+
+        let msg = "✗ 이미 있는 프로젝트예요: /tmp/demo-song (새 이름으로 가져오려면 --slug를 지정하세요. 기존 프로젝트를 통째로 교체하려면 import-project --replace-existing을 쓰세요; 기존 마커·수정본·녹음이 모두 덮어써져요)"
+        XCTAssertEqual(AppModel.extractDuplicateProjectURL(from: msg)?.path, "/tmp/demo-song")
+        let enMsg = "✗ The project already exists: /tmp/en-song (use --slug to import under a new name; use import-project --replace-existing to replace)"
+        XCTAssertEqual(AppModel.extractDuplicateProjectURL(from: enMsg)?.path, "/tmp/en-song")
+    }
+
     func testGoingToAFixedVersionTurnsSoloAndMuteOff() throws {
         let d = try makeProject("solofix")
         try FileManager.default.createDirectory(at: d.appendingPathComponent("stems"), withIntermediateDirectories: true)

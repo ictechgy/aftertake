@@ -21,8 +21,16 @@ impl Core {
     pub(super) fn flush_project(&self) -> Result<Value> {
         let mut inner = self.lock();
         if let Some(s) = inner.session.as_mut() {
-            if !s.app.marks_written() {
-                return Err(invalid("marks.json could not be saved"));
+            if !s.app.flush_for_export() {
+                let message = if s.app.has_conflict_draft() {
+                    "marks.json 충돌을 해결한 뒤 다시 저장해 주세요"
+                } else {
+                    "marks.json을 저장하지 못했어요"
+                };
+                return Err(crate::error::CoreError::io(
+                    s.files.path("marks.json"),
+                    std::io::Error::other(message),
+                ));
             }
             s.absorb_own_writes();
             return Ok(json!({"ok": true}));

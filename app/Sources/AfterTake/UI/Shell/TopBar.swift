@@ -411,7 +411,7 @@ private struct TopBarMorePopover: View {
                     close()
                     Panels.exportProjectArchive(model)
                 }
-                .disabled(model.root == nil || model.isImportingOrCreating)
+                .disabled(!model.canExportProjectArchive)
 
                 if model.linkedBeatURL != nil {
                     EasyRowLine()

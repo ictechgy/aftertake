@@ -7,6 +7,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace AfterTake.Core;
 
@@ -260,6 +262,42 @@ public static class BeatGrid
             if (songBar < bars) return songBar >= 0 ? (section.Id, songBar) : null;
             songBar -= bars;
         }
+        return null;
+    }
+}
+
+/// <summary>Parses engine JSON results from stdout, tolerating warning lines before the final result object.</summary>
+public static class EngineStdout
+{
+    public static JsonObject? LastObject(string? stdout, string requiredKey)
+    {
+        if (string.IsNullOrEmpty(stdout)) return null;
+        string[] lines = stdout.Split('\n');
+        for (int i = lines.Length - 1; i >= 0; i--)
+        {
+            string line = lines[i].Trim();
+            if (!line.StartsWith('{')) continue;
+            try
+            {
+                if (JsonNode.Parse(line) is JsonObject obj && obj.TryGetPropertyValue(requiredKey, out JsonNode? val) && val is not null)
+                    return obj;
+            }
+            catch (JsonException) { }
+        }
+        return null;
+    }
+
+    public static int? LastInt(string? stdout, string key)
+    {
+        if (LastObject(stdout, key)?[key] is JsonValue val && val.TryGetValue<int>(out int number))
+            return number;
+        return null;
+    }
+
+    public static string? LastString(string? stdout, string key)
+    {
+        if (LastObject(stdout, key)?[key] is JsonValue val && val.TryGetValue<string>(out string? text))
+            return text;
         return null;
     }
 }

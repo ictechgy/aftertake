@@ -19,6 +19,7 @@ internal static partial class Program
         TourBeforeGuides();
         LooseFixes();
         Drops();
+        EngineStdoutTests();
         ZoomAndPeaks();
         MarkEdgeMath();
         BeatBars();
@@ -315,5 +316,14 @@ internal static partial class Program
         held = true;
         await Record(State(true), () => throw new InvalidOperationException());
         Check(stops == 0 && shown.Count == 0 && errors.SequenceEqual(["already recording"]), "a start that is refused stops nothing");
+    }
+
+    private static void EngineStdoutTests()
+    {
+        Check(EngineStdout.LastInt("""{"lines":3,"source":"srt"}""", "lines") == 3, "clean JSON int");
+        Check(EngineStdout.LastInt("uv warning line\n  {\"lines\":7,\"source\":\"lrc\"}  \r\n{\"log\":\"ignore\"}\n", "lines") == 7, "leading warning, whitespace, trailing unrelated JSON");
+        Check(EngineStdout.LastInt("not json\n{\"lines\":\"oops\"}\n", "lines") is null, "wrong type returns null");
+        Check(EngineStdout.LastString("warn\n{\"folder\":\"/tmp/song\"}\n", "folder") == "/tmp/song", "warning before folder JSON");
+        Check(EngineStdout.LastString("{\"broken\n", "folder") is null, "invalid JSON returns null");
     }
 }

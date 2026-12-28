@@ -323,7 +323,8 @@ def main(argv: list[str] | None = None) -> int:
     ip = sub.add_parser("import-project", help="단일 .aftertake ZIP 프로젝트 파일 가져오기")
     ip.add_argument("archive")
     ip.add_argument("--slug")
-    ip.add_argument("--force", action="store_true")
+    ip.add_argument("--replace-existing", action="store_true",
+                    help="같은 이름의 기존 프로젝트를 통째로 교체해요(기존 마커·수정본·녹음이 덮어써짐)")
     ip.add_argument("--json", action="store_true")
 
     mp = sub.add_parser("mcp", help="stdio MCP 서버 실행")
@@ -361,7 +362,7 @@ def main(argv: list[str] | None = None) -> int:
             from .importer import import_project_archive
 
             report = {}
-            import_project_archive(args.archive, slug=args.slug, force=args.force,
+            import_project_archive(args.archive, slug=args.slug, replace_existing=args.replace_existing,
                                    log=(lambda _: None) if args.json else print, report=report)
             if args.json:
                 print(json.dumps(report, ensure_ascii=False))
