@@ -1,0 +1,548 @@
+"""Tests for standalone lyrics attachment, sibling metadata detection, and .aftertake project archives."""
+from __future__ import annotations
+
+import ast
+import json
+import stat
+import string
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from aftertake_engine import _os, cli, importer, lyrics as L, messages
+from aftertake_engine.project import SCHEMA_VERSION, Project, ProjectError, encode, read_json, write_json
+from oshelp import symlink
+
+SR = 48000
+
+
+def _make_wav(path: Path, seconds: float = 4.0) -> None:
+    t = np.arange(int(SR * seconds)) / SR
+    wave = (0.1 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+    encode(np.column_stack((wave, wave)), path, SR)
+
+
+def _make_song_project(tmp_path: Path, monkeypatch, slug: str = "demo-song", seconds: float = 4.0) -> Project:
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+    src = tmp_path / f"{slug}.wav"
+    if not src.exists():
+        _make_wav(src, seconds)
+    dst = importer.import_song(src, slug=slug, log=lambda *_: None)
+    return Project(dst)
+
+
+def _make_beat_project(tmp_path: Path, monkeypatch, title: str = "Demo Beat") -> Project:
+    from aftertake_engine import beat
+
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+    dst = Path(beat.new_beat(title))
+    write_json(
+        dst / "beat.json",
+        {
+            "schema_version": SCHEMA_VERSION,
+            "title": title,
+            "tempo": 120.0,
+            "key": "C",
+            "mode": "major",
+            "bars": 4,
+            "tracks": [],
+            "patterns": [],
+        },
+    )
+    return Project(dst)
+
+
+def _placeholder_names(template: str) -> set[str]:
+    return {
+        field
+        for _, field, _, _ in string.Formatter().parse(template)
+        if field is not None
+    }
+
+
+def test_parse_srt_formats_tags_sections_and_errors():
+    srt = (
+        "\ufeff1\r\n"
+        "00:00:01,5 --> 00:00:03.05\r\n"
+        "[Chorus]\r\n"
+        "<i>첫 줄</i>\r\n"
+        '<font color="#fff">둘째 줄</font>\r\n\r\n'
+        "2\r\n"
+        "00:00:00,200 --> 00:00:01,000\r\n"
+        "앞 줄\r\n"
+    )
+    entries = L._parse_srt_entries(srt)
+    assert [e[0] for e in entries] == ["앞 줄", "첫 줄", "둘째 줄"]
+    assert entries[0][1:] == (0.2, 1.0, None)
+    assert entries[1][1] == pytest.approx(1.5)
+    assert entries[2][2] == pytest.approx(3.05)
+    assert entries[1][3] == "후렴" and entries[2][3] == "후렴"
+    assert L.parse_srt(srt)[0] == ("앞 줄", 0.2, 1.0)
+
+    with pytest.raises(L.LyricsError):
+        L.parse_srt("1\n00:60:00,000 --> 00:60:01,000\nbad\n")
+    with pytest.raises(L.LyricsError):
+        L.parse_srt("1\n00:00:03,000 --> 00:00:02,000\nreversed\n")
+
+
+def test_validate_lyrics_json_cases():
+    valid = {
+        "schema_version": SCHEMA_VERSION,
+        "source": "custom",
+        "lines": [
+            {"text": "안녕 세상", "start": 0.0, "end": 2.0},
+            {"text": "빈 단어", "start": 2.0, "end": 3.0, "words": []},
+            {"text": "세 번째", "start": 3.0, "end": 4.0, "words": [{"w": "세", "s": 3.0, "e": 3.4, "est": False}], "section": "1절", "stanza": 0},
+        ],
+    }
+    doc = L.validate_lyrics_json(valid)
+    assert doc["source"] == "custom"
+    assert len(doc["lines"][0]["words"]) == 2 and all(w["est"] for w in doc["lines"][0]["words"])
+    assert doc["lines"][1]["words"] == []
+    assert doc["lines"][2]["section"] == "1절" and doc["lines"][2]["stanza"] == 0
+
+    for bad in (
+        [],
+        {"schema_version": SCHEMA_VERSION + 1, "lines": [{"text": "a", "start": 0, "end": 1}]},
+        {"schema_version": "1", "lines": [{"text": "a", "start": 0, "end": 1}]},
+        {"schema_version": True, "lines": [{"text": "a", "start": 0, "end": 1}]},
+        {"lines": [{"text": "a", "start": float("nan"), "end": 1}]},
+        {"lines": [{"text": "a", "start": -0.1, "end": 1}]},
+        {"lines": [{"text": "a", "start": 2.0, "end": 1.0}]},
+        {"lines": [{"text": "   ", "start": 0.0, "end": 1.0}]},
+        {"lines": [{"text": "a", "start": 0.0, "end": 1.0, "section": 123}]},
+        {"lines": [{"text": "a", "start": 0.0, "end": 1.0, "stanza": "0"}]},
+        {"schema_version": SCHEMA_VERSION},
+        {"lines": []},
+        {"lines": [{"text": "x", "start": 0.0, "end": 1.0}] * (L.MAX_LYRIC_LINES + 1)},
+    ):
+        with pytest.raises(L.LyricsError):
+            L.validate_lyrics_json(bad)
+
+
+def test_suno_words_to_lines_newlines_and_gaps():
+    raw_nl = json.dumps({
+        "words": [
+            {"word": "첫", "start_s": 0.0, "end_s": 0.4, "success": True},
+            {"word": "단어\n", "start_s": 0.4, "end_s": 0.8, "success": True},
+            {"word": "버려짐\n", "start_s": 0.9, "end_s": 1.0, "success": False},
+            {"word": "둘째", "start_s": 1.1, "end_s": 1.5, "success": True},
+            {"word": "\n셋째", "start_s": 1.6, "end_s": 2.0, "success": True},
+        ]
+    })
+    doc = L.suno_words_to_lines(raw_nl, 5.0)
+    assert [ln["text"] for ln in doc["lines"]] == ["첫 단어", "둘째", "셋째"]
+
+    raw_gap = json.dumps({
+        "words": [
+            {"word": "a", "start_s": 0.0, "end_s": 0.3, "success": True},
+            {"word": "b", "start_s": 0.3, "end_s": 0.6, "success": True},
+            {"word": "c", "start_s": 2.5, "end_s": 2.8, "success": True},
+        ]
+    })
+    doc_gap = L.suno_words_to_lines(raw_gap, 5.0)
+    assert [ln["text"] for ln in doc_gap["lines"]] == ["a b", "c"]
+
+    with pytest.raises(L.LyricsError):
+        L.suno_words_to_lines(json.dumps({"words": [{"word": "x", "start_s": 0, "end_s": 1, "success": False}]}), 5.0)
+
+
+def test_attach_lyrics_formats_cli_and_errors(tmp_path, monkeypatch, capsys):
+    song = _make_song_project(tmp_path, monkeypatch, slug="attach-me")
+    files = {
+        "lyrics.json": json.dumps({
+            "schema_version": SCHEMA_VERSION,
+            "source": "custom",
+            "lines": [{"text": "JSON 줄", "start": 0.2, "end": 1.2, "words": [{"w": "JSON", "s": 0.2, "e": 0.6, "est": False}, {"w": "줄", "s": 0.6, "e": 1.2, "est": False}]}],
+        }),
+        "align.json": json.dumps({"words": [{"word": "Suno", "start_s": 0.1, "end_s": 0.5, "success": True}, {"word": "라인", "start_s": 0.5, "end_s": 1.0, "success": True}]}),
+        "lyrics.lrc": "[00:00.50]LRC 첫 줄\n[00:02.00]LRC 둘째 줄\n",
+        "lyrics.srt": "1\n00:00:00,400 --> 00:00:01,800\n[Verse 1]\nSRT 가사\n",
+        "lyrics.txt": "[Chorus]\n텍스트 줄\n",
+        "song.md": "---\ntitle: t\n---\n## Lyrics\n[Bridge]\n마크다운 줄\n",
+    }
+    expected_sources = {
+        "lyrics.json": "custom",
+        "align.json": "suno",
+        "lyrics.lrc": "lrc",
+        "lyrics.srt": "srt",
+        "lyrics.txt": "text",
+        "song.md": "text",
+    }
+    for fname, body in files.items():
+        p = tmp_path / fname
+        p.write_text(body, encoding="utf-8")
+        res = importer.attach_lyrics(song, p, log=lambda *_: None)
+        assert res["source"] == expected_sources[fname]
+        saved = read_json(song.root / "lyrics.json")
+        assert saved["source"] == expected_sources[fname] and len(saved["lines"]) >= 1
+    assert read_json(song.root / "lyrics.json")["lines"][0]["section"] == "브릿지"
+
+    # CLI attach-lyrics --json and import --attach-to --lyrics-only --json
+    assert cli.main(["attach-lyrics", str(song.root), str(tmp_path / "lyrics.srt"), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["attached"] is True and out["source"] == "srt" and out["lines"] == 1
+
+    assert cli.main(["import", "--attach-to", str(song.root), "--lyrics-only", "--json", str(tmp_path / "lyrics.lrc")]) == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["attached"] is True and out2["source"] == "lrc" and out2["lines"] == 2
+
+    # Dropping a single lyrics file onto an open song via import_song routes to attach_lyrics
+    report: dict = {}
+    importer.import_song(tmp_path / "lyrics.txt", attach_to=song, report=report, log=lambda *_: None)
+    assert report["attached"] is True and report["source"] == "text"
+
+    # Missing --attach-to or multiple files for --lyrics-only
+    with pytest.raises(ProjectError):
+        importer.import_song(tmp_path / "lyrics.lrc", lyrics_only=True, log=lambda *_: None)
+    with pytest.raises(ProjectError):
+        importer.import_song([tmp_path / "lyrics.lrc", tmp_path / "lyrics.txt"], attach_to=song, lyrics_only=True, log=lambda *_: None)
+
+    # Error cases: non-UTF-8, corrupt JSON, oversized, unsupported, symlink source, symlink target, beat project
+    bad_utf8 = tmp_path / "bad.txt"
+    bad_utf8.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(ProjectError):
+        importer.attach_lyrics(song, bad_utf8, log=lambda *_: None)
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text('{"x": NaN}', encoding="utf-8")
+    with pytest.raises(ProjectError):
+        importer.attach_lyrics(song, bad_json, log=lambda *_: None)
+
+    huge = tmp_path / "huge.txt"
+    huge.write_bytes(b"a" * (L.MAX_LYRICS_BYTES + 1))
+    with pytest.raises(ProjectError):
+        importer.attach_lyrics(song, huge, log=lambda *_: None)
+
+    bad_ext = tmp_path / "notes.csv"
+    bad_ext.write_text("a,b\n", encoding="utf-8")
+    with pytest.raises(ProjectError):
+        importer.attach_lyrics(song, bad_ext, log=lambda *_: None)
+
+    link_src = tmp_path / "link.lrc"
+    symlink(link_src, tmp_path / "lyrics.lrc")
+    with pytest.raises(ProjectError, match="심볼릭 링크"):
+        importer.attach_lyrics(song, link_src, log=lambda *_: None)
+
+    outside = tmp_path / "outside-lyrics.json"
+    outside.write_text('{"keep": true}\n', encoding="utf-8")
+    (song.root / "lyrics.json").unlink()
+    symlink(song.root / "lyrics.json", outside)
+    with pytest.raises(ProjectError, match="심볼릭 링크"):
+        importer.attach_lyrics(song, tmp_path / "lyrics.lrc", log=lambda *_: None)
+    assert outside.read_text(encoding="utf-8") == '{"keep": true}\n'
+
+    beat_proj = _make_beat_project(tmp_path, monkeypatch, "No Lyrics Beat")
+    with pytest.raises(ProjectError):
+        importer.attach_lyrics(beat_proj, tmp_path / "lyrics.lrc", log=lambda *_: None)
+
+
+def test_single_audio_sibling_detection(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+
+    # 1. Matched project.json + lyrics.json
+    d1 = tmp_path / "pair"
+    d1.mkdir()
+    _make_wav(d1 / "audio.wav", 4.0)
+    write_json(d1 / "project.json", {"schema_version": SCHEMA_VERSION, "title": "짝 맞춤 곡", "slug": "paired-song", "audio": "audio.wav"})
+    write_json(d1 / "lyrics.json", {"schema_version": SCHEMA_VERSION, "source": "custom", "lines": [{"text": "함께 온 가사", "start": 0.5, "end": 2.0}]})
+    p1 = importer.import_song(d1 / "audio.wav", log=lambda *_: None)
+    assert p1.name == "paired-song"
+    assert read_json(p1 / "project.json")["title"] == "짝 맞춤 곡"
+    assert read_json(p1 / "lyrics.json")["lines"][0]["text"] == "함께 온 가사"
+
+    # 2. Mismatched project.json ignores both project.json and lyrics.json
+    d2 = tmp_path / "mismatch"
+    d2.mkdir()
+    _make_wav(d2 / "track.wav", 4.0)
+    write_json(d2 / "project.json", {"schema_version": SCHEMA_VERSION, "title": "다른 곡", "slug": "other-song", "audio": "other.wav"})
+    write_json(d2 / "lyrics.json", {"schema_version": SCHEMA_VERSION, "source": "custom", "lines": [{"text": "무시돼야 함", "start": 0.5, "end": 2.0}]})
+    p2 = importer.import_song(d2 / "track.wav", log=lambda *_: None)
+    assert p2.name != "other-song"
+    assert read_json(p2 / "lyrics.json")["lines"] == []
+
+    # 3. Standalone <stem>.lyrics.json matching duration vs exceeding duration + 5s
+    d3 = tmp_path / "standalone-ok"
+    d3.mkdir()
+    _make_wav(d3 / "solo.wav", 4.0)
+    write_json(d3 / "solo.lyrics.json", {"schema_version": SCHEMA_VERSION, "source": "custom", "lines": [{"text": "맞는 길이", "start": 1.0, "end": 8.5}]})
+    p3 = importer.import_song(d3 / "solo.wav", log=lambda *_: None)
+    assert read_json(p3 / "lyrics.json")["lines"][0]["text"] == "맞는 길이"
+
+    d4 = tmp_path / "standalone-too-long"
+    d4.mkdir()
+    _make_wav(d4 / "short.wav", 4.0)
+    write_json(d4 / "lyrics.json", {"schema_version": SCHEMA_VERSION, "source": "custom", "lines": [{"text": "너무 김", "start": 1.0, "end": 12.0}]})
+    p4 = importer.import_song(d4 / "short.wav", log=lambda *_: None)
+    assert read_json(p4 / "lyrics.json")["lines"] == []
+
+    # 4. Corrupt project.json and symlink lyrics.json skip gracefully
+    d5 = tmp_path / "corrupt"
+    d5.mkdir()
+    _make_wav(d5 / "corrupt.wav", 4.0)
+    (d5 / "project.json").write_text("{broken", encoding="utf-8")
+    write_json(d5 / "lyrics.json", {"schema_version": SCHEMA_VERSION, "source": "custom", "lines": [{"text": "무시", "start": 0.1, "end": 1.0}]})
+    p5 = importer.import_song(d5 / "corrupt.wav", log=lambda *_: None)
+    assert read_json(p5 / "lyrics.json")["lines"] == []
+
+    d6 = tmp_path / "symlink-lyr"
+    d6.mkdir()
+    _make_wav(d6 / "sym.wav", 4.0)
+    symlink(d6 / "lyrics.json", d3 / "solo.lyrics.json")
+    p6 = importer.import_song(d6 / "sym.wav", log=lambda *_: None)
+    assert read_json(p6 / "lyrics.json")["lines"] == []
+
+
+def test_bundle_lyrics_json_srt_and_project_json_precedence(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+
+    # lyrics.json wins over .lrc, .srt, .txt; bundle project.json provides title and slug
+    b1 = tmp_path / "bundle-json"
+    b1.mkdir()
+    _make_wav(b1 / "audio.wav", 4.0)
+    write_json(b1 / "project.json", {"schema_version": SCHEMA_VERSION, "title": "번들 제목", "slug": "bundle-slug", "audio": "audio.wav"})
+    write_json(b1 / "lyrics.json", {"schema_version": SCHEMA_VERSION, "source": "custom", "lines": [{"text": "우선 JSON", "start": 0.2, "end": 1.2}]})
+    (b1 / "lyrics.lrc").write_text("[00:00.20]LRC\n", encoding="utf-8")
+    (b1 / "lyrics.srt").write_text("1\n00:00:00,200 --> 00:00:01,200\nSRT\n", encoding="utf-8")
+    (b1 / "lyrics.txt").write_text("TXT\n", encoding="utf-8")
+    p1 = importer.import_song(b1, log=lambda *_: None)
+    assert p1.name == "bundle-slug"
+    assert read_json(p1 / "project.json")["title"] == "번들 제목"
+    assert read_json(p1 / "lyrics.json")["lines"][0]["text"] == "우선 JSON"
+
+    # .srt wins over .txt when no lyrics.json or .lrc exists
+    b2 = tmp_path / "bundle-srt"
+    b2.mkdir()
+    _make_wav(b2 / "mix.wav", 4.0)
+    (b2 / "lyrics.srt").write_text("1\n00:00:00,500 --> 00:00:02,000\n[Chorus]\nSRT 우선\n", encoding="utf-8")
+    (b2 / "lyrics.txt").write_text("TXT\n", encoding="utf-8")
+    p2 = importer.import_song(b2, log=lambda *_: None)
+    lyr2 = read_json(p2 / "lyrics.json")
+    assert lyr2["source"] == "srt" and lyr2["lines"][0]["text"] == "SRT 우선" and lyr2["lines"][0]["section"] == "후렴"
+
+
+def test_archive_song_and_beat_round_trip(tmp_path, monkeypatch, capsys):
+    song = _make_song_project(tmp_path, monkeypatch, slug="orig-song")
+    _make_wav(song.root / "master-1234.wav", 4.0)
+    write_json(song.root / "master.json", {"schema_version": SCHEMA_VERSION, "file": "master-1234.wav"})
+    write_json(song.root / "marks.json", {"schema_version": SCHEMA_VERSION, "marks": [{"id": "m1", "start": 0.5, "end": 1.0}]})
+    write_json(song.root / "session.json", {"secret": "must-not-export"})
+    write_json(song.root / "codec.json", {"transient": True})
+    (song.root / "codec-abc.f32").write_bytes(b"\x00" * 16)
+    (song.root / "candidates" / "fix.wav").write_bytes(b"cand")
+    (song.root / "candidates" / ".hidden").write_bytes(b"hide")
+    (song.root / "candidates" / "wip.tmp").write_bytes(b"wip")
+    (song.root / "stems").mkdir(exist_ok=True)
+    (song.root / "stems" / "vocals.wav").write_bytes(b"vox")
+    (song.root / "midi").mkdir(exist_ok=True)
+    (song.root / "midi" / "melody.mid").write_bytes(b"mid")
+    (song.root / "recordings").mkdir(exist_ok=True)
+    (song.root / "recordings" / "take1.wav").write_bytes(b"rec")
+
+    out_archive = tmp_path / "export" / "my-song.aftertake"
+    assert cli.main(["export-project", str(song.root), str(out_archive), "--json"]) == 0
+    exp = json.loads(capsys.readouterr().out)
+    assert exp["kind"] == "song" and Path(exp["archive"]) == out_archive
+
+    with zipfile.ZipFile(out_archive, "r") as zf:
+        names = set(zf.namelist())
+        assert "aftertake-archive.json" in names
+        assert "project.json" in names and "audio.wav" in names and "master-1234.wav" in names
+        assert "candidates/fix.wav" in names and "stems/vocals.wav" in names
+        assert "midi/melody.mid" in names and "recordings/take1.wav" in names
+        assert "session.json" not in names and "codec.json" not in names and "codec-abc.f32" not in names
+        assert "candidates/.hidden" not in names and "candidates/wip.tmp" not in names
+        archived_meta = json.loads(zf.read("project.json").decode("utf-8"))
+        assert archived_meta["source"]["song_dir"] == "aftertake-archive"
+
+    # Import via CLI import-project with new slug
+    assert cli.main(["import-project", str(out_archive), "--slug", "imported-song", "--json"]) == 0
+    imp = json.loads(capsys.readouterr().out)
+    dst = Path(imp["folder"])
+    assert dst.name == "imported-song"
+    assert read_json(dst / "project.json")["slug"] == "imported-song"
+    assert read_json(dst / "project.json")["source"]["song_dir"] == "aftertake-archive"
+    assert (dst / "master-1234.wav").is_file()
+    assert read_json(dst / "marks.json")["marks"][0]["id"] == "m1"
+    assert not (dst / "session.json").exists()
+
+    # Also verify duplicate master file == audio.wav does not create duplicate zip entries
+    write_json(song.root / "master.json", {"schema_version": SCHEMA_VERSION, "file": "audio.wav"})
+    dedup_arc = tmp_path / "dedup.aftertake"
+    importer.export_project_archive(song, dedup_arc, log=lambda *_: None)
+    with zipfile.ZipFile(dedup_arc, "r") as zf:
+        assert len(zf.namelist()) == len(set(zf.namelist()))
+
+    # Import via import_song() directly for .aftertake and manifest-carrying .zip
+    dst2 = importer.import_song(out_archive, slug="via-import-song", log=lambda *_: None)
+    assert dst2.name == "via-import-song"
+    zip_copy = tmp_path / "renamed.zip"
+    zip_copy.write_bytes(out_archive.read_bytes())
+    dst3 = importer.import_song(zip_copy, slug="via-manifest-zip", log=lambda *_: None)
+    assert dst3.name == "via-manifest-zip"
+
+    # Beat round-trip
+    beat_proj = _make_beat_project(tmp_path, monkeypatch, "Archive Beat")
+    (beat_proj.root / "bases").mkdir(exist_ok=True)
+    (beat_proj.root / "bases" / "kick.wav").write_bytes(b"kick")
+    beat_arc = tmp_path / "beat.aftertake"
+    importer.export_project_archive(beat_proj, beat_arc, log=lambda *_: None)
+    beat_dst = importer.import_project_archive(beat_arc, slug="beat-copy", log=lambda *_: None)
+    assert beat_dst.name == "beat-copy" and read_json(beat_dst / "beat.json")["title"] == "Archive Beat"
+    assert (beat_dst / "bases" / "kick.wav").read_bytes() == b"kick"
+
+
+def test_archive_security_and_negative_cases(tmp_path, monkeypatch):
+    song = _make_song_project(tmp_path, monkeypatch, slug="sec-song")
+    beat_proj = _make_beat_project(tmp_path, monkeypatch, "Sec Beat")
+    valid_arc = tmp_path / "valid.aftertake"
+    importer.export_project_archive(song, valid_arc, log=lambda *_: None)
+
+    def _build_custom(path: Path, entries: list[tuple[str | zipfile.ZipInfo, bytes]]) -> Path:
+        with zipfile.ZipFile(path, "w") as zf:
+            for name, data in entries:
+                zf.writestr(name, data)
+        return path
+
+    base_manifest = json.dumps({"schema_version": SCHEMA_VERSION, "format": importer.ARCHIVE_FORMAT, "kind": "song", "title": "t", "slug": "s"}).encode()
+    base_proj = json.dumps({"schema_version": SCHEMA_VERSION, "title": "t", "slug": "s", "audio": "audio.wav"}).encode()
+    wav_bytes = (song.root / "audio.wav").read_bytes()
+    base = [(importer.ARCHIVE_MANIFEST, base_manifest), ("project.json", base_proj), ("audio.wav", wav_bytes)]
+
+    # Unsafe paths, symlink entry, FIFO mode entry, disallowed files, hidden file, case-duplicate
+    for idx, bad_name in enumerate(("../evil", "/abs", "C:evil", "a\\b", "nulZevil", "session.json", "evil.sh", ".hidden")):
+        arc = tmp_path / f"bad-{idx}.aftertake"
+        _build_custom(arc, base + [(bad_name, b"{}")])
+        if bad_name == "nulZevil":
+            arc.write_bytes(arc.read_bytes().replace(b"nulZevil", b"nul\x00evil"))
+        with pytest.raises(ProjectError):
+            importer.import_project_archive(arc, slug=f"bad-{idx}", log=lambda *_: None)
+
+    for label, mode in (("symlink", stat.S_IFLNK | 0o777), ("fifo", stat.S_IFIFO | 0o644)):
+        zi = zipfile.ZipInfo("marks.json")
+        zi.create_system = 3
+        zi.external_attr = mode << 16
+        arc = _build_custom(tmp_path / f"{label}.aftertake", base + [(zi, b"{}")])
+        with pytest.raises(ProjectError):
+            importer.import_project_archive(arc, slug=f"bad-{label}", log=lambda *_: None)
+
+    dup_arc = _build_custom(tmp_path / "dup.aftertake", base + [("marks.json", b"{}"), ("Marks.json", b"{}")])
+    with pytest.raises(ProjectError, match="중복 경로"):
+        importer.import_project_archive(dup_arc, slug="bad-dup", log=lambda *_: None)
+
+    # Encrypted flag rejected
+    enc_arc = tmp_path / "enc.aftertake"
+    enc_arc.write_bytes(valid_arc.read_bytes())
+    raw = bytearray(enc_arc.read_bytes())
+    # Patch general-purpose bit flag in local file header (offset 6) and central directory header
+    raw[6] |= 0x01
+    cd_idx = raw.find(b"PK\x01\x02")
+    assert cd_idx > 0
+    raw[cd_idx + 8] |= 0x01
+    enc_arc.write_bytes(raw)
+    with pytest.raises(ProjectError, match="암호화"):
+        importer.import_project_archive(enc_arc, slug="bad-enc", log=lambda *_: None)
+
+    # Future schema_version in manifest, project.json, and marks.json
+    future_man = json.dumps({"schema_version": SCHEMA_VERSION + 1, "format": importer.ARCHIVE_FORMAT, "kind": "song", "title": "t", "slug": "s"}).encode()
+    with pytest.raises(ProjectError, match="버전"):
+        importer.import_project_archive(_build_custom(tmp_path / "fm.aftertake", [(importer.ARCHIVE_MANIFEST, future_man), ("project.json", base_proj), ("audio.wav", wav_bytes)]), slug="fm", log=lambda *_: None)
+    future_proj = json.dumps({"schema_version": SCHEMA_VERSION + 1, "title": "t", "slug": "s", "audio": "audio.wav"}).encode()
+    with pytest.raises(ProjectError, match="버전"):
+        importer.import_project_archive(_build_custom(tmp_path / "fp.aftertake", [(importer.ARCHIVE_MANIFEST, base_manifest), ("project.json", future_proj), ("audio.wav", wav_bytes)]), slug="fp", log=lambda *_: None)
+    future_marks = json.dumps({"schema_version": SCHEMA_VERSION + 1, "marks": []}).encode()
+    with pytest.raises(ProjectError, match="버전"):
+        importer.import_project_archive(_build_custom(tmp_path / "fmk.aftertake", base + [("marks.json", future_marks)]), slug="fmk", log=lambda *_: None)
+
+    # Format mismatch, kind mismatch, missing beat.json, missing audio
+    bad_fmt = json.dumps({"schema_version": SCHEMA_VERSION, "format": "wrong", "kind": "song", "title": "t", "slug": "s"}).encode()
+    with pytest.raises(ProjectError):
+        importer.import_project_archive(_build_custom(tmp_path / "bf.aftertake", [(importer.ARCHIVE_MANIFEST, bad_fmt), ("project.json", base_proj), ("audio.wav", wav_bytes)]), slug="bf", log=lambda *_: None)
+    beat_man = json.dumps({"schema_version": SCHEMA_VERSION, "format": importer.ARCHIVE_FORMAT, "kind": "beat", "title": "t", "slug": "s"}).encode()
+    with pytest.raises(ProjectError, match="종류"):
+        importer.import_project_archive(_build_custom(tmp_path / "km.aftertake", [(importer.ARCHIVE_MANIFEST, beat_man), ("project.json", base_proj)]), slug="km", log=lambda *_: None)
+    beat_meta = json.dumps({"schema_version": SCHEMA_VERSION, "kind": "beat", "title": "t", "slug": "s"}).encode()
+    with pytest.raises(ProjectError, match="beat.json"):
+        importer.import_project_archive(_build_custom(tmp_path / "nb.aftertake", [(importer.ARCHIVE_MANIFEST, beat_man), ("project.json", beat_meta)]), slug="nb", log=lambda *_: None)
+    with pytest.raises(ProjectError, match="오디오"):
+        importer.import_project_archive(_build_custom(tmp_path / "na.aftertake", [(importer.ARCHIVE_MANIFEST, base_manifest), ("project.json", base_proj)]), slug="na", log=lambda *_: None)
+
+    # Zip-bomb compression ratio (> 200 on > 4 MiB)
+    bomb_arc = tmp_path / "bomb.aftertake"
+    with zipfile.ZipFile(bomb_arc, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data in base:
+            zf.writestr(name, data)
+        zf.writestr("stems/huge.wav", b"\x00" * (5 * 1024 * 1024))
+    with pytest.raises(ProjectError, match="압축률"):
+        importer.import_project_archive(bomb_arc, slug="bomb", log=lambda *_: None)
+
+    # Duplicate without --force, --force kind mismatch, --force same kind replaces
+    with pytest.raises(ProjectError):
+        importer.import_project_archive(valid_arc, slug="sec-song", log=lambda *_: None)
+    with pytest.raises(ProjectError, match="종류"):
+        importer.import_project_archive(valid_arc, slug=beat_proj.root.name, force=True, log=lambda *_: None)
+    replaced = importer.import_project_archive(valid_arc, slug="sec-song", force=True, log=lambda *_: None)
+    assert replaced == song.root
+
+    # Actual decompressed byte limit enforced while streaming
+    orig_max = importer.MAX_ZIP_BYTES
+    monkeypatch.setattr(importer, "MAX_ZIP_BYTES", 1024)
+    try:
+        with pytest.raises(ProjectError, match="크기"):
+            importer.import_project_archive(valid_arc, slug="too-big", log=lambda *_: None)
+    finally:
+        monkeypatch.setattr(importer, "MAX_ZIP_BYTES", orig_max)
+
+    # Export inside project root and symlink source/dest refused
+    with pytest.raises(ProjectError, match="프로젝트 폴더 안"):
+        importer.export_project_archive(song, song.root / "inside.aftertake", log=lambda *_: None)
+    sym_dest = tmp_path / "sym-out.aftertake"
+    symlink(sym_dest, tmp_path / "target.aftertake")
+    with pytest.raises(ProjectError, match="심볼릭 링크"):
+        importer.export_project_archive(song, sym_dest, log=lambda *_: None)
+    sym_arc = tmp_path / "sym-in.aftertake"
+    symlink(sym_arc, valid_arc)
+    with pytest.raises(ProjectError, match="심볼릭 링크"):
+        importer.import_project_archive(sym_arc, slug="sym-in", log=lambda *_: None)
+
+
+def test_messages_table_covers_lyrics_and_importer_tr_calls():
+    engine_dir = Path(importer.__file__).parent
+    msg_tree = ast.parse((engine_dir / "messages.py").read_text(encoding="utf-8"))
+    seen_keys: set[str] = set()
+    dupes: list[str] = []
+    for node in msg_tree.body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "TABLE":
+            assert isinstance(node.value, ast.Dict)
+            for k in node.value.keys:
+                assert isinstance(k, ast.Constant) and isinstance(k.value, str)
+                if k.value in seen_keys:
+                    dupes.append(k.value)
+                seen_keys.add(k.value)
+    assert not dupes, f"duplicate keys in messages.TABLE: {dupes}"
+
+    for filename in ("lyrics.py", "importer.py"):
+        tree = ast.parse((engine_dir / filename).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "tr"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                key = node.args[0].value
+                assert key in messages.TABLE, f"missing tr() key in messages.TABLE ({filename}): {key!r}"
+                entry = messages.TABLE[key]
+                expected_fields = _placeholder_names(key)
+                for lang in messages.LANGS:
+                    translated = entry.get(lang, "")
+                    assert isinstance(translated, str) and translated.strip(), f"empty {lang} for {key!r}"
+                    assert _placeholder_names(translated) == expected_fields, (
+                        f"placeholder mismatch for {lang} on {key!r}: {translated!r}"
+                    )

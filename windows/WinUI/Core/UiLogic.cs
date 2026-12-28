@@ -44,12 +44,18 @@ public sealed record DropPlan(DropAction Action, IReadOnlyList<string> Paths, IR
 {
     public static readonly string[] AudioTypes = [".wav", ".mp3", ".flac", ".m4a", ".aif", ".aiff"];
     public static readonly string[] MidiTypes = [".mid", ".midi"];
+    public static readonly string[] LyricsTypes = [".lrc", ".srt", ".txt", ".md", ".json"];
+    public const string ArchiveExtension = ".aftertake";
     // Lyrics and the song's own sheet are read beside a mix, never alone.
-    private static readonly string[] TextTypes = [".lrc", ".txt", ".md"];
+    private static readonly string[] TextTypes = [".lrc", ".srt", ".txt", ".md", ".json"];
     private static readonly string[] Parts =
         ["vocal", "vocals", "backing", "bgv", "instrumental", "inst", "accompaniment", "music", "drum", "drums", "bass", "guitar", "guitars",
          "piano", "keyboard", "keyboards", "keys", "percussion", "perc", "string", "strings", "synth", "synths", "synthesizer",
          "fx", "sfx", "effects", "brass", "wind", "winds", "woodwind", "woodwinds", "other", "sitar"];
+
+    public static bool IsLyricsFile(string path) => LyricsTypes.Contains(Path.GetExtension(path).ToLowerInvariant());
+
+    public static bool IsArchiveFile(string path) => Path.GetExtension(path).Equals(ArchiveExtension, StringComparison.OrdinalIgnoreCase);
 
     public static DropPlan Of(IReadOnlyList<(string Path, bool Folder)> items, Func<string, bool> isProject)
     {
@@ -60,11 +66,12 @@ public sealed record DropPlan(DropAction Action, IReadOnlyList<string> Paths, IR
             return items.Count == 1 ? new(DropAction.OpenProject, projects, []) : Refuse(DropAction.OnlyOneProject, projects);
         string Type(string path) => Path.GetExtension(path).ToLowerInvariant();
         bool Audio(string path) => AudioTypes.Contains(Type(path));
+        bool IsArchive(string path) => Type(path) is ".zip" or ArchiveExtension;
         bool alone = items.Count == 1;
-        var unsupported = items.Where(i => !i.Folder && Type(i.Path) != ".zip" && !Audio(i.Path)
+        var unsupported = items.Where(i => !i.Folder && !IsArchive(i.Path) && !Audio(i.Path)
             && (alone || !MidiTypes.Contains(Type(i.Path)) && !TextTypes.Contains(Type(i.Path)))).Select(i => i.Path).ToArray();
         if (unsupported.Length > 0) return Refuse(DropAction.Unsupported, unsupported);
-        var bundles = items.Where(i => i.Folder || Type(i.Path) == ".zip").Select(i => i.Path).ToArray();
+        var bundles = items.Where(i => i.Folder || IsArchive(i.Path)).Select(i => i.Path).ToArray();
         if (bundles.Length > 1) return Refuse(DropAction.SeveralBundles, bundles);
         var songs = items.Where(i => !i.Folder && Audio(i.Path) && !IsPart(i.Path)).Select(i => i.Path).ToArray();
         // Several mixes with no part among them are several songs. Beside parts, the engine finds the mix by name.

@@ -9,7 +9,7 @@ import stat
 import tempfile
 import unicodedata
 import zipfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import _os
@@ -232,6 +232,485 @@ def _write_text_atomic(path: Path, text: str) -> None:
 MAX_ZIP_FILES = 512
 MAX_ZIP_BYTES = 4 * 1024**3
 MAX_ZIP_RATIO = 200
+MAX_ARCHIVE_FILES = 2048
+MAX_ARCHIVE_JSON_BYTES = 32 * 1024 * 1024
+MAX_SIBLING_META_BYTES = 1 * 1024 * 1024
+
+ARCHIVE_FORMAT = "aftertake-project-archive"
+ARCHIVE_MANIFEST = "aftertake-archive.json"
+ARCHIVE_EXTENSION = ".aftertake"
+ARCHIVE_ROOT_JSONS = frozenset({
+    "project.json", "lyrics.json", "suno-alignment.json", "marks.json", "ai_marks.json",
+    "candidates.json", "app.json", "suggestions.json", "donors.json", "checkup.json",
+    "stems.json", "melody.json", "tempo.json", "master.json", "beat.json", "beat_proposals.json",
+})
+ARCHIVE_SUBDIRS = frozenset({"candidates", "stems", "midi", "bases", "samples", "recordings"})
+ARCHIVE_STORED_EXTS = frozenset({".wav", ".flac", ".mp3", ".m4a", ".aif", ".aiff", ".ogg", ".opus", ".f32"})
+LYRICS_EXTENSIONS = frozenset({".lrc", ".srt", ".txt", ".md", ".json"})
+
+
+def _read_bounded_json(path: Path, max_bytes: int) -> dict | None:
+    if _os.probe_path(path) != "file":
+        return None
+    try:
+        with path.open("rb") as f:
+            raw = f.read(max_bytes + 1)
+    except OSError:
+        return None
+    if len(raw) > max_bytes:
+        return None
+    try:
+        data = L._strict_json_loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _is_valid_portable_slug(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    slug_s = _os.nfc(value.strip())
+    if (not slug_s or slug_s in (".", "..") or Path(slug_s).name != slug_s or "/" in slug_s or "\\" in slug_s
+            or "\x00" in slug_s or not _os.portable_name(slug_s)):
+        return None
+    return slug_s
+
+
+def _is_single_portable_filename(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw or "\x00" in raw or "/" in raw or "\\" in raw or ":" in raw or raw in (".", ".."):
+        return None
+    if not _os.portable_name(raw):
+        return None
+    return _os.nfc(raw)
+
+
+def _is_project_archive_zip(archive: Path) -> bool:
+    if _os.probe_path(archive) != "file":
+        return False
+    try:
+        with zipfile.ZipFile(archive) as z:
+            return ARCHIVE_MANIFEST in z.namelist()
+    except (zipfile.BadZipFile, OSError):
+        return False
+
+
+def _read_archive_json(zf: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int = MAX_ARCHIVE_JSON_BYTES) -> dict:
+    if info.file_size > max_bytes:
+        raise ProjectError(tr("프로젝트 파일 안의 JSON이 너무 커요: {name}", name=info.orig_filename))
+    with zf.open(info, "r") as fh:
+        raw = fh.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ProjectError(tr("프로젝트 파일 안의 JSON이 너무 커요: {name}", name=info.orig_filename))
+    try:
+        data = L._strict_json_loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ProjectError(tr("프로젝트 파일 안의 JSON을 읽지 못했어요: {name}", name=info.orig_filename)) from exc
+    if not isinstance(data, dict):
+        raise ProjectError(tr("프로젝트 파일 안의 JSON을 읽지 못했어요: {name}", name=info.orig_filename))
+    return data
+
+
+def _bundle_lyrics_json(files: list[Path], audio: Path) -> Path | None:
+    stem_target = f"{_os.nfc(audio.stem).casefold()}.lyrics.json"
+    jsons = [p for p in files if p.suffix.casefold() == ".json"]
+    for wanted in (stem_target, "lyrics.json"):
+        match = next((p for p in jsons if _os.nfc(p.name).casefold() == wanted), None)
+        if match is not None:
+            return match
+    return None
+
+
+def _bundle_project_json(files: list[Path], audio: Path) -> tuple[Path | None, dict | None]:
+    from .project import json_int
+
+    proj = next((p for p in files if _os.nfc(p.name).casefold() == "project.json"), None)
+    if proj is None:
+        return None, None
+    data = _read_bounded_json(proj, MAX_SIBLING_META_BYTES)
+    if not data or data.get("kind") == "beat":
+        return None, None
+    if "schema_version" in data and json_int(data["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION:
+        return None, None
+    audio_name = _is_single_portable_filename(data.get("audio"))
+    if audio_name is None or audio_name.casefold() != _os.nfc(audio.name).casefold():
+        return None, None
+    return proj, data
+
+
+def attach_lyrics(project: Project, lyrics_path: str | Path, *, log=print, report: dict | None = None) -> dict:
+    """Attach or replace a song project's `lyrics.json` from `.json`, `.lrc`, `.srt`, `.txt`, or `.md`."""
+    if project.meta.get("kind") == "beat":
+        raise ProjectError(tr("비트 프로젝트에는 가사를 넣을 수 없어요: {slug}", slug=project.root.name))
+    src = Path(lyrics_path).expanduser().absolute()
+    if _os.is_link(src):
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=src))
+    if _os.probe_path(src) != "file":
+        raise ProjectError(tr("가사 파일을 찾지 못했어요: {path}", path=src))
+    duration = float(project.meta.get("duration") or 0.0)
+    try:
+        doc = L.parse_lyrics_file(src, duration)
+    except L.LyricsError as exc:
+        raise ProjectError(str(exc)) from exc
+    with project.lock():
+        target = project.root / "lyrics.json"
+        if _os.is_link(target):
+            raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=target))
+        write_json(target, doc)
+    line_count = len(doc["lines"])
+    word_count = sum(len(ln["words"]) for ln in doc["lines"])
+    log(tr("가사 {lines}줄을 불러왔어요 (단어 {words}개, 출처 {source})",
+           lines=line_count, words=word_count, source=doc["source"]))
+    out = {
+        "folder": str(project.root),
+        "attached": True,
+        "lyrics": src.name,
+        "lines": line_count,
+        "words": word_count,
+        "source": doc["source"],
+        "stems": [],
+        "midi": [],
+        "skipped": [],
+    }
+    if report is not None:
+        report.update(out)
+    return out
+
+
+def export_project_archive(project: Project, out_path: str | Path, *, log=print) -> dict:
+    """Export an allowlisted Song or Beat project as a single `.aftertake` ZIP archive."""
+    from .project import json_int
+
+    root = project.root
+    if _os.is_link(root):
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=root))
+    proj_path = root / "project.json"
+    if _os.probe_path(proj_path) != "file":
+        raise ProjectError(tr("프로젝트가 아니에요: {path}", path=root))
+    meta = _read_bounded_json(proj_path, MAX_ARCHIVE_JSON_BYTES)
+    if meta is None or ("schema_version" in meta and json_int(meta["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION):
+        raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=proj_path))
+    kind = "beat" if meta.get("kind") == "beat" else "song"
+    root_audio: str | None = None
+    if kind == "beat":
+        if _os.probe_path(root / "beat.json") != "file":
+            raise ProjectError(tr("beat.json이 아직 없어요: {slug}", slug=root.name))
+    else:
+        audio_name = _is_single_portable_filename(meta.get("audio"))
+        if audio_name is None:
+            raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=proj_path))
+        audio_file = safe_project_path(root, audio_name)
+        if _os.probe_path(audio_file) != "file":
+            raise ProjectError(tr("오디오가 아직 없어요: {path}", path=audio_file))
+        root_audio = audio_name
+
+    out = Path(out_path).expanduser().absolute()
+    if _os.is_link(out):
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=out))
+    if _os.probe_path(out) == "dir":
+        out = out / f"{root.name}{ARCHIVE_EXTENSION}"
+    elif out.suffix.casefold() != ARCHIVE_EXTENSION:
+        out = out.with_name(out.name + ARCHIVE_EXTENSION)
+    if _os.is_link(out) or _os.is_link(out.parent):
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=out))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    root_res = _os.resolve(root)
+    if _os.resolve(out).is_relative_to(root_res):
+        raise ProjectError(tr("프로젝트 폴더 안에는 프로젝트 파일을 저장할 수 없어요: {path}", path=out))
+
+    master_wav: str | None = None
+    if kind == "song" and _os.probe_path(root / "master.json") == "file":
+        master_doc = _read_bounded_json(root / "master.json", MAX_ARCHIVE_JSON_BYTES)
+        if master_doc is not None:
+            mf = _is_single_portable_filename(master_doc.get("file"))
+            if mf and _os.probe_path(root / mf) == "file":
+                master_wav = mf
+
+    seen_rel: set[str] = {"project.json", ARCHIVE_MANIFEST}
+    entries: list[tuple[str, Path]] = []
+    for name in sorted(ARCHIVE_ROOT_JSONS):
+        if name in seen_rel:
+            continue
+        p = root / name
+        if _os.probe_path(p) == "file" and _os.portable_name(name):
+            entries.append((name, p))
+            seen_rel.add(name)
+    for single in (root_audio, master_wav):
+        if single is not None and single not in seen_rel:
+            p = root / single
+            if _os.probe_path(p) == "file":
+                entries.append((single, p))
+                seen_rel.add(single)
+
+    for sub_name in sorted(ARCHIVE_SUBDIRS):
+        sub_dir = root / sub_name
+        if _os.probe_path(sub_dir) != "dir":
+            continue
+        for dirpath, dirnames, filenames in os.walk(sub_dir, followlinks=False):
+            dp = Path(dirpath)
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".") and _os.portable_name(d) and _os.probe_path(dp / d) == "dir"
+            )
+            for fname in sorted(filenames):
+                if fname.startswith(".") or not _os.portable_name(fname):
+                    continue
+                low = fname.casefold()
+                if low.endswith((".tmp", ".part")):
+                    continue
+                fp = dp / fname
+                if _os.probe_path(fp) != "file":
+                    continue
+                rel_posix = fp.relative_to(root).as_posix()
+                entries.append((rel_posix, fp))
+
+    # Add +2 for manifest and project.json written from memory.
+    if len(entries) + 2 > MAX_ARCHIVE_FILES:
+        raise ProjectError(tr("ZIP 안의 파일이 너무 많아요(최대 {n}개): {path}", n=MAX_ARCHIVE_FILES, path=root))
+    total_bytes = 0
+    for _, fp in entries:
+        try:
+            total_bytes += fp.stat().st_size
+        except OSError as exc:
+            raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=fp)) from exc
+        if total_bytes > MAX_ZIP_BYTES:
+            raise ProjectError(tr("ZIP 압축 해제 크기가 너무 커요(최대 4 GiB): {path}", path=root))
+
+    exported_meta = json.loads(json.dumps(meta))
+    if isinstance(exported_meta.get("source"), dict) and "song_dir" in exported_meta["source"]:
+        exported_meta["source"]["song_dir"] = "aftertake-archive"
+    meta_bytes = (json.dumps(exported_meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    title = str(meta.get("title") or root.name)
+    manifest = {
+        "schema_version": SCHEMA_VERSION,
+        "format": ARCHIVE_FORMAT,
+        "kind": kind,
+        "title": title,
+        "slug": root.name,
+        "created": now_iso(),
+        "files": len(entries) + 1,
+    }
+    manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out.stem}.", suffix=".tmp.aftertake", dir=out.parent)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with zipfile.ZipFile(tmp_path, "w", allowZip64=True) as zf:
+            zf.writestr(ARCHIVE_MANIFEST, manifest_bytes, compress_type=zipfile.ZIP_DEFLATED)
+            zf.writestr("project.json", meta_bytes, compress_type=zipfile.ZIP_DEFLATED)
+            for rel_posix, fp in entries:
+                ctype = zipfile.ZIP_STORED if Path(rel_posix).suffix.casefold() in ARCHIVE_STORED_EXTS else zipfile.ZIP_DEFLATED
+                zf.write(fp, rel_posix, compress_type=ctype)
+        _os.publish_mode(tmp_path)
+        _os.replace(tmp_path, out)
+    except BaseException:
+        _os.unlink(tmp_path)
+        raise
+
+    file_count = len(entries) + 1
+    log(tr("프로젝트 파일을 저장했어요: {name} ({n}개 파일)", name=out.name, n=file_count))
+    return {"archive": str(out), "kind": kind, "title": title, "slug": root.name, "files": file_count}
+
+
+def import_project_archive(archive_path: str | Path, *, slug: str | None = None, force: bool = False,
+                           log=print, report: dict | None = None) -> Path:
+    """Validate and atomically import a single-file `.aftertake` ZIP project archive."""
+    from .project import json_int
+
+    archive = Path(archive_path).expanduser().absolute()
+    if _os.is_link(archive):
+        raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=archive))
+    if _os.probe_path(archive) != "file":
+        raise ProjectError(tr("파일이나 폴더를 찾지 못했어요: {path}", path=archive))
+
+    try:
+        with zipfile.ZipFile(archive, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_ARCHIVE_FILES:
+                raise ProjectError(tr("ZIP 안의 파일이 너무 많아요(최대 {n}개): {path}", n=MAX_ARCHIVE_FILES, path=archive))
+
+            file_infos: dict[str, zipfile.ZipInfo] = {}
+            seen_norm: set[str] = set()
+            declared_total = 0
+            for info in infos:
+                name = info.orig_filename
+                if info.flag_bits & 0x1:
+                    raise ProjectError(tr("암호화된 ZIP 파일은 가져올 수 없어요: {path}", path=archive))
+                posix = PurePosixPath(name)
+                mode = info.external_attr >> 16
+                mode_fmt = stat.S_IFMT(mode)
+                if (not name or "\x00" in name or "\\" in name or posix.is_absolute()
+                        or PureWindowsPath(name).drive or ".." in posix.parts
+                        or stat.S_ISLNK(mode)
+                        or (mode_fmt != 0 and mode_fmt not in (stat.S_IFREG, stat.S_IFDIR))):
+                    raise ProjectError(tr("ZIP에서 안전하지 않은 경로를 찾았어요: {path}", path=repr(name)))
+                if not posix.parts or any(part.startswith(".") or not _os.portable_name(part) for part in posix.parts):
+                    raise ProjectError(tr("ZIP에서 안전하지 않은 경로를 찾았어요: {path}", path=repr(name)))
+                if info.is_dir():
+                    continue
+                rel = posix.as_posix()
+                norm = _os.nfc(rel).casefold()
+                if norm in seen_norm:
+                    raise ProjectError(tr("ZIP 안에 대소문자만 다른 중복 경로가 있어요: {path}", path=rel))
+                seen_norm.add(norm)
+                declared_total += max(0, info.file_size)
+                if declared_total > MAX_ZIP_BYTES:
+                    raise ProjectError(tr("ZIP 압축 해제 크기가 너무 커요(최대 4 GiB): {path}", path=archive))
+                if info.file_size > 4 * 1024 * 1024 and (
+                    info.compress_size <= 0 or info.file_size / info.compress_size > MAX_ZIP_RATIO
+                ):
+                    raise ProjectError(tr("ZIP 압축률이 너무 높아 풀 수 없어요: {path}", path=rel))
+                file_infos[rel] = info
+
+            if ARCHIVE_MANIFEST not in file_infos or "project.json" not in file_infos:
+                raise ProjectError(tr("AfterTake 프로젝트 파일(.aftertake)이 아니에요: {path}", path=archive))
+
+            manifest = _read_archive_json(zf, file_infos[ARCHIVE_MANIFEST], max_bytes=4 * 1024 * 1024)
+            if json_int(manifest.get("schema_version"), SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION:
+                raise ProjectError(tr("지원하지 않는 프로젝트 파일 버전이에요: {path}", path=archive))
+            if manifest.get("format") != ARCHIVE_FORMAT:
+                raise ProjectError(tr("AfterTake 프로젝트 파일(.aftertake)이 아니에요: {path}", path=archive))
+            kind = manifest.get("kind")
+            if kind not in ("song", "beat"):
+                raise ProjectError(tr("AfterTake 프로젝트 파일(.aftertake)이 아니에요: {path}", path=archive))
+
+            meta = _read_archive_json(zf, file_infos["project.json"], max_bytes=4 * 1024 * 1024)
+            if "schema_version" in meta and json_int(meta["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION:
+                raise ProjectError(tr("지원하지 않는 프로젝트 파일 버전이에요: {path}", path=archive))
+            meta_kind = "beat" if meta.get("kind") == "beat" else "song"
+            if meta_kind != kind:
+                raise ProjectError(tr("프로젝트 파일의 종류가 일치하지 않아요: {path}", path=archive))
+
+            audio_name: str | None = None
+            master_name: str | None = None
+            if kind == "beat":
+                if "beat.json" not in file_infos:
+                    raise ProjectError(tr("AfterTake 프로젝트 파일(.aftertake)에 beat.json이 없어요: {path}", path=archive))
+            else:
+                audio_name = _is_single_portable_filename(meta.get("audio"))
+                if audio_name is None or audio_name not in file_infos:
+                    raise ProjectError(tr("프로젝트 파일에 원곡 오디오가 없어요: {path}", path=archive))
+                if "master.json" in file_infos:
+                    master_doc = _read_archive_json(zf, file_infos["master.json"], max_bytes=4 * 1024 * 1024)
+                    mf = _is_single_portable_filename(master_doc.get("file"))
+                    if mf:
+                        master_name = mf
+
+            # Allowlist check across every non-directory entry BEFORE writing any byte.
+            for rel, info in file_infos.items():
+                parts = PurePosixPath(rel).parts
+                allowed = (
+                    rel == ARCHIVE_MANIFEST
+                    or rel in ARCHIVE_ROOT_JSONS
+                    or (audio_name is not None and rel == audio_name)
+                    or (master_name is not None and rel == master_name)
+                    or (len(parts) >= 2 and parts[0] in ARCHIVE_SUBDIRS)
+                )
+                if not allowed:
+                    raise ProjectError(tr("프로젝트 파일에 허용되지 않은 항목이 있어요: {name}", name=rel))
+                if rel in ARCHIVE_ROOT_JSONS or rel == "midi/manifest.json":
+                    jdoc = _read_archive_json(zf, info)
+                    if "schema_version" in jdoc and json_int(jdoc["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION:
+                        raise ProjectError(tr("지원하지 않는 프로젝트 파일 버전이에요: {path}", path=rel))
+
+            if slug is not None:
+                dir_name = _is_valid_portable_slug(slug)
+                if dir_name is None:
+                    raise ProjectError(tr("올바른 프로젝트 이름이 아니에요: {slug}", slug=slug))
+            else:
+                raw_name = manifest.get("slug") or meta.get("slug") or archive.stem
+                dir_name = _slug(Path(str(raw_name)))
+
+            root = projects_root()
+            root.mkdir(parents=True, exist_ok=True)
+            dst = safe_project_path(root, dir_name)
+            if _os.is_link(dst) or _os.is_link(dst / "project.json"):
+                raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=dst))
+            if dst.exists():
+                if not force:
+                    raise ProjectError(tr("이미 있는 프로젝트예요: {path} (다시 가져오려면 --force. 마커와 수정본은 남겨요)", path=dst))
+                old_meta = _read_bounded_json(dst / "project.json", MAX_ARCHIVE_JSON_BYTES)
+                if old_meta is None:
+                    raise ProjectError(tr("프로젝트가 아니에요: {path}", path=dst))
+                old_kind = "beat" if old_meta.get("kind") == "beat" else "song"
+                if old_kind != kind:
+                    raise ProjectError(tr("기존 프로젝트와 종류가 달라 덮어쓸 수 없어요: {path}", path=dst))
+
+            stage = Path(tempfile.mkdtemp(prefix=".archive-stage-", dir=root))
+            extracted_count = 0
+            actual_total = 0
+            try:
+                for rel, info in file_infos.items():
+                    if rel == ARCHIVE_MANIFEST:
+                        continue
+                    out_file = safe_project_path(stage, rel)
+                    out_file.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info, "r") as src_f, out_file.open("wb") as dst_f:
+                        while chunk := src_f.read(1024 * 1024):
+                            actual_total += len(chunk)
+                            if actual_total > MAX_ZIP_BYTES:
+                                raise ProjectError(tr("ZIP 압축 해제 크기가 너무 커요(최대 4 GiB): {path}", path=archive))
+                            dst_f.write(chunk)
+                    _os.publish_mode(out_file)
+                    extracted_count += 1
+
+                if kind == "song":
+                    assert audio_name is not None
+                    probe(stage / audio_name)
+                    (stage / "candidates").mkdir(exist_ok=True)
+                    if not (stage / "marks.json").exists():
+                        write_json(stage / "marks.json", {"schema_version": SCHEMA_VERSION, "marks": []})
+                    if not (stage / "candidates.json").exists():
+                        write_json(stage / "candidates.json", {"schema_version": SCHEMA_VERSION, "candidates": []})
+
+                meta["slug"] = dir_name
+                write_json(stage / "project.json", meta)
+
+                with file_lock(root / ".archive-import.lock"):
+                    if _os.is_link(dst) or _os.is_link(dst / "project.json"):
+                        raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=dst))
+                    if dst.exists():
+                        if not force:
+                            raise ProjectError(tr("이미 있는 프로젝트예요: {path} (다시 가져오려면 --force. 마커와 수정본은 남겨요)", path=dst))
+                        bak = root / f".archive-bak-{os.urandom(8).hex()}"
+                        _os.rename(dst, bak)
+                        try:
+                            _os.rename(stage, dst)
+                        except BaseException:
+                            with contextlib.suppress(OSError):
+                                _os.rename(bak, dst)
+                            raise
+                        _os.remove_tree(bak)
+                    else:
+                        _os.rename(stage, dst)
+            except BaseException:
+                if stage.exists():
+                    with contextlib.suppress(OSError):
+                        _os.remove_tree(stage)
+                raise
+    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as exc:
+        if isinstance(exc, ProjectError):
+            raise
+        raise ProjectError(tr("ZIP 파일을 읽지 못했어요: {path}", path=archive)) from exc
+
+    title = str(meta.get("title") or dir_name)
+    log(tr("프로젝트 파일을 가져왔어요: {title} ({n}개 파일)", title=title, n=extracted_count))
+    if report is not None:
+        report.update(
+            folder=str(dst),
+            attached=False,
+            archive=True,
+            kind=kind,
+            title=title,
+            files=extracted_count,
+            stems=[],
+            midi=[],
+            skipped=[],
+        )
+    return dst
 
 
 def _extract_zip(archive: Path, destination: Path) -> None:
@@ -350,18 +829,35 @@ def _external_stem_source(
 
 def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path | None = None,
                 slug: str | None = None, force: bool = False, log=print, *, attach_to: Project | None = None,
-                stems_only: bool = False, midi_only: bool = False, report: dict | None = None,
+                stems_only: bool = False, midi_only: bool = False, lyrics_only: bool = False,
+                report: dict | None = None,
                 provider: str | None = None, tool: str | None = None, terms_url: str | None = None,
                 commercial_cleared: bool = False, sample_locked: bool = False) -> Path:
-    """Import a bundle, or attach its stems and MIDI to an open song. Keep the Path API for callers."""
+    """Import a bundle, or attach its stems, MIDI, or lyrics to an open song. Keep the Path API for callers."""
     from . import melody
 
     inputs = [Path(p).expanduser().absolute() for p in (song_dir if isinstance(song_dir, list) else [song_dir])]
     if not inputs:
         raise ProjectError(tr("오디오가 아직 없어요: {path}", path=""))
     first = inputs[0]
+
+    # Single-file .aftertake (or manifest-carrying .zip) archive import.
+    if (attach_to is None and len(inputs) == 1 and not stems_only and not midi_only and not lyrics_only
+            and _os.probe_path(first) == "file"
+            and (first.suffix.casefold() == ARCHIVE_EXTENSION
+                 or (first.suffix.casefold() == ".zip" and _is_project_archive_zip(first)))):
+        return import_project_archive(first, slug=slug, force=force, log=log, report=report)
+
     with tempfile.TemporaryDirectory(prefix="aftertake-import-", ignore_cleanup_errors=True) as tmp:
         files = _bundle_files(inputs, Path(tmp))
+        if lyrics_only:
+            lyrics_files = [p for p in files if p.suffix.casefold() in LYRICS_EXTENSIONS]
+            if attach_to is None:
+                raise ProjectError(tr("가사를 넣을 곡을 먼저 열어 주세요."))
+            if len(lyrics_files) != 1:
+                raise ProjectError(tr("가사 파일을 하나만 골라 주세요: {path}", path=first))
+            attach_lyrics(attach_to, lyrics_files[0], log=log, report=report)
+            return attach_to.root
         if midi_only:
             files = [p for p in files if p.suffix.casefold() in (".mid", ".midi")]
             if not files:
@@ -370,10 +866,17 @@ def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path 
         parts = {p: parsed for p in audio if (parsed := stems._split_stem_part(p.name))}
         midis = [p for p in files if p.suffix.casefold() in (".mid", ".midi")]
         mix = None if stems_only else _select_mix(audio, parts, inputs)
+        if (attach_to is not None and mix is None and not parts and not midis and not stems_only
+                and len(files) == 1 and files[0].suffix.casefold() in LYRICS_EXTENSIONS):
+            attach_lyrics(attach_to, files[0], log=log, report=report)
+            return attach_to.root
         attach = attach_to is not None and mix is None and bool(stems_only or parts or midis)
         if stems_only and (not attach or not parts):
             raise ProjectError(tr("이름을 알아볼 수 있는 스템이 없어요: {names}", names=", ".join(p.name for p in files)))
         matched = set(parts) | set(midis)
+        prebuilt_lyrics: dict | None = None
+        prebuilt_lyrics_check_duration = False
+        srt_text: str | None = None
         if attach:
             dst = attach_to.root
             if attach_to.meta.get("kind") == "beat":
@@ -388,25 +891,130 @@ def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path 
                 raise ProjectError(tr("오디오가 아직 없어요: {path}", path=first))
             matched.add(mix)
             log(tr("전체 믹스로 선택한 파일: {name}", name=mix.name))
+            single_loose_audio = len(inputs) == 1 and first.is_file() and first.suffix.casefold() in AUDIO_EXTENSIONS
             meta = next((p for p in files if p.name == "song.md"), None)
+            bundle_proj_path, bundle_proj = (None, None) if single_loose_audio else _bundle_project_json(files, mix)
+            if bundle_proj_path is not None:
+                matched.add(bundle_proj_path)
+
+            bundle_lyrics_path = None if (single_loose_audio or suno_words) else _bundle_lyrics_json(files, mix)
+            if bundle_lyrics_path is not None:
+                raw_lyr = _read_bounded_json(bundle_lyrics_path, L.MAX_LYRICS_BYTES)
+                if raw_lyr is not None:
+                    try:
+                        prebuilt_lyrics = L.validate_lyrics_json(raw_lyr, require_non_empty=True)
+                        matched.add(bundle_lyrics_path)
+                    except L.LyricsError:
+                        log(tr("가사 JSON을 건너뛰었어요(형식 오류): {name}", name=bundle_lyrics_path.name))
+
             lrc_file = _bundle_text(files, mix, ".lrc")
             lrc = lrc_file.read_text(encoding="utf-8-sig") if lrc_file else ""
-            if lrc_file:
+            if lrc_file and prebuilt_lyrics is None:
                 matched.add(lrc_file)
+            srt_file = None if (lrc_file or prebuilt_lyrics is not None) else _bundle_text(files, mix, ".srt")
+            if srt_file is not None:
+                srt_text = srt_file.read_text(encoding="utf-8-sig")
+                matched.add(srt_file)
+
             if meta:
                 matched.add(meta)
                 song = parse_song(meta.read_text(encoding="utf-8-sig"))
+            elif bundle_proj is not None and isinstance(bundle_proj.get("title"), str) and bundle_proj["title"].strip():
+                song = Song(_os.nfc(bundle_proj["title"].strip()), "")
+                if slug is None and mix.stem.casefold() == "audio":
+                    slug = _is_valid_portable_slug(bundle_proj.get("slug"))
             else:
                 tag = re.search(r"^\s*\[ti:([^\]]+)\]", lrc, re.IGNORECASE | re.MULTILINE)
                 name = first.stem if len(inputs) == 1 and mix.stem.casefold() == "audio" else mix.stem
                 song = Song((tag.group(1).strip() if tag else "") or _os.nfc(name), "")
-            if not song.lyrics and not song.instrumental:
-                lyrics = _bundle_text(files, mix, ".txt")
-                if lyrics:
-                    matched.add(lyrics)
-                    song.lyrics = lyrics.read_text(encoding="utf-8-sig")
+
+            if single_loose_audio:
+                sib_proj_p = mix.parent / "project.json"
+                sib_proj_kind = _os.probe_path(sib_proj_p)
+                if sib_proj_kind == "file":
+                    sib_proj = _read_bounded_json(sib_proj_p, MAX_SIBLING_META_BYTES)
+                    from .project import json_int
+
+                    if (sib_proj is not None
+                            and sib_proj.get("kind") != "beat"
+                            and ("schema_version" not in sib_proj
+                                 or json_int(sib_proj["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION) == SCHEMA_VERSION)):
+                        sib_audio = _is_single_portable_filename(sib_proj.get("audio"))
+                        if sib_audio is not None and sib_audio.casefold() == _os.nfc(mix.name).casefold():
+                            if isinstance(sib_proj.get("title"), str) and sib_proj["title"].strip():
+                                song.title = _os.nfc(sib_proj["title"].strip())
+                            if slug is None:
+                                cand_slug = _is_valid_portable_slug(sib_proj.get("slug"))
+                                if cand_slug is not None:
+                                    slug = cand_slug
+                                elif mix.stem.casefold() == "audio":
+                                    slug = _slug(Path(song.title))
+                            log(tr("같은 폴더의 project.json을 함께 읽었어요: {name}", name=sib_proj_p.name))
+                            if not suno_words:
+                                sib_lyr_p = mix.parent / "lyrics.json"
+                                if _os.probe_path(sib_lyr_p) == "file":
+                                    raw_sib_lyr = _read_bounded_json(sib_lyr_p, L.MAX_LYRICS_BYTES)
+                                    if raw_sib_lyr is not None:
+                                        try:
+                                            prebuilt_lyrics = L.validate_lyrics_json(raw_sib_lyr, require_non_empty=True)
+                                            log(tr("같은 폴더의 lyrics.json을 함께 읽었어요: {name}", name=sib_lyr_p.name))
+                                        except L.LyricsError:
+                                            log(tr("가사 JSON을 건너뛰었어요(형식 오류): {name}", name=sib_lyr_p.name))
+                                    else:
+                                        log(tr("가사 JSON을 건너뛰었어요(형식 오류): {name}", name=sib_lyr_p.name))
+                elif sib_proj_kind == "missing" and not suno_words:
+                    for cand_name in (f"{mix.stem}.lyrics.json", "lyrics.json"):
+                        sib_lyr_p = mix.parent / cand_name
+                        cand_kind = _os.probe_path(sib_lyr_p)
+                        if cand_kind == "missing":
+                            continue
+                        if cand_kind != "file":
+                            log(tr("가사 JSON을 건너뛰었어요(형식 오류): {name}", name=cand_name))
+                            continue
+                        raw_sib_lyr = _read_bounded_json(sib_lyr_p, L.MAX_LYRICS_BYTES)
+                        if raw_sib_lyr is None:
+                            log(tr("가사 JSON을 건너뛰었어요(형식 오류): {name}", name=cand_name))
+                            continue
+                        try:
+                            prebuilt_lyrics = L.validate_lyrics_json(raw_sib_lyr, require_non_empty=True)
+                            prebuilt_lyrics_check_duration = True
+                            break
+                        except L.LyricsError:
+                            log(tr("가사 JSON을 건너뛰었어요(형식 오류): {name}", name=cand_name))
+
+            if prebuilt_lyrics is None and not song.lyrics and not song.instrumental:
+                if lrc:
+                    lyrics = _bundle_text(files, mix, ".txt")
+                    if lyrics:
+                        matched.add(lyrics)
+                        song.lyrics = lyrics.read_text(encoding="utf-8-sig")
+                    else:
+                        song.lyrics = "\n".join(c.text for c in L.parse_lrc(lrc))
+                elif srt_text is not None:
+                    try:
+                        srt_entries = L._parse_srt_entries(srt_text)
+                        if srt_entries:
+                            prebuilt_lyrics = {
+                                "schema_version": SCHEMA_VERSION,
+                                "source": "srt",
+                                "lines": [
+                                    {
+                                        "text": t,
+                                        "start": s,
+                                        "end": e,
+                                        "words": L._synthesize_words(t, s, e, est=True),
+                                        **({"section": sec} if sec else {}),
+                                    }
+                                    for t, s, e, sec in srt_entries
+                                ],
+                            }
+                    except L.LyricsError:
+                        log(tr("SRT 가사를 건너뛰었어요(형식 오류): {name}", name=srt_file.name if srt_file else "lyrics.srt"))
                 else:
-                    song.lyrics = "\n".join(c.text for c in L.parse_lrc(lrc))
+                    lyrics = _bundle_text(files, mix, ".txt")
+                    if lyrics:
+                        matched.add(lyrics)
+                        song.lyrics = lyrics.read_text(encoding="utf-8-sig")
 
         stem_source = _external_stem_source(
             provider=provider,
@@ -437,7 +1045,9 @@ def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path 
             dst = _import_project(origin if origin.is_dir() else origin.parent, mix, song, suno_words, slug, force, log,
                                   archive=None if origin.is_dir() else origin, lrc_text=lrc or None,
                                   stem_files=list(parts), midis=midis, skipped=skipped, allow_untimed=not meta,
-                                  stem_source=stem_source, sample_locked=sample_locked)
+                                  stem_source=stem_source, sample_locked=sample_locked,
+                                  prebuilt_lyrics=prebuilt_lyrics,
+                                  prebuilt_lyrics_check_duration=prebuilt_lyrics_check_duration)
         if report is not None:
             report.update(folder=str(dst), attached=bool(attach), mix=mix.name if mix else None,
                           stems=[p.name for p in parts], midi=[p.name for p in midis], skipped=skipped)
@@ -571,7 +1181,8 @@ def _import_destination(dst: Path, force: bool, target: Path, with_stems: bool, 
 def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path | None, slug: str | None,
                     force: bool, log, *, archive: Path | None = None, lrc_text: str | None = None,
                     stem_files: list[Path], midis: list[Path], skipped: list[str], allow_untimed: bool = False,
-                    stem_source: dict | None = None, sample_locked: bool = False) -> Path:
+                    stem_source: dict | None = None, sample_locked: bool = False,
+                    prebuilt_lyrics: dict | None = None, prebuilt_lyrics_check_duration: bool = False) -> Path:
     if slug is not None:
         slug_s = _os.nfc(slug.strip()) if isinstance(slug, str) else ""
         # one folder name, and one Windows can hold too (no `:` or `?`, no trailing dot, not a device name):
@@ -641,7 +1252,16 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
         log(f"오디오 사본: {target.name} ({sr} Hz, {ch}ch, {duration:.2f}초)")
 
         lyrics = {"schema_version": SCHEMA_VERSION, "source": "none", "lines": []}
-        if lines:
+        if prebuilt_lyrics is not None and suno_text is None:
+            max_end = max((float(ln["end"]) for ln in prebuilt_lyrics.get("lines", [])), default=0.0)
+            if prebuilt_lyrics_check_duration and max_end > duration + 5.0:
+                log(tr("같은 폴더의 가사 시간이 오디오 길이와 맞지 않아 건너뛰었어요."))
+            else:
+                lyrics = prebuilt_lyrics
+                n = sum(len(ln["words"]) for ln in lyrics["lines"])
+                log(tr("가사 {lines}줄을 불러왔어요 (단어 {words}개, 출처 {source})",
+                       lines=len(lyrics["lines"]), words=n, source=lyrics["source"]))
+        elif lines:
             spans = _lrc_spans(lrc_text, lines, duration) if (lrc_text is not None and suno_text is None) else None
             if suno_text is not None:
                 _write_text_atomic(dst / "suno-alignment.json", suno_text)

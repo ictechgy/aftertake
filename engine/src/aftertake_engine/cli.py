@@ -123,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--attach-to", help="열린 곡에 스템과 MIDI 추가")
     a.add_argument("--stems-only", action="store_true")
     a.add_argument("--midi-only", action="store_true")
+    a.add_argument("--lyrics-only", action="store_true")
     a.add_argument("--json", action="store_true")
     a.add_argument("--suno-words", help="Suno audio-lyrics-alignment 결과 JSON 파일")
     a.add_argument("--slug")
@@ -309,6 +310,22 @@ def main(argv: list[str] | None = None) -> int:
     ex.add_argument("--expected-settings-json", help="승인한 완성본 설정 JSON (불일치 시 거부)")
     ex.add_argument("--expected-choices-json", help="승인한 선택 수정본 JSON 목록 (불일치 시 거부)")
 
+    al = sub.add_parser("attach-lyrics", help="열린 곡에 별도 가사 파일(.json/.lrc/.srt/.txt/.md) 연결")
+    al.add_argument("project")
+    al.add_argument("file")
+    al.add_argument("--json", action="store_true")
+
+    ep = sub.add_parser("export-project", help="노래·비트 프로젝트를 단일 .aftertake ZIP 파일로 내보내기")
+    ep.add_argument("project")
+    ep.add_argument("out_path")
+    ep.add_argument("--json", action="store_true")
+
+    ip = sub.add_parser("import-project", help="단일 .aftertake ZIP 프로젝트 파일 가져오기")
+    ip.add_argument("archive")
+    ip.add_argument("--slug")
+    ip.add_argument("--force", action="store_true")
+    ip.add_argument("--json", action="store_true")
+
     mp = sub.add_parser("mcp", help="stdio MCP 서버 실행")
     mp.add_argument("--profile", choices=["full", "core", "beat", "studio"], default="full")
     sub.add_parser("root", help="프로젝트 폴더 위치 출력")
@@ -320,10 +337,32 @@ def main(argv: list[str] | None = None) -> int:
 
             report = {}
             import_song(args.song_dir, args.suno_words, args.slug, args.force,
-                        attach_to=_song(args.attach_to) if args.attach_to else None, stems_only=args.stems_only, midi_only=args.midi_only,
+                        attach_to=_song(args.attach_to) if args.attach_to else None,
+                        stems_only=args.stems_only, midi_only=args.midi_only, lyrics_only=args.lyrics_only,
                         provider=args.provider, tool=args.tool, terms_url=args.terms_url,
                         commercial_cleared=args.commercial_cleared, sample_locked=args.sample_locked,
                         log=(lambda _: None) if args.json else print, report=report)
+            if args.json:
+                print(json.dumps(report, ensure_ascii=False))
+        elif args.cmd == "attach-lyrics":
+            from .importer import attach_lyrics
+
+            res = attach_lyrics(_song(args.project), args.file, log=(lambda _: None) if args.json else print)
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False))
+        elif args.cmd == "export-project":
+            from .importer import export_project_archive
+
+            res = export_project_archive(Project.open(args.project), args.out_path,
+                                         log=(lambda _: None) if args.json else print)
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False))
+        elif args.cmd == "import-project":
+            from .importer import import_project_archive
+
+            report = {}
+            import_project_archive(args.archive, slug=args.slug, force=args.force,
+                                   log=(lambda _: None) if args.json else print, report=report)
             if args.json:
                 print(json.dumps(report, ensure_ascii=False))
         elif args.cmd == "beat-import-midi":

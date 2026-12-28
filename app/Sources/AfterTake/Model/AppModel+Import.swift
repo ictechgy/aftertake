@@ -14,11 +14,20 @@ extension AppModel {
     }
 
     static let supportedAudioExtensions: Set<String> = ["wav", "flac", "mp3", "m4a", "aiff", "aif"]
+    static let supportedLyricsExtensions: Set<String> = ["lrc", "srt", "txt", "md", "json"]
 
-    enum DropAction { case openProject, beatMIDI, beatAudio, songMIDI, attach, bundle, unsupported }
+    enum DropAction { case openProject, beatMIDI, beatAudio, songMIDI, songLyrics, attach, bundle, unsupported }
 
     static func isMIDI(_ url: URL) -> Bool {
         ["mid", "midi"].contains(url.pathExtension.lowercased())
+    }
+
+    static func isLyricsFile(_ url: URL) -> Bool {
+        supportedLyricsExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    static func isProjectArchive(_ url: URL) -> Bool {
+        url.pathExtension.lowercased() == "aftertake"
     }
 
     /// Resolve every item before choosing the route. Finder may complete the callbacks out of order.
@@ -65,13 +74,19 @@ extension AppModel {
         if folders.contains(where: { fm.fileExists(atPath: $0.appendingPathComponent("project.json").path) }) {
             return urls.count == 1 ? .openProject : .unsupported
         }
+        if urls.count == 1, folders.isEmpty, Self.isProjectArchive(first) {
+            return .bundle
+        }
+        if files != nil, beat == nil, urls.count == 1, folders.isEmpty, Self.isLyricsFile(first) {
+            return .songLyrics
+        }
         if beat != nil, urls.allSatisfy({ Self.isMIDI($0) || folders.contains($0) }) { return .beatMIDI }
         if beat != nil, folders.isEmpty, urls.allSatisfy({ Self.supportedAudioExtensions.contains($0.pathExtension.lowercased()) }) {
             return .beatAudio
         }
         if files != nil, urls.allSatisfy(Self.isMIDI) { return .songMIDI }
         if urls.count == 1, folders.isEmpty, !Self.isMIDI(first), first.pathExtension.lowercased() != "zip",
-           !Self.supportedAudioExtensions.contains(first.pathExtension.lowercased()) { return .unsupported }
+           !Self.isProjectArchive(first), !Self.supportedAudioExtensions.contains(first.pathExtension.lowercased()) { return .unsupported }
         // The engine knows Suno labels, including inside ZIPs. A plain mix still creates a new song.
         return files == nil ? .bundle : .attach
     }
@@ -82,6 +97,7 @@ extension AppModel {
         switch dropAction(for: urls) {
         case .openProject: open(urls[0])
         case .songMIDI, .beatMIDI: importMIDI(urls)
+        case .songLyrics: attachLyrics(urls[0])
         case .beatAudio: beat?.importAudioFiles(urls, track: nil)
         case .bundle: importSong(urls)
         case .attach: importSong(urls, mode: .attach)
@@ -139,6 +155,77 @@ extension AppModel {
         let stems: [String]
         let midi: [String]
         let skipped: [String]
+    }
+
+    private struct AttachLyricsResult: Decodable {
+        let lines: Int
+        let words: Int
+        let source: String
+    }
+
+    func attachLyrics(_ url: URL) {
+        guard let target = files, beat == nil, !isImportingOrCreating, !importingMIDI else { return }
+        let gen = navigationGeneration
+        status = String(localized: "가사 불러오는 중: \(url.lastPathComponent)…")
+        launchEngineJob(kind: .importing,
+                        title: String(localized: "가사 불러오는 중: \(url.lastPathComponent)"),
+                        args: ["attach-lyrics", target.root.path, url.path, "--json"],
+                        in: target) { [weak self] ok, cancelled, text in
+            guard let self, self.navigationGeneration == gen, self.files === target else { return }
+            if cancelled {
+                self.status = String(localized: "가사 불러오기를 취소했어요")
+                return
+            }
+            guard ok, let result = Self.engineResult(AttachLyricsResult.self, text) else {
+                if !Self.isUVMissing(text) {
+                    self.presentError(
+                        title: String(localized: "가사를 불러오지 못했어요"),
+                        summary: ok ? String(localized: "변환 결과를 읽지 못했어요.") : Self.lastError(text),
+                        detail: text
+                    )
+                }
+                return
+            }
+            self.reloadLyrics()
+            self.status = String(localized: "가사 \(result.lines)줄을 불러왔어요")
+        }
+    }
+
+    func exportProjectArchive(to outURL: URL) {
+        guard let root = self.root, !isImportingOrCreating else { return }
+        if let beat {
+            guard beat.flush(forEngine: true) else { return }
+        } else {
+            guard flush() else {
+                presentUnsavedLeaveError()
+                return
+            }
+        }
+        let targetFiles = files ?? beat?.files
+        let gen = navigationGeneration
+        status = String(localized: "프로젝트 파일 저장 중…")
+        launchEngineJob(kind: .importing,
+                        title: String(localized: "프로젝트 파일 저장 중…"),
+                        initialDetail: outURL.lastPathComponent,
+                        args: ["export-project", root.path, outURL.path, "--json"],
+                        in: targetFiles) { [weak self] ok, cancelled, text in
+            guard let self, self.navigationGeneration == gen else { return }
+            if cancelled {
+                self.status = String(localized: "프로젝트 파일 저장을 취소했어요")
+                return
+            }
+            guard ok else {
+                if !Self.isUVMissing(text) {
+                    self.presentError(
+                        title: String(localized: "프로젝트 파일을 저장하지 못했어요"),
+                        summary: Self.lastError(text),
+                        detail: text
+                    )
+                }
+                return
+            }
+            self.status = String(localized: "프로젝트 파일을 저장했어요: \(outURL.lastPathComponent)")
+        }
     }
 
     /// Engine JSON is one line. uv can write startup diagnostics on the shared pipe before it.

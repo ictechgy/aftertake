@@ -127,6 +127,11 @@ internal static partial class Program
         Check(Plan("song.wav", "song vocals.wav", "song (Drums).mp3", "song.mid", "song.lrc") is { Action: DropAction.Import, Paths.Count: 5 }, "a song with all of its parts is taken in whole");
         Check(Plan("one.wav", "two.mp3") is { Action: DropAction.SeveralSongs, Rejected.Count: 2 }, "two songs are refused, and named");
         Check(Plan("a.zip", "folder/").Action == DropAction.SeveralBundles && Plan("a.zip").Action == DropAction.Import && Plan("folder/").Action == DropAction.Import, "one ZIP or folder at a time");
+        Check(Plan("song.aftertake").Action == DropAction.Import && Plan("a.aftertake", "b.aftertake").Action == DropAction.SeveralBundles, "one .aftertake archive at a time");
+        Check(Plan("song.wav", "lyrics.json") is { Action: DropAction.Import, Paths.Count: 2 } && Plan("song.wav", "song.srt") is { Action: DropAction.Import, Paths.Count: 2 }, "lyrics.json or .srt beside a mix is taken in");
+        Check(Plan("lyrics.json").Action == DropAction.Unsupported && Plan("song.srt").Action == DropAction.Unsupported, "lyrics.json or .srt alone is not a song");
+        Check(DropPlan.IsArchiveFile("a.AFTERTAKE") && !DropPlan.IsArchiveFile("a.zip"), "IsArchiveFile checks .aftertake");
+        Check(DropPlan.IsLyricsFile("a.lrc") && DropPlan.IsLyricsFile("a.SRT") && DropPlan.IsLyricsFile("lyrics.json") && !DropPlan.IsLyricsFile("song.wav"), "IsLyricsFile checks supported lyric formats");
         Check(Plan("song.wav", "cover.png") is { Action: DropAction.Unsupported } mixed && mixed.Rejected.SequenceEqual(["cover.png"]), "one file of another kind stops the drop, and is named");
         Check(Plan("lyrics.txt").Action == DropAction.Unsupported && Plan("notes.mid").Action == DropAction.Unsupported, "lyrics or notes alone are no song");
     }

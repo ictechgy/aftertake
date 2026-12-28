@@ -3371,4 +3371,64 @@ T: dict[str, tuple[str, str, str]] = {
         'Codec peak %@ → %@',
         'コーデック最高 %@ → %@',
         '编解码峰值 %@ → %@'),
+    '가사 불러오기…': (
+        'Import Lyrics…',
+        '歌詞を読み込む…',
+        '导入歌词…'),
+    '프로젝트 파일로 내보내기 (.aftertake)…': (
+        'Export Project File (.aftertake)…',
+        'プロジェクトファイルに書き出し (.aftertake)…',
+        '导出项目文件 (.aftertake)…'),
+    '불러오기': (
+        'Import',
+        '読み込む',
+        '导入'),
+    '내보내기': (
+        'Export',
+        '書き出す',
+        '导出'),
+    'lyrics.json, Suno 정렬 JSON, .lrc, .srt, .txt 또는 .md 가사 파일을 선택하세요.': (
+        'Choose a lyrics.json, Suno alignment JSON, .lrc, .srt, .txt, or .md lyrics file.',
+        'lyrics.json、Suno 整列 JSON、.lrc、.srt、.txt、または .md の歌詞ファイルを選んでください。',
+        '请选择 lyrics.json、Suno 对齐 JSON、.lrc、.srt、.txt 或 .md 歌词文件。'),
+    '이 프로젝트를 다른 기기에서 바로 열 수 있는 단일 .aftertake 파일로 저장해요.': (
+        'Save this project as a single .aftertake file you can open directly on another device.',
+        'このプロジェクトを別の端末でそのまま開ける単一の .aftertake ファイルとして保存します。',
+        '将此项目保存为可在其他设备上直接打开的单个 .aftertake 文件。'),
+    '가사 불러오는 중: %@…': (
+        'Importing lyrics: %@…',
+        '歌詞を読み込み中: %@…',
+        '正在导入歌词：%@…'),
+    '가사 불러오는 중: %@': (
+        'Importing lyrics: %@',
+        '歌詞を読み込み中: %@',
+        '正在导入歌词：%@'),
+    '가사 불러오기를 취소했어요': (
+        'Canceled importing lyrics',
+        '歌詞の読み込みをキャンセルしました',
+        '已取消导入歌词'),
+    '가사를 불러오지 못했어요': (
+        'Couldn’t import lyrics',
+        '歌詞を読み込めませんでした',
+        '无法导入歌词'),
+    '가사 %lld줄을 불러왔어요': (
+        'Imported %lld lyric lines',
+        '歌詞 %lld 行を読み込みました',
+        '已导入 %lld 行歌词'),
+    '프로젝트 파일 저장 중…': (
+        'Saving project file…',
+        'プロジェクトファイルを保存中…',
+        '正在保存项目文件…'),
+    '프로젝트 파일 저장을 취소했어요': (
+        'Canceled saving project file',
+        'プロジェクトファイルの保存をキャンセルしました',
+        '已取消保存项目文件'),
+    '프로젝트 파일을 저장하지 못했어요': (
+        'Couldn’t save project file',
+        'プロジェクトファイルを保存できませんでした',
+        '无法保存项目文件'),
+    '프로젝트 파일을 저장했어요: %@': (
+        'Saved project file: %@',
+        'プロジェクトファイルを保存しました: %@',
+        '已保存项目文件：%@'),
 }

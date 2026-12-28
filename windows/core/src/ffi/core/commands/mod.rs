@@ -49,6 +49,8 @@ pub enum Command {
     OpenProject { dir: String, #[serde(default)] force: bool },
     CreateBeat { title: String, #[serde(default)] template: Option<String>, #[serde(default)] dir: Option<String> },
     CloseProject { #[serde(default)] force: bool },
+    /// Flushes any pending edits to disk (`marks.json` for Song; Beat persists synchronously).
+    FlushProject,
     /// A project file as JSON (`marks.json`), or null when it is not there.
     ReadJson { name: String },
     /// Writes one of marks.json, app.json, session.json or beat.json atomically.
@@ -271,6 +273,7 @@ impl Core {
                 self.close_project(force)?;
                 Ok(json!({}))
             }
+            C::FlushProject => self.flush_project(),
             C::ReadJson { name } => self.read_json(name),
             C::WriteJson { name, value } => self.write_json(name, value),
             C::LoadAudioSlot { slot, path, channels, sample_rate } => self.load_slot(slot, &path, channels, sample_rate),

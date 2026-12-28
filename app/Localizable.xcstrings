@@ -8072,6 +8072,28 @@
         }
       }
     },
+    "lyrics.json, Suno 정렬 JSON, .lrc, .srt, .txt 또는 .md 가사 파일을 선택하세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a lyrics.json, Suno alignment JSON, .lrc, .srt, .txt, or .md lyrics file."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "lyrics.json、Suno 整列 JSON、.lrc、.srt、.txt、または .md の歌詞ファイルを選んでください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择 lyrics.json、Suno 对齐 JSON、.lrc、.srt、.txt 或 .md 歌词文件。"
+          }
+        }
+      }
+    },
     "mark.decision.keepOriginal": {
       "comment": "Action button to keep the original audio without applying a fix",
       "extractionState": "extracted_with_value",
@@ -9184,6 +9206,28 @@
         }
       }
     },
+    "가사 %lld줄을 불러왔어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported %lld lyric lines"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歌詞 %lld 行を読み込みました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入 %lld 行歌词"
+          }
+        }
+      }
+    },
     "가사 0.01초 당기기": {
       "localizations": {
         "en": {
@@ -9272,6 +9316,94 @@
         }
       }
     },
+    "가사 불러오기…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Lyrics…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歌詞を読み込む…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入歌词…"
+          }
+        }
+      }
+    },
+    "가사 불러오기를 취소했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Canceled importing lyrics"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歌詞の読み込みをキャンセルしました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消导入歌词"
+          }
+        }
+      }
+    },
+    "가사 불러오는 중: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importing lyrics: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歌詞を読み込み中: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在导入歌词：%@"
+          }
+        }
+      }
+    },
+    "가사 불러오는 중: %@…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importing lyrics: %@…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歌詞を読み込み中: %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在导入歌词：%@…"
+          }
+        }
+      }
+    },
     "가사 오프셋 %+.2f초": {
       "localizations": {
         "en": {
@@ -9356,6 +9488,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "歌词或发音不对"
+          }
+        }
+      }
+    },
+    "가사를 불러오지 못했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t import lyrics"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歌詞を読み込めませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法导入歌词"
           }
         }
       }
@@ -14618,6 +14772,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "下行进行"
+          }
+        }
+      }
+    },
+    "내보내기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出"
           }
         }
       }
@@ -26055,6 +26231,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已将情绪更改为“%@”"
+          }
+        }
+      }
+    },
+    "불러오기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み込む"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入"
           }
         }
       }
@@ -41878,6 +42076,28 @@
         }
       }
     },
+    "이 프로젝트를 다른 기기에서 바로 열 수 있는 단일 .aftertake 파일로 저장해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save this project as a single .aftertake file you can open directly on another device."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このプロジェクトを別の端末でそのまま開ける単一の .aftertake ファイルとして保存します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将此项目保存为可在其他设备上直接打开的单个 .aftertake 文件。"
+          }
+        }
+      }
+    },
     "이걸로 선택": {
       "localizations": {
         "en": {
@@ -52036,6 +52256,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开项目…"
+          }
+        }
+      }
+    },
+    "프로젝트 파일 저장 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving project file…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトファイルを保存中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在保存项目文件…"
+          }
+        }
+      }
+    },
+    "프로젝트 파일 저장을 취소했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Canceled saving project file"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトファイルの保存をキャンセルしました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消保存项目文件"
+          }
+        }
+      }
+    },
+    "프로젝트 파일로 내보내기 (.aftertake)…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export Project File (.aftertake)…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトファイルに書き出し (.aftertake)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出项目文件 (.aftertake)…"
+          }
+        }
+      }
+    },
+    "프로젝트 파일을 저장하지 못했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t save project file"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトファイルを保存できませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存项目文件"
+          }
+        }
+      }
+    },
+    "프로젝트 파일을 저장했어요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved project file: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトファイルを保存しました: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存项目文件：%@"
           }
         }
       }

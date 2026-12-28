@@ -18,6 +18,21 @@ impl Core {
         Ok(json!({"dir": root.to_string_lossy(), "kind": "beat"}))
     }
 
+    pub(super) fn flush_project(&self) -> Result<Value> {
+        let mut inner = self.lock();
+        if let Some(s) = inner.session.as_mut() {
+            if !s.app.marks_written() {
+                return Err(invalid("marks.json could not be saved"));
+            }
+            s.absorb_own_writes();
+            return Ok(json!({"ok": true}));
+        }
+        if inner.beat.is_some() {
+            return Ok(json!({"ok": true}));
+        }
+        Err(crate::error::CoreError::NoProject)
+    }
+
     pub(super) fn read_json(&self, name: String) -> Result<Value> {
         self.with_session(|s| {
             s.path(&name)?;

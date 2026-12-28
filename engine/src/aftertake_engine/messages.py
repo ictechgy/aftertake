@@ -1430,6 +1430,196 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "インストールは保存されましたが、以前の仮想環境の整理が完了していません（{group}）。実行中の作業やフォルダの使用状況を確認してもう一度お試しください。",
         "zh-Hans": "安装已保存，但旧虚拟环境的清理尚未完成（{group}）。请检查正在运行的任务或文件夹占用后重试。",
     },
+    "SRT 타임스탬프가 올바르지 않아요.": {
+        "en": "Invalid SRT timestamp.",
+        "ja": "SRT のタイムスタンプが正しくありません。",
+        "zh-Hans": "SRT 时间戳格式无效。",
+    },
+    "lyrics.json 형식이 올바르지 않아요.": {
+        "en": "Invalid lyrics.json format.",
+        "ja": "lyrics.json の形式が正しくありません。",
+        "zh-Hans": "lyrics.json 格式无效。",
+    },
+    "지원하지 않는 lyrics.json 버전이에요.": {
+        "en": "Unsupported lyrics.json version.",
+        "ja": "対応していない lyrics.json のバージョンです。",
+        "zh-Hans": "不支持的 lyrics.json 版本。",
+    },
+    "lyrics.json에 lines 목록이 없어요.": {
+        "en": "lyrics.json is missing a lines list.",
+        "ja": "lyrics.json に lines の一覧がありません。",
+        "zh-Hans": "lyrics.json 缺少 lines 列表。",
+    },
+    "가사 줄 수가 너무 많아요(최대 {n}줄).": {
+        "en": "Too many lyric lines (max {n}).",
+        "ja": "歌詞の行数が多すぎます（最大 {n} 行）。",
+        "zh-Hans": "歌词行数过多（最多 {n} 行）。",
+    },
+    "불러올 가사 줄이 없어요.": {
+        "en": "No lyric lines found to import.",
+        "ja": "読み込む歌詞の行がありません。",
+        "zh-Hans": "没有可导入的歌词行。",
+    },
+    "Suno 정렬 결과에 words 목록이 없습니다.": {
+        "en": "The Suno alignment result has no words list.",
+        "ja": "Suno の整列結果に words の一覧がありません。",
+        "zh-Hans": "Suno 对齐结果中没有 words 列表。",
+    },
+    "Suno 정렬 결과에 단어 타이밍이 없습니다.": {
+        "en": "The Suno alignment result has no word timings.",
+        "ja": "Suno の整列結果に単語タイミングがありません。",
+        "zh-Hans": "Suno 对齐结果中没有单词时间戳。",
+    },
+    "가사 파일을 찾지 못했어요: {path}": {
+        "en": "Couldn't find the lyrics file: {path}",
+        "ja": "歌詞ファイルが見つかりません: {path}",
+        "zh-Hans": "找不到歌词文件：{path}",
+    },
+    "가사 파일을 읽지 못했어요: {path}": {
+        "en": "Couldn't read the lyrics file: {path}",
+        "ja": "歌詞ファイルを読み込めませんでした: {path}",
+        "zh-Hans": "无法读取歌词文件：{path}",
+    },
+    "가사 파일이 너무 커요(최대 10 MB): {path}": {
+        "en": "The lyrics file is too large (max 10 MB): {path}",
+        "ja": "歌詞ファイルが大きすぎます（最大 10 MB）: {path}",
+        "zh-Hans": "歌词文件过大（最大 10 MB）：{path}",
+    },
+    "가사 파일은 UTF-8 텍스트여야 해요: {path}": {
+        "en": "The lyrics file must be UTF-8 text: {path}",
+        "ja": "歌詞ファイルは UTF-8 テキストである必要があります: {path}",
+        "zh-Hans": "歌词文件必须是 UTF-8 文本：{path}",
+    },
+    "가사 JSON을 읽지 못했어요: {path}": {
+        "en": "Couldn't parse lyrics JSON: {path}",
+        "ja": "歌詞 JSON を読み込めませんでした: {path}",
+        "zh-Hans": "无法解析歌词 JSON：{path}",
+    },
+    "지원하지 않는 가사 JSON 형식이에요: {path}": {
+        "en": "Unsupported lyrics JSON format: {path}",
+        "ja": "対応していない歌詞 JSON 形式です: {path}",
+        "zh-Hans": "不支持的歌词 JSON 格式：{path}",
+    },
+    "지원하지 않는 가사 파일 형식이에요: {path}": {
+        "en": "Unsupported lyrics file format: {path}",
+        "ja": "対応していない歌詞ファイル形式です: {path}",
+        "zh-Hans": "不支持的歌词文件格式：{path}",
+    },
+    "비트 프로젝트에는 가사를 넣을 수 없어요: {slug}": {
+        "en": "Can't attach lyrics to a beat project: {slug}",
+        "ja": "ビートプロジェクトには歌詞を追加できません: {slug}",
+        "zh-Hans": "无法将歌词添加到节拍项目：{slug}",
+    },
+    "가사 {lines}줄을 불러왔어요 (단어 {words}개, 출처 {source})": {
+        "en": "Imported {lines} lyric lines ({words} words, source: {source})",
+        "ja": "歌詞 {lines} 行を読み込みました（単語 {words} 個、ソース {source}）",
+        "zh-Hans": "已导入 {lines} 行歌词（{words} 个词，来源：{source}）",
+    },
+    "가사를 넣을 곡을 먼저 열어 주세요.": {
+        "en": "Open a song first before importing lyrics.",
+        "ja": "歌詞を読み込む前に曲を開いてください。",
+        "zh-Hans": "请先打开歌曲再导入歌词。",
+    },
+    "가사 파일을 하나만 골라 주세요: {path}": {
+        "en": "Choose a single lyrics file: {path}",
+        "ja": "歌詞ファイルを 1 つだけ選んでください: {path}",
+        "zh-Hans": "请只选择一个歌词文件：{path}",
+    },
+    "가사 JSON을 건너뛰었어요(형식 오류): {name}": {
+        "en": "Skipped lyrics JSON (invalid format): {name}",
+        "ja": "歌詞 JSON をスキップしました（形式エラー）: {name}",
+        "zh-Hans": "已跳过歌词 JSON（格式无效）：{name}",
+    },
+    "SRT 가사를 건너뛰었어요(형식 오류): {name}": {
+        "en": "Skipped SRT lyrics (invalid format): {name}",
+        "ja": "SRT 歌詞をスキップしました（形式エラー）: {name}",
+        "zh-Hans": "已跳过 SRT 歌词（格式无效）：{name}",
+    },
+    "같은 폴더의 project.json을 함께 읽었어요: {name}": {
+        "en": "Also read sibling project.json: {name}",
+        "ja": "同じフォルダの project.json も読み込みました: {name}",
+        "zh-Hans": "已同时读取同目录下的 project.json：{name}",
+    },
+    "같은 폴더의 lyrics.json을 함께 읽었어요: {name}": {
+        "en": "Also read sibling lyrics.json: {name}",
+        "ja": "同じフォルダの lyrics.json も読み込みました: {name}",
+        "zh-Hans": "已同时读取同目录下的 lyrics.json：{name}",
+    },
+    "같은 폴더의 가사 시간이 오디오 길이와 맞지 않아 건너뛰었어요.": {
+        "en": "Skipped sibling lyrics because their timing doesn't match the audio length.",
+        "ja": "同じフォルダの歌詞は長さが音声と一致しないためスキップしました。",
+        "zh-Hans": "同目录下的歌词时长与音频不匹配，已跳过。",
+    },
+    "프로젝트 파일 안의 JSON이 너무 커요: {name}": {
+        "en": "A JSON file inside the project archive is too large: {name}",
+        "ja": "プロジェクトファイル内の JSON が大きすぎます: {name}",
+        "zh-Hans": "项目文件内的 JSON 过大：{name}",
+    },
+    "프로젝트 파일 안의 JSON을 읽지 못했어요: {name}": {
+        "en": "Couldn't read a JSON file inside the project archive: {name}",
+        "ja": "プロジェクトファイル内の JSON を読み込めませんでした: {name}",
+        "zh-Hans": "无法读取项目文件内的 JSON：{name}",
+    },
+    "프로젝트 파일을 읽지 못했어요: {path}": {
+        "en": "Couldn't read the project file: {path}",
+        "ja": "プロジェクトファイルを読み込めませんでした: {path}",
+        "zh-Hans": "无法读取项目文件：{path}",
+    },
+    "프로젝트 폴더 안에는 프로젝트 파일을 저장할 수 없어요: {path}": {
+        "en": "Can't save a project archive inside its own project folder: {path}",
+        "ja": "プロジェクトフォルダの中にはプロジェクトファイルを保存できません: {path}",
+        "zh-Hans": "无法将项目文件保存在其自身的项目文件夹内：{path}",
+    },
+    "프로젝트 파일을 저장했어요: {name} ({n}개 파일)": {
+        "en": "Saved project file: {name} ({n} files)",
+        "ja": "プロジェクトファイルを保存しました: {name}（{n} ファイル）",
+        "zh-Hans": "已保存项目文件：{name}（{n} 个文件）",
+    },
+    "암호화된 ZIP 파일은 가져올 수 없어요: {path}": {
+        "en": "Can't import an encrypted ZIP file: {path}",
+        "ja": "暗号化された ZIP ファイルは読み込めません: {path}",
+        "zh-Hans": "无法导入加密的 ZIP 文件：{path}",
+    },
+    "AfterTake 프로젝트 파일(.aftertake)이 아니에요: {path}": {
+        "en": "Not an AfterTake project file (.aftertake): {path}",
+        "ja": "AfterTake プロジェクトファイル（.aftertake）ではありません: {path}",
+        "zh-Hans": "不是有效的 AfterTake 项目文件（.aftertake）：{path}",
+    },
+    "지원하지 않는 프로젝트 파일 버전이에요: {path}": {
+        "en": "Unsupported project file version: {path}",
+        "ja": "対応していないプロジェクトファイルのバージョンです: {path}",
+        "zh-Hans": "不支持的项目文件版本：{path}",
+    },
+    "프로젝트 파일의 종류가 일치하지 않아요: {path}": {
+        "en": "Project archive kind doesn't match project.json: {path}",
+        "ja": "プロジェクトファイルの種類が一致しません: {path}",
+        "zh-Hans": "项目文件类型与 project.json 不匹配：{path}",
+    },
+    "AfterTake 프로젝트 파일(.aftertake)에 beat.json이 없어요: {path}": {
+        "en": "The .aftertake project file is missing beat.json: {path}",
+        "ja": ".aftertake プロジェクトファイルに beat.json がありません: {path}",
+        "zh-Hans": ".aftertake 项目文件缺少 beat.json：{path}",
+    },
+    "프로젝트 파일에 원곡 오디오가 없어요: {path}": {
+        "en": "The project archive is missing its main audio file: {path}",
+        "ja": "プロジェクトファイルに原曲オーディオがありません: {path}",
+        "zh-Hans": "项目文件缺少原曲音频：{path}",
+    },
+    "프로젝트 파일에 허용되지 않은 항목이 있어요: {name}": {
+        "en": "The project archive contains a disallowed entry: {name}",
+        "ja": "プロジェクトファイルに許可されていない項目が含まれています: {name}",
+        "zh-Hans": "项目文件包含不允许的条目：{name}",
+    },
+    "기존 프로젝트와 종류가 달라 덮어쓸 수 없어요: {path}": {
+        "en": "Can't overwrite an existing project of a different kind: {path}",
+        "ja": "既存のプロジェクトと種類が異なるため上書きできません: {path}",
+        "zh-Hans": "无法覆盖不同类型的现有项目：{path}",
+    },
+    "프로젝트 파일을 가져왔어요: {title} ({n}개 파일)": {
+        "en": "Imported project file: {title} ({n} files)",
+        "ja": "プロジェクトファイルを読み込みました: {title}（{n} ファイル）",
+        "zh-Hans": "已导入项目文件：{title}（{n} 个文件）",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

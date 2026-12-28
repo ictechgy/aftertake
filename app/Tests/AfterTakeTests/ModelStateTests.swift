@@ -95,11 +95,25 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(model.dropAction(for: stems), .attach)
         XCTAssertEqual(model.dropAction(for: midi + stems), .attach)
         XCTAssertEqual(model.dropAction(for: [song.appendingPathComponent("stems.zip")]), .attach)
+        let archive = song.appendingPathComponent("project.aftertake")
+        XCTAssertEqual(model.dropAction(for: [archive]), .bundle)
+        for ext in ["lrc", "srt", "txt", "md", "json"] {
+            let lyr = song.appendingPathComponent("lyrics.\(ext)")
+            XCTAssertEqual(model.dropAction(for: [lyr]), .songLyrics, ext)
+        }
         model.open(beat)
         model.beat?.player.headless = true
+        XCTAssertEqual(model.dropAction(for: [archive]), .bundle)
         XCTAssertEqual(model.dropAction(for: midi), .beatMIDI)
         XCTAssertEqual(model.dropAction(for: [folder]), .beatMIDI)
         XCTAssertEqual(model.dropAction(for: [midi[1]]), .beatMIDI)
+        model.closeProject()
+        XCTAssertEqual(model.dropAction(for: [archive]), .bundle)
+        for ext in ["lrc", "srt", "txt", "md", "json"] {
+            let lyr = song.appendingPathComponent("lyrics.\(ext)")
+            XCTAssertEqual(model.dropAction(for: [lyr]), .unsupported, ext)
+        }
+        XCTAssertEqual(model.dropAction(for: [song.appendingPathComponent("song.wav"), song.appendingPathComponent("lyrics.json")]), .bundle)
     }
 
     func testGoingToAFixedVersionTurnsSoloAndMuteOff() throws {

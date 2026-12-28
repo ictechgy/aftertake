@@ -400,6 +400,18 @@ private struct TopBarMorePopover: View {
                     close()
                     model.showReleaseChecklist = true
                 }
+                EasyRowLine()
+                popoverRow(symbol: "text.alignleft", title: String(localized: "가사 불러오기…")) {
+                    close()
+                    Panels.importLyrics(model)
+                }
+                .disabled(model.meta == nil || model.beat != nil || model.isImportingOrCreating)
+                EasyRowLine()
+                popoverRow(symbol: "archivebox", title: String(localized: "프로젝트 파일로 내보내기 (.aftertake)…")) {
+                    close()
+                    Panels.exportProjectArchive(model)
+                }
+                .disabled(model.root == nil || model.isImportingOrCreating)
 
                 if model.linkedBeatURL != nil {
                     EasyRowLine()

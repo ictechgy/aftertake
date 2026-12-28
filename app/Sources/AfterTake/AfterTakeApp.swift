@@ -89,6 +89,8 @@ struct AfterTakeApp: App {
                 Divider()
                 Button("스템 가져오기…") { Panels.importStems(model) }
                     .disabled(model.meta == nil || !model.canImportMIDI)
+                Button("가사 불러오기…") { Panels.importLyrics(model) }
+                    .disabled(model.meta == nil || model.beat != nil || model.isImportingOrCreating)
                 Button("MIDI 가져오기…") { Panels.importMIDI(model) }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
                     .disabled(model.beat == nil ? !model.canImportMIDI : model.importingMIDI)
@@ -105,6 +107,8 @@ struct AfterTakeApp: App {
                     .disabled(model.meta == nil || model.beat != nil || model.showSaveSheet)
                 Button("고친 곡 저장…") { model.showSaveSheet = true }.keyboardShortcut("s")
                     .disabled(model.meta == nil || model.beat != nil)
+                Button("프로젝트 파일로 내보내기 (.aftertake)…") { Panels.exportProjectArchive(model) }
+                    .disabled(model.root == nil || model.isImportingOrCreating)
             }
             CommandGroup(after: .toolbar) {
                 // the detail stage and its timeline groups, in the order they stand at an open marker
@@ -153,6 +157,9 @@ struct AfterTakeApp: App {
                 Divider()
             }
             CommandMenu("가사") {
+                Button("가사 불러오기…") { Panels.importLyrics(model) }
+                    .disabled(model.meta == nil || model.beat != nil || model.isImportingOrCreating)
+                Divider()
                 Button("가사 0.01초 당기기") { model.nudgeLyrics(-0.01) }.keyboardShortcut("[", modifiers: [.command])
                     .disabled(model.meta == nil || model.lines.isEmpty)
                 Button("가사 0.01초 밀기") { model.nudgeLyrics(0.01) }.keyboardShortcut("]", modifiers: [.command])
@@ -482,7 +489,12 @@ enum Panels {
         p.canChooseDirectories = true
         p.canChooseFiles = true
         p.allowsMultipleSelection = true
-        p.allowedContentTypes = [.audio, .midi, .zip, .folder]
+        p.allowedContentTypes = [
+            .audio, .midi, .zip, .folder, .json, .plainText,
+            UTType(filenameExtension: "aftertake"),
+            UTType(filenameExtension: "lrc"),
+            UTType(filenameExtension: "srt"),
+        ].compactMap { $0 }
         p.prompt = String(localized: "가져오기")
         p.message = String(localized: "전체 곡과 스템, MIDI를 함께 선택하거나 Suno ZIP 또는 곡 폴더를 선택하세요. 원본은 그대로 남아요.")
         if let last = UserDefaults.standard.string(forKey: "lastImportParent") {
@@ -491,6 +503,46 @@ enum Panels {
         if p.runModal() == .OK, let url = p.url {
             UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: "lastImportParent")
             model.importSong(p.urls)
+        }
+    }
+
+    static func importLyrics(_ model: AppModel) {
+        guard model.meta != nil, model.beat == nil, !model.isImportingOrCreating else { return }
+        let p = NSOpenPanel()
+        p.canChooseDirectories = false
+        p.canChooseFiles = true
+        p.allowsMultipleSelection = false
+        p.allowedContentTypes = [
+            .json, .plainText,
+            UTType(filenameExtension: "lrc"),
+            UTType(filenameExtension: "srt"),
+            UTType(filenameExtension: "md"),
+        ].compactMap { $0 }
+        p.prompt = String(localized: "불러오기")
+        p.message = String(localized: "lyrics.json, Suno 정렬 JSON, .lrc, .srt, .txt 또는 .md 가사 파일을 선택하세요.")
+        if let last = UserDefaults.standard.string(forKey: "lastImportParent") {
+            p.directoryURL = URL(fileURLWithPath: last)
+        }
+        if p.runModal() == .OK, let url = p.url {
+            UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: "lastImportParent")
+            model.attachLyrics(url)
+        }
+    }
+
+    static func exportProjectArchive(_ model: AppModel) {
+        guard let root = model.root, !model.isImportingOrCreating else { return }
+        let p = NSSavePanel()
+        p.canCreateDirectories = true
+        p.nameFieldStringValue = "\(root.lastPathComponent).aftertake"
+        if let type = UTType(filenameExtension: "aftertake") {
+            p.allowedContentTypes = [type]
+        }
+        p.prompt = String(localized: "내보내기")
+        p.message = String(localized: "이 프로젝트를 다른 기기에서 바로 열 수 있는 단일 .aftertake 파일로 저장해요.")
+        p.directoryURL = defaultExportParent()
+        if p.runModal() == .OK, let url = p.url {
+            UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: "lastExportParent")
+            model.exportProjectArchive(to: url)
         }
     }
 

@@ -4414,3 +4414,45 @@ fn r16_stem_generation_invalidation_and_session() {
     assert!(stale_load["error"]["message"].as_str().unwrap_or("").contains("stems_changed"), "{stale_load}");
     unsafe { aftertake_core_destroy(h) };
 }
+
+#[test]
+fn flush_project_writes_pending_marks_and_requires_open_project() {
+    let dir = TempDir::new("flush-project");
+    let root = dir.0.join("song");
+    let projects = dir.0.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    make_project(&root);
+    let config = CString::new(
+        json!({"output": "headless", "poll_ms": 0, "projects_dir": projects}).to_string(),
+    ).unwrap();
+    // SAFETY: valid headless config paired with aftertake_core_destroy below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    assert!(!h.is_null());
+
+    // No open project -> refused.
+    refused(h, json!({"type": "FlushProject"}), "no_project");
+
+    // Open song, block marks.json write, add mark, verify FlushProject fails until writable again.
+    ok(h, json!({"type": "OpenProject", "dir": root}));
+    let marks_path = root.join("marks.json");
+    std::fs::remove_file(&marks_path).unwrap();
+    std::fs::create_dir(&marks_path).unwrap();
+    ok(h, json!({"type": "Seek", "time": 0.4}));
+    ok(h, json!({"type": "AddMark"}));
+    let blocked = command(h, json!({"type": "FlushProject"}));
+    assert_eq!(blocked["ok"], false, "{blocked}");
+
+    std::fs::remove_dir(&marks_path).unwrap();
+    let flushed = ok(h, json!({"type": "FlushProject"}));
+    assert_eq!(flushed["ok"], true, "{flushed}");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&marks_path).unwrap()).unwrap();
+    assert_eq!(saved["marks"].as_array().unwrap().len(), 1);
+
+    // Open beat -> FlushProject succeeds cleanly.
+    let created = ok(h, json!({"type": "CreateBeat", "title": "Flush Beat"}));
+    ok(h, json!({"type": "OpenProject", "dir": created["dir"]}));
+    let beat_flushed = ok(h, json!({"type": "FlushProject"}));
+    assert_eq!(beat_flushed["ok"], true, "{beat_flushed}");
+
+    unsafe { aftertake_core_destroy(h) };
+}

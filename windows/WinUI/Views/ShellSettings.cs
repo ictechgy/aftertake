@@ -334,19 +334,31 @@ public sealed partial class MainWindow
                 menu.Items.Add(MenuItem(T("발매 전 점검표…"), ShowChecklistAsync));
                 menu.Items.Add(MenuItem(T("휴대폰 앱 연결 준비 중"), ShowLinkAsync, "Phone"));
                 menu.Items.Add(MenuItem(T("폴더 열기"), OpenOutputFolderAsync));
+                var exportProj = MenuItem(T("프로젝트 파일로 내보내기 (.aftertake)…"), ExportProjectArchiveAsync);
+                exportProj.IsEnabled = !_jobs.Busy;
+                menu.Items.Add(exportProj);
                 menu.Items.Add(new MenuFlyoutSeparator());
                 var beats = MenuItem(T("박자·마디 분석"), () => AnalyzeBeatsAsync());
                 beats.IsEnabled = !_jobs.Busy && _state?["analyzing_beats"]?.GetValue<bool>() != true;
                 menu.Items.Add(beats);
                 bool hasLyrics = _state?["folds"]?["has_lyrics"]?.GetValue<bool>() == true;
                 double lyricsOffset = _state?["lyrics_offset"]?.GetValue<double>() ?? 0;
-                var lyricsSub = new MenuFlyoutSubItem { Text = T("가사"), IsEnabled = hasLyrics };
+                var lyricsSub = new MenuFlyoutSubItem { Text = T("가사") };
+                var importLyrics = MenuItem(T("가사 불러오기…"), AttachLyricsAsync);
+                importLyrics.IsEnabled = !_jobs.Busy;
+                lyricsSub.Items.Add(importLyrics);
+                lyricsSub.Items.Add(new MenuFlyoutSeparator());
                 lyricsSub.Items.Add(new MenuFlyoutItem { Text = T("가사 오프셋 %+.2f초", lyricsOffset), IsEnabled = false });
                 lyricsSub.Items.Add(new MenuFlyoutSeparator());
-                lyricsSub.Items.Add(MenuItem(T("가사 0.01초 당기기") + " (Ctrl+[)", () => NudgeLyricsAsync(-0.01)));
-                lyricsSub.Items.Add(MenuItem(T("가사 0.01초 밀기") + " (Ctrl+])", () => NudgeLyricsAsync(0.01)));
-                lyricsSub.Items.Add(MenuItem(T("가사 0.1초 당기기") + " (Ctrl+Shift+[)", () => NudgeLyricsAsync(-0.1)));
-                lyricsSub.Items.Add(MenuItem(T("가사 0.1초 밀기") + " (Ctrl+Shift+])", () => NudgeLyricsAsync(0.1)));
+                var n1 = MenuItem(T("가사 0.01초 당기기") + " (Ctrl+[)", () => NudgeLyricsAsync(-0.01));
+                var n2 = MenuItem(T("가사 0.01초 밀기") + " (Ctrl+])", () => NudgeLyricsAsync(0.01));
+                var n3 = MenuItem(T("가사 0.1초 당기기") + " (Ctrl+Shift+[)", () => NudgeLyricsAsync(-0.1));
+                var n4 = MenuItem(T("가사 0.1초 밀기") + " (Ctrl+Shift+])", () => NudgeLyricsAsync(0.1));
+                n1.IsEnabled = n2.IsEnabled = n3.IsEnabled = n4.IsEnabled = hasLyrics;
+                lyricsSub.Items.Add(n1);
+                lyricsSub.Items.Add(n2);
+                lyricsSub.Items.Add(n3);
+                lyricsSub.Items.Add(n4);
                 lyricsSub.Items.Add(new MenuFlyoutSeparator());
                 var resetLyrics = MenuItem(T("가사 오프셋 초기화"), ResetLyricsOffsetAsync);
                 resetLyrics.IsEnabled = hasLyrics && Math.Abs(lyricsOffset) > 1e-6;
@@ -376,7 +388,13 @@ public sealed partial class MainWindow
             menu.Items.Add(MenuItem(T("이용 안내 · 고지"), ShowNoticesAsync, "Notices"));
             menu.Items.Add(MenuItem(T("릴리즈 노트…"), () => ReleaseNotesDialog.ShowAsync(this), "ReleaseNotes"));
             menu.Items.Add(MenuItem(T("업데이트 확인…"), () => ShowUpdateDialogAsync(true)));
-            if (!library) menu.Items.Add(MenuItem(T("폴더 열기"), OpenOutputFolderAsync));
+            if (!library)
+            {
+                menu.Items.Add(MenuItem(T("폴더 열기"), OpenOutputFolderAsync));
+                var exportBeatProj = MenuItem(T("프로젝트 파일로 내보내기 (.aftertake)…"), ExportProjectArchiveAsync);
+                exportBeatProj.IsEnabled = !_jobs.Busy;
+                menu.Items.Add(exportBeatProj);
+            }
         }
         b.Flyout = menu;
         return b;

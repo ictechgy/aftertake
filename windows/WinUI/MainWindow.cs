@@ -28,6 +28,8 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 
@@ -75,9 +77,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private Border? _meterL;
     private Border? _meterR;
     private string _status = "AfterTake";
-    private long? _importJob, _exportJob, _codecJob, _previewMasterJob;
-    private int _previewMasterProjectVersion, _exportJobProjectVersion, _importJobProjectVersion;
-    private string? _exportedFolder;
+    private long? _importJob, _exportJob, _codecJob, _previewMasterJob, _lyricsAttachJob, _archiveExportJob;
+    private int _previewMasterProjectVersion, _exportJobProjectVersion, _importJobProjectVersion, _lyricsAttachProjectVersion, _archiveExportProjectVersion;
+    private string? _exportedFolder, _archiveExportOutPath;
     private bool _opening;
     private static readonly bool PhoneLinkAvailable = false;
     private enum WorkbenchView { None, Library, Song, Beat }
@@ -466,6 +468,38 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             {
                 _exportJob = null;
                 if (success && _projectDir is not null && _projectVersion == _exportJobProjectVersion) _exportedFolder = ResultFolder(ev);
+            }
+            if (job is not null && job == _lyricsAttachJob)
+            {
+                _lyricsAttachJob = null;
+                if (_projectDir is not null && _projectVersion == _lyricsAttachProjectVersion)
+                {
+                    if (success)
+                    {
+                        _songFilesDue.Add("lyrics.json");
+                        int lineCount = ResultInt(ev, "lines") ?? 0;
+                        Notify(Strings.T("가사 %lld줄을 불러왔어요", lineCount), severity: InfoBarSeverity.Success);
+                        return Task.FromResult(true);
+                    }
+                    if (!cancelled) Notify(EngineJobs.Says(ev), Strings.T("가사를 불러오지 못했어요"));
+                }
+                return Task.FromResult(false);
+            }
+            if (job is not null && job == _archiveExportJob)
+            {
+                string? outPath = _archiveExportOutPath;
+                _archiveExportJob = null;
+                _archiveExportOutPath = null;
+                if (_projectVersion == _archiveExportProjectVersion)
+                {
+                    if (success)
+                    {
+                        string name = string.IsNullOrEmpty(outPath) ? ".aftertake" : Path.GetFileName(outPath);
+                        Notify(Strings.T("프로젝트 파일을 저장했어요: %@", name), severity: InfoBarSeverity.Success);
+                    }
+                    else if (!cancelled) Notify(EngineJobs.Says(ev), Strings.T("프로젝트 파일을 저장하지 못했어요"));
+                }
+                return Task.FromResult(false);
             }
             if (job is not null && job == _previewMasterJob)
             {
@@ -870,6 +904,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _state = null;
         _exportJob = null;
         _exportedFolder = null;
+        _lyricsAttachJob = null;
+        _archiveExportJob = null;
+        _archiveExportOutPath = null;
         ResetSongShell();
         ResetBeatShell();
         _viewKind = WorkbenchView.Library;
@@ -906,11 +943,82 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         if (_importJob != null || _opening || _jobs.Busy) return;
         var picker = new FileOpenPicker();
-        foreach (string type in DropPlan.AudioTypes.Append(".zip").Concat(DropPlan.MidiTypes)) picker.FileTypeFilter.Add(type);
+        foreach (string type in DropPlan.AudioTypes.Append(".zip").Append(DropPlan.ArchiveExtension).Concat(DropPlan.MidiTypes).Concat(DropPlan.LyricsTypes).Distinct())
+            picker.FileTypeFilter.Add(type);
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         var files = await picker.PickMultipleFilesAsync();
         if (files is null || files.Count == 0 || _disposed || _importJob != null || _opening || _jobs.Busy) return;
         await TakeInAsync(files.Select(f => (f.Path, false)).ToArray(), allowCloseCurrent: true);
+    }
+
+    private async Task AttachLyricsAsync()
+    {
+        if (_projectDir is null || IsBeatProject || _importJob != null || _opening || _jobs.Busy) return;
+        var picker = new FileOpenPicker();
+        foreach (string type in DropPlan.LyricsTypes) picker.FileTypeFilter.Add(type);
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSingleFileAsync();
+        if (file is null || _disposed) return;
+        await AttachLyricsFileAsync(file.Path);
+    }
+
+    private Task AttachLyricsFileAsync(string path)
+    {
+        if (_projectDir is null || IsBeatProject || _importJob != null || _opening || _jobs.Busy || string.IsNullOrEmpty(path))
+            return Task.CompletedTask;
+        var job = _core.Command(new { type = "RunEngine", args = new[] { "attach-lyrics", _projectDir, path, "--json" } });
+        long? jobId = EngineJobs.JobOf(job);
+        if (jobId is null)
+        {
+            Notify(Strings.T("가사를 불러오지 못했어요"));
+            return Task.CompletedTask;
+        }
+        _lyricsAttachJob = jobId;
+        _lyricsAttachProjectVersion = _projectVersion;
+        _jobs.Begin(Strings.T("가사 불러오는 중: %@", Path.GetFileName(path)));
+        _jobs.Track(_lyricsAttachJob);
+        UpdateFooter();
+        return Task.CompletedTask;
+    }
+
+    private async Task ExportProjectArchiveAsync()
+    {
+        if (_projectDir is null || _importJob != null || _opening || _jobs.Busy) return;
+        string projectDir = _projectDir;
+        int version = _projectVersion;
+        CommitNoteDraft();
+        try
+        {
+            await _core.CommandAsync(new { type = "FlushProject" });
+        }
+        catch (CoreException ex)
+        {
+            if (!_disposed && version == _projectVersion && _projectDir == projectDir)
+                Notify(ex.Message, Strings.T("프로젝트 파일을 저장하지 못했어요"));
+            return;
+        }
+        if (_disposed || version != _projectVersion || _projectDir != projectDir) return;
+        var picker = new FileSavePicker();
+        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
+        picker.FileTypeChoices.Add("AfterTake Project", [DropPlan.ArchiveExtension]);
+        picker.SuggestedFileName = Path.GetFileName(projectDir.TrimEnd('/', '\\'));
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSaveFileAsync();
+        if (file is null || _disposed || version != _projectVersion || _projectDir != projectDir || _jobs.Busy) return;
+        string outPath = DropPlan.IsArchiveFile(file.Path) ? file.Path : file.Path + DropPlan.ArchiveExtension;
+        var job = _core.Command(new { type = "RunEngine", args = new[] { "export-project", projectDir, outPath, "--json" } });
+        long? jobId = EngineJobs.JobOf(job);
+        if (jobId is null)
+        {
+            Notify(Strings.T("프로젝트 파일을 저장하지 못했어요"));
+            return;
+        }
+        _archiveExportJob = jobId;
+        _archiveExportProjectVersion = version;
+        _archiveExportOutPath = outPath;
+        _jobs.Begin(Strings.T("프로젝트 파일 저장 중…"));
+        _jobs.Track(_archiveExportJob);
+        UpdateFooter();
     }
 
     private async Task ImportFolderAsync()
@@ -966,6 +1074,15 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         else UpdateFooter();
     }
 
+    private static int? ResultInt(JsonObject ev, string key)
+    {
+        try
+        {
+            return JsonNode.Parse(ev["stdout"]?.GetValue<string>() ?? "")?[key]?.GetValue<int>();
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
+    }
+
     private static string? ResultFolder(JsonObject ev)
     {
         try
@@ -1013,6 +1130,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _projectVersion++;
             _exportJob = null;
             _exportedFolder = null;
+            _lyricsAttachJob = null;
+            _archiveExportJob = null;
+            _archiveExportOutPath = null;
             _viewKind = WorkbenchView.None;
             ResetSongShell();
             ResetBeatShell();
@@ -1313,6 +1433,34 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             body.Children.Add(_songSidePanelHost);
 
             PopulateFooter(layout, 3);
+            layout.AllowDrop = true;
+            layout.DragOver += (_, e) =>
+            {
+                if (_jobs.Busy || _importJob != null || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+                e.AcceptedOperation = DataPackageOperation.Copy;
+            };
+            layout.Drop += async (_, e) =>
+            {
+                if (_jobs.Busy || _importJob != null || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+                var view = e.DataView;
+                DragOperationDeferral? deferral = e.GetDeferral();
+                try
+                {
+                    await Safe(async () =>
+                    {
+                        var items = (await view.GetStorageItemsAsync()).Select(i => (i.Path, Folder: i is StorageFolder)).ToArray();
+                        deferral.Complete();
+                        deferral = null;
+                        if (_viewKind != WorkbenchView.Song || items.Length != 1 || items[0].Folder) return;
+                        string dropped = items[0].Path;
+                        if (DropPlan.IsArchiveFile(dropped))
+                            await TakeInAsync(items, allowCloseCurrent: true);
+                        else if (DropPlan.IsLyricsFile(dropped))
+                            await AttachLyricsFileAsync(dropped);
+                    });
+                }
+                finally { deferral?.Complete(); }
+            };
             _songLayout = layout;
             _contentHost.Children.Add(layout);
             _viewKind = WorkbenchView.Song;

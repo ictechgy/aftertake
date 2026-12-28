@@ -8,19 +8,29 @@ monotonic edit-distance alignment on Hangul jamo, so repeated choruses keep thei
 from __future__ import annotations
 
 import json
+import math
 import re
 import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
 
-from .songfile import Song
+from . import _os
+from .messages import t as tr
+from .songfile import Song, parse_song
 
 MIN_SCORE = 0.35  # share of a line's jamo that must match exactly for the line to count as anchored
 WORD_SLACK, WORD_PER_SYLLABLE = 0.35, 0.55  # longest plausible sung word: 0.35 s + 0.55 s per syllable
+MAX_LYRIC_LINES = 5000
+MAX_LYRICS_BYTES = 10 * 1024 * 1024
 
 _TAG_LINE = re.compile(r"^\s*\[[^\]]*\]\s*$")
 _PAREN = re.compile(r"\([^)]*\)|（[^）]*）")
 _LRC_TIME = re.compile(r"\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]")
 _LRC_META = re.compile(r"^\s*\[[a-zA-Z]+:.*\]\s*$")
+_SRT_TIME = re.compile(
+    r"^\s*(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})(?:\s+.*)?$"
+)
+_SRT_TAG = re.compile(r"</?(?:i|b|u|font|c)\b[^>]*>", re.IGNORECASE)
 
 
 class LyricsError(RuntimeError):
@@ -249,3 +259,381 @@ def parse_lrc(text: str) -> list[Cue]:
         cues.extend(Cue(t, lyric) for t in stamps)
     cues.sort(key=lambda c: c.start)
     return cues
+
+
+# -- SRT / validated lyrics.json / separate file import ----------------------
+def _clean_text(text: str) -> str:
+    return unicodedata.normalize("NFC", " ".join(text.split()))
+
+
+def _strict_json_loads(text: str):
+    def _no_const(val: str):
+        raise ValueError(f"non-finite JSON constant: {val}")
+
+    return json.loads(text, parse_constant=_no_const)
+
+
+def _finite_nonneg(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    if not math.isfinite(f) or f < 0.0:
+        return None
+    return f
+
+
+def _synthesize_words(text: str, start: float, end: float, *, est: bool = True) -> list[dict]:
+    tokens = [t for t in _clean_text(text).split(" ") if t]
+    if not tokens:
+        return []
+    lo = max(0.0, float(start))
+    hi = max(lo, float(end))
+    weights = [max(1, sum(ch.isalnum() for ch in tok)) for tok in tokens]
+    total = sum(weights)
+    step = (hi - lo) / total if total > 0 else 0.0
+    out: list[dict] = []
+    t = lo
+    for tok, wt in zip(tokens, weights):
+        s = round(t, 3)
+        e = round(max(s, t + wt * step), 3)
+        out.append({"w": tok, "s": s, "e": e, "est": est})
+        t += wt * step
+    return out
+
+
+def _srt_seconds(h: str, m: str, s: str, ms: str) -> float:
+    mm, ss = int(m), int(s)
+    if not (0 <= mm < 60 and 0 <= ss < 60):
+        raise LyricsError(tr("SRT 타임스탬프가 올바르지 않아요."))
+    frac = int(ms.ljust(3, "0")) / 1000.0
+    return int(h) * 3600 + mm * 60 + ss + frac
+
+
+def _parse_srt_entries(text: str) -> list[tuple[str, float, float, str | None]]:
+    from .importer import _section_name
+
+    normalized = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    blocks = re.split(r"\n{2,}", normalized)
+    raw_entries: list[tuple[float, int, float, list[str]]] = []
+    idx = 0
+    for block in blocks:
+        rows = [ln.strip() for ln in block.split("\n") if ln.strip()]
+        if not rows:
+            continue
+        time_pos = 0
+        if rows[0].isdigit() and len(rows) > 1:
+            time_pos = 1
+        m = _SRT_TIME.match(rows[time_pos])
+        if not m:
+            continue
+        start = _srt_seconds(*m.groups()[:4])
+        end = _srt_seconds(*m.groups()[4:])
+        if not (math.isfinite(start) and math.isfinite(end) and 0.0 <= start <= end):
+            raise LyricsError(tr("SRT 타임스탬프가 올바르지 않아요."))
+        body_rows = [cleaned for body in rows[time_pos + 1:] if (cleaned := _clean_text(_SRT_TAG.sub("", body)))]
+        if not body_rows:
+            continue
+        raw_entries.append((start, idx, end, body_rows))
+        idx += 1
+
+    # Track [Section] tags only after sorting cues chronologically.
+    raw_entries.sort(key=lambda item: (item[0], item[1]))
+    current_section: str | None = None
+    out: list[tuple[str, float, float, str | None]] = []
+    for start, _, end, body_rows in raw_entries:
+        lyric_rows: list[str] = []
+        cue_section = current_section
+        for cleaned in body_rows:
+            if _TAG_LINE.match(cleaned):
+                current_section = _section_name(cleaned) or current_section
+                cue_section = current_section
+                continue
+            lyric_rows.append(cleaned)
+        if not lyric_rows:
+            continue
+        if len(lyric_rows) == 1:
+            out.append((lyric_rows[0], round(start, 3), round(end, 3), cue_section))
+            continue
+        weights = [max(1, sum(ch.isalnum() for ch in ln)) for ln in lyric_rows]
+        step = (end - start) / sum(weights)
+        t = start
+        for ln, wt in zip(lyric_rows, weights):
+            s = round(t, 3)
+            e = round(max(s, t + wt * step), 3)
+            out.append((ln, s, e, cue_section))
+            t += wt * step
+    return out
+
+
+def parse_srt(text: str) -> list[tuple[str, float, float]]:
+    """Parse SRT subtitle cues into ordered `(text, start_s, end_s)` lyric tuples."""
+    return [(t, s, e) for t, s, e, _ in _parse_srt_entries(text)]
+
+
+def validate_lyrics_json(data: object, *, require_non_empty: bool = True) -> dict:
+    """Validate and normalize an AfterTake `lyrics.json` v1 document."""
+    from .project import SCHEMA_VERSION, json_int
+
+    if not isinstance(data, dict):
+        raise LyricsError(tr("lyrics.json 형식이 올바르지 않아요."))
+    if "schema_version" in data and json_int(data["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION:
+        raise LyricsError(tr("지원하지 않는 lyrics.json 버전이에요."))
+    raw_lines = data.get("lines")
+    if not isinstance(raw_lines, list):
+        raise LyricsError(tr("lyrics.json에 lines 목록이 없어요."))
+    if len(raw_lines) > MAX_LYRIC_LINES:
+        raise LyricsError(tr("가사 줄 수가 너무 많아요(최대 {n}줄).", n=MAX_LYRIC_LINES))
+    if require_non_empty and not raw_lines:
+        raise LyricsError(tr("불러올 가사 줄이 없어요."))
+
+    raw_source = data.get("source")
+    source = raw_source.strip() if isinstance(raw_source, str) and raw_source.strip() else "import"
+    clean_lines: list[dict] = []
+    for item in raw_lines:
+        if not isinstance(item, dict):
+            raise LyricsError(tr("lyrics.json 형식이 올바르지 않아요."))
+        raw_text = item.get("text")
+        if not isinstance(raw_text, str):
+            raise LyricsError(tr("lyrics.json 형식이 올바르지 않아요."))
+        text = _clean_text(raw_text)
+        if not text:
+            raise LyricsError(tr("lyrics.json 형식이 올바르지 않아요."))
+        start = _finite_nonneg(item.get("start"))
+        end = _finite_nonneg(item.get("end"))
+        if start is None or end is None or end < start:
+            raise LyricsError(tr("lyrics.json 형식이 올바르지 않아요."))
+        if "words" not in item or item["words"] is None:
+            words = _synthesize_words(text, start, end, est=True)
+        elif isinstance(item["words"], list):
+            words = []
+            for w in item["words"]:
+                if not isinstance(w, dict) or not isinstance(w.get("w"), str):
+                    raise LyricsError(tr("lyrics.json 형식이 올바르지 않아요."))
+                w_text = _clean_text(w["w"])
+                ws = _finite_nonneg(w.get("s"))
+                we = _finite_nonneg(w.get("e"))
+                if not w_text or ws is None or we is None or we < ws:
+                    raise LyricsError(tr("lyrics.json 형식이 올바르지 않아요."))
+                words.append({"w": w_text, "s": round(ws, 3), "e": round(we, 3), "est": bool(w.get("est", False))})
+        else:
+            raise LyricsError(tr("lyrics.json 형식이 올바르지 않아요."))
+        entry: dict = {
+            "text": text,
+            "start": round(start, 3),
+            "end": round(end, 3),
+            "words": words,
+        }
+        sec = item.get("section")
+        if sec is not None:
+            if not isinstance(sec, str):
+                raise LyricsError(tr("lyrics.json 형식이 올바르지 않아요."))
+            sec_clean = sec.strip()
+            if sec_clean:
+                entry["section"] = sec_clean
+        stanza = item.get("stanza")
+        if stanza is not None:
+            st_int = json_int(stanza, 0)
+            if st_int is None:
+                raise LyricsError(tr("lyrics.json 형식이 올바르지 않아요."))
+            entry["stanza"] = st_int
+        clean_lines.append(entry)
+    return {"schema_version": SCHEMA_VERSION, "source": source, "lines": clean_lines}
+
+
+def suno_words_to_lines(text: str, duration: float) -> dict:
+    """Convert Suno lyric alignment JSON or `start end word` lines into a `lyrics.json` v1 document."""
+    from .project import SCHEMA_VERSION
+
+    raw = text.strip()
+    try:
+        data = _strict_json_loads(raw)
+    except ValueError:
+        data = None
+
+    tokens: list[tuple[str, float, float, bool]] = []  # (word, s, e, starts_new_line)
+    saw_newline = False
+    pending_break = False
+    if data is not None:
+        items = data.get("words", []) if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            raise LyricsError(tr("Suno 정렬 결과에 words 목록이 없습니다."))
+        for it in items:
+            if not isinstance(it, dict) or it.get("success") is False:
+                continue
+            raw_w = str(it.get("word", ""))
+            has_nl = "\n" in raw_w or "\r" in raw_w
+            if has_nl:
+                saw_newline = True
+            lead_break = pending_break or raw_w.lstrip(" \t").startswith(("\n", "\r"))
+            trail_break = raw_w.rstrip(" \t").endswith(("\n", "\r"))
+            ws = _finite_nonneg(it.get("start_s"))
+            we = _finite_nonneg(it.get("end_s"))
+            if ws is None or we is None or we < ws:
+                pending_break = pending_break or trail_break
+                continue
+            parts = [_clean_text(_TAG_SPAN.sub(" ", seg)) for seg in re.split(r"[\r\n]+", raw_w)]
+            parts = [p for p in parts if p]
+            if not parts:
+                pending_break = pending_break or has_nl
+                continue
+            if len(parts) == 1:
+                tokens.append((parts[0], ws, we, lead_break))
+            else:
+                weights = [max(1, sum(ch.isalnum() for ch in p)) for p in parts]
+                step = (we - ws) / sum(weights)
+                t = ws
+                for pi, (p, wt) in enumerate(zip(parts, weights)):
+                    tokens.append((p, t, max(t, t + wt * step), lead_break if pi == 0 else True))
+                    t += wt * step
+            pending_break = trail_break
+    else:
+        parsed = suno_words(raw)
+        for item in parsed:
+            ws = _finite_nonneg(item.get("s"))
+            we = _finite_nonneg(item.get("e"))
+            w_text = _clean_text(str(item.get("w", "")))
+            if w_text and ws is not None and we is not None and we >= ws:
+                tokens.append((w_text, ws, we, False))
+
+    if not tokens:
+        raise LyricsError(tr("Suno 정렬 결과에 단어 타이밍이 없습니다."))
+
+    grouped: list[list[tuple[str, float, float]]] = []
+    for w_text, ws, we, break_before in tokens:
+        start_new = not grouped
+        if not start_new:
+            prev_end = grouped[-1][-1][2]
+            if saw_newline:
+                start_new = break_before
+            else:
+                start_new = (ws - prev_end >= 1.2) or (len(grouped[-1]) >= 8)
+        if start_new:
+            grouped.append([(w_text, ws, we)])
+        else:
+            grouped[-1].append((w_text, ws, we))
+
+    lines: list[dict] = []
+    for grp in grouped:
+        words = [{"w": w, "s": round(s, 3), "e": round(e, 3), "est": False} for w, s, e in grp]
+        ls = words[0]["s"]
+        le = max(ls, words[-1]["e"])
+        lines.append({
+            "text": _clean_text(" ".join(w["w"] for w in words)),
+            "start": ls,
+            "end": le,
+            "words": words,
+        })
+    if len(lines) > MAX_LYRIC_LINES:
+        raise LyricsError(tr("가사 줄 수가 너무 많아요(최대 {n}줄).", n=MAX_LYRIC_LINES))
+    return {"schema_version": SCHEMA_VERSION, "source": "suno", "lines": lines}
+
+
+def parse_lyrics_file(path: Path, duration: float, *, max_bytes: int = MAX_LYRICS_BYTES) -> dict:
+    """Read and parse a standalone lyrics file (`.json`, `.lrc`, `.srt`, `.txt`, `.md`) safely."""
+    from .importer import line_sections, line_stanzas
+    from .project import SCHEMA_VERSION
+
+    if _os.is_link(path):
+        raise LyricsError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=path))
+    if _os.probe_path(path) != "file":
+        raise LyricsError(tr("가사 파일을 찾지 못했어요: {path}", path=path))
+    try:
+        with path.open("rb") as f:
+            raw = f.read(max_bytes + 1)
+    except OSError as exc:
+        raise LyricsError(tr("가사 파일을 읽지 못했어요: {path}", path=path)) from exc
+    if len(raw) > max_bytes:
+        raise LyricsError(tr("가사 파일이 너무 커요(최대 10 MB): {path}", path=path))
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise LyricsError(tr("가사 파일은 UTF-8 텍스트여야 해요: {path}", path=path)) from exc
+
+    dur = float(duration) if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration) and duration > 0 else 0.0
+    suffix = path.suffix.casefold()
+
+    if suffix == ".json":
+        try:
+            data = _strict_json_loads(text)
+        except ValueError as exc:
+            raise LyricsError(tr("가사 JSON을 읽지 못했어요: {path}", path=path)) from exc
+        if isinstance(data, dict) and "lines" in data:
+            return validate_lyrics_json(data, require_non_empty=True)
+        if (isinstance(data, dict) and "words" in data) or isinstance(data, list):
+            return suno_words_to_lines(text, dur)
+        raise LyricsError(tr("지원하지 않는 가사 JSON 형식이에요: {path}", path=path))
+
+    if suffix == ".lrc":
+        cues = parse_lrc(text)
+        lyric_cues = [(i, c) for i, c in enumerate(cues) if _clean_text(c.text)]
+        if not lyric_cues:
+            raise LyricsError(tr("불러올 가사 줄이 없어요."))
+        lines: list[dict] = []
+        for i, cue in lyric_cues:
+            cleaned = _clean_text(cue.text)
+            s = max(0.0, float(cue.start))
+            if i + 1 < len(cues):
+                e = max(s, float(cues[i + 1].start))
+            else:
+                e = max(s + 0.4, dur) if dur > s else (s + 2.0)
+            lines.append({
+                "text": cleaned,
+                "start": round(s, 3),
+                "end": round(e, 3),
+                "words": _synthesize_words(cleaned, s, e, est=True),
+            })
+        if len(lines) > MAX_LYRIC_LINES:
+            raise LyricsError(tr("가사 줄 수가 너무 많아요(최대 {n}줄).", n=MAX_LYRIC_LINES))
+        return {"schema_version": SCHEMA_VERSION, "source": "lrc", "lines": lines}
+
+    if suffix == ".srt":
+        entries = _parse_srt_entries(text)
+        if not entries:
+            raise LyricsError(tr("불러올 가사 줄이 없어요."))
+        if len(entries) > MAX_LYRIC_LINES:
+            raise LyricsError(tr("가사 줄 수가 너무 많아요(최대 {n}줄).", n=MAX_LYRIC_LINES))
+        lines = []
+        for line_text, s, e, sec in entries:
+            item: dict = {
+                "text": line_text,
+                "start": s,
+                "end": e,
+                "words": _synthesize_words(line_text, s, e, est=True),
+            }
+            if sec:
+                item["section"] = sec
+            lines.append(item)
+        return {"schema_version": SCHEMA_VERSION, "source": "srt", "lines": lines}
+
+    if suffix in (".txt", ".md"):
+        song = parse_song(text) if suffix == ".md" else Song("", text)
+        raw_lines = lyric_lines(song)
+        if not raw_lines:
+            raise LyricsError(tr("불러올 가사 줄이 없어요."))
+        if len(raw_lines) > MAX_LYRIC_LINES:
+            raise LyricsError(tr("가사 줄 수가 너무 많아요(최대 {n}줄).", n=MAX_LYRIC_LINES))
+        secs = line_sections(song.lyrics)
+        stanzas = line_stanzas(song.lyrics)
+        span_dur = max(dur, 1.0)
+        weights = [0.32 * _syllables(ln) + 0.4 for ln in raw_lines]
+        scale = span_dur / sum(weights)
+        t = 0.0
+        lines = []
+        for idx, (ln, wt) in enumerate(zip(raw_lines, weights)):
+            d = wt * scale
+            s, e = round(t, 3), round(max(t, t + d), 3)
+            item = {
+                "text": ln,
+                "start": s,
+                "end": e,
+                "words": _synthesize_words(ln, s, e, est=True),
+            }
+            if idx < len(secs) and secs[idx]:
+                item["section"] = secs[idx]
+            if idx < len(stanzas):
+                item["stanza"] = stanzas[idx]
+            lines.append(item)
+            t += d
+        return {"schema_version": SCHEMA_VERSION, "source": "text", "lines": lines}
+
+    raise LyricsError(tr("지원하지 않는 가사 파일 형식이에요: {path}", path=path))
