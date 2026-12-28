@@ -307,6 +307,19 @@ def unlink(path, *, tries: int = 8, wait: float = 0.05) -> bool:
     return False
 
 
+def read_text(path, *, encoding: str = "utf-8", tries: int = 40, wait: float = 0.05) -> str:
+    """Read UTF-8 text, retrying short Windows sharing violations as for replace()."""
+    p = Path(path)
+    for left in range(max(1, tries) - 1, -1, -1):
+        try:
+            return p.read_text(encoding=encoding)
+        except OSError as exc:
+            if left == 0 or not _held(exc):
+                raise
+        time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def publish_mode(path, mode: int = 0o644) -> None:
     """Give a file made with mkstemp (0600) the mode of a published one. Windows has no such bits."""
     if not IS_WINDOWS:

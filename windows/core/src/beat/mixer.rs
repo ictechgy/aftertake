@@ -207,7 +207,7 @@ impl BeatMixer {
     pub fn audition(&mut self, id: &str) -> bool {
         let Some((row_idx, row)) = self.rows.iter().enumerate().find(|(_, r)| r.id == id) else { return false; };
         let (kind, freq) = (row.kind, if row.kind.is_drum() { 220.0 } else { 440.0 });
-        self.voices.trigger(row_idx, kind, freq, 0.75, (SAMPLE_RATE / 2) as u64, VOICE_SEED);
+        self.voices.trigger_audition(row_idx, kind, freq, 0.75, (SAMPLE_RATE / 2) as u64, VOICE_SEED);
         true
     }
 
@@ -243,7 +243,14 @@ impl BeatMixer {
     }
 
     fn render(&mut self, frames: usize, mut emit: impl FnMut(usize, f32, f32)) {
-        if !self.playing { return; }
+        if !self.playing {
+            if !self.voices.any_audition_active() { return; }
+            for i in 0..frames {
+                let (l, r) = self.next_sample_audition();
+                emit(i, l, r);
+            }
+            return;
+        }
         let any_solo = self.rows.iter().any(|r| r.solo);
         for i in 0..frames {
             if let Some((start, end)) = self.loop_range.filter(|_| self.looping) {
@@ -265,6 +272,22 @@ impl BeatMixer {
             emit(i, l, r);
             self.frame += 1;
         }
+    }
+
+    fn next_sample_audition(&mut self) -> (f32, f32) {
+        let mut dry_l = 0.0f32; let mut dry_r = 0.0f32;
+        for voice in self.voices.voices_mut() {
+            if !voice.active || !voice.audition { continue; }
+            let Some(row) = self.rows.get(voice.row_idx) else { continue; };
+            let sample = voice.next(SAMPLE_RATE as f32);
+            let lg = ((1.0 - row.pan) * 0.5).sqrt(); let rg = ((1.0 + row.pan) * 0.5).sqrt();
+            let scaled = sample * row.gain;
+            dry_l += scaled * lg; dry_r += scaled * rg;
+        }
+        let l = soft_clip(dry_l); let r = soft_clip(dry_r);
+        self.peak_l = l.abs().max(self.peak_l * 0.997); self.peak_r = r.abs().max(self.peak_r * 0.997);
+        self.peak_hold_l = l.abs().max(self.peak_hold_l * 0.9995); self.peak_hold_r = r.abs().max(self.peak_hold_r * 0.9995);
+        (l, r)
     }
 
     fn next_sample(&mut self, any_solo: bool) -> (f32, f32) {
@@ -444,5 +467,18 @@ mod tests {
         assert!(l.iter().chain(&r).all(|x| x.is_finite()));
         assert!(l.iter().chain(&r).any(|x| x.abs() > 0.001));
         assert!(mixer.snapshot().level_l > 0.0 || mixer.snapshot().level_r > 0.0);
+    }
+
+    #[test]
+    fn audition_while_paused_sounds_without_starting_transport() {
+        let mut mixer = BeatMixer::new(starter_beat("trap"));
+        mixer.set_row_mix("keys", None, None, Some(true), None, None);
+        assert!(mixer.audition("keys"));
+        assert!(!mixer.is_playing());
+        let mut out = vec![0.0f32; 2048];
+        mixer.render_interleaved(&mut out, 2);
+        assert!(out.iter().any(|x| x.abs() > 0.001));
+        assert!(!mixer.is_playing());
+        assert_eq!(mixer.snapshot().frame, 0);
     }
 }

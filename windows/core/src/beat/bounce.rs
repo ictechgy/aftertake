@@ -68,14 +68,31 @@ pub fn export_to_song_from(
     let source_hash = render_hash(doc)?;
     let slug = slugify(title.unwrap_or(&meta.title));
     let song_title = title.map(str::to_owned).unwrap_or_else(|| format!("{} (Song)", meta.title));
-    let target = output_dir.map(Path::to_path_buf).unwrap_or_else(|| {
-        root.parent().unwrap_or(root).join(format!("{slug}-song"))
-    });
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
-    fs::create_dir(&target).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists {
-        CoreError::InvalidArgument { message: format!("song folder already exists: {}", target.display()) }
-    } else { CoreError::io(&target, e) })?;
+    let target = if let Some(dir) = output_dir {
+        let dir = dir.to_path_buf();
+        let parent = dir.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
+        fs::create_dir(&dir).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists {
+            CoreError::InvalidArgument { message: format!("song folder already exists: {}", dir.display()) }
+        } else { CoreError::io(&dir, e) })?;
+        dir
+    } else {
+        let parent = root.parent().unwrap_or(root);
+        fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
+        let base: String = format!("{}-song", slug.chars().take(80).collect::<String>());
+        let mut chosen = None;
+        for retry in 0..1000 {
+            let name = if retry == 0 { base.clone() } else { format!("{base}-{}", retry + 1) };
+            let candidate = parent.join(&name);
+            match fs::create_dir(&candidate) {
+                Ok(()) => { chosen = Some(candidate); break; }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(CoreError::io(&candidate, e)),
+            }
+        }
+        chosen.ok_or_else(|| CoreError::InvalidArgument { message: format!("no free song folder name for {base}") })?
+    };
+    let actual_slug = target.file_name().and_then(|n| n.to_str()).unwrap_or(&slug).to_string();
     let result = (|| {
         let stems_dir = target.join("stems");
         fs::create_dir_all(&stems_dir).map_err(|e| CoreError::io(&stems_dir, e))?;
@@ -130,7 +147,7 @@ pub fn export_to_song_from(
         write_json_atomic(&target.join("marks.json"), &json!({"schema_version": SCHEMA_VERSION, "marks": []}))?;
         write_json_atomic(&target.join("candidates.json"), &json!({"schema_version": SCHEMA_VERSION, "numbering": {}, "candidates": []}))?;
         let project_meta = ProjectMeta {
-            title: song_title.clone(), slug: slug.clone(), audio: "audio.wav".into(), sample_rate: 48_000,
+            title: song_title.clone(), slug: actual_slug.clone(), audio: "audio.wav".into(), sample_rate: 48_000,
             channels: 2, duration: frames as f64 / f64::from(crate::beat::schedule::SAMPLE_RATE),
             audio_sha256: Some(audio_sha), kind: None, linked_beat: Some(meta.slug.clone()),
             source: Some(ProjectSource { song_dir: None, beat: Some(meta.slug.clone()), audio: Some("audio.wav".into()),
@@ -140,7 +157,7 @@ pub fn export_to_song_from(
         Ok(())
     })();
     if let Err(error) = result { let _ = fs::remove_dir_all(&target); return Err(error); }
-    Ok(json!({"project": target.to_string_lossy(), "title": song_title, "linked_beat": meta.slug,
+    Ok(json!({"project": target.to_string_lossy(), "slug": actual_slug, "title": song_title, "linked_beat": meta.slug,
         "sample_locked": true, "stems": groups.len(), "peak_before_scale": peak, "scale": scale, "source_hash": source_hash}))
 }
 
@@ -371,5 +388,35 @@ mod tests {
         let result = bounce_wav(&mut app).unwrap();
         let path = Path::new(result["path"].as_str().unwrap());
         assert!(read_pcm24(path).iter().all(|sample| *sample == 0));
+    }
+
+    #[test]
+    fn repeated_export_to_song_uses_unique_folders_and_matching_slug() {
+        let temp = TestDir::new("beat-export-repeat");
+        let root = BeatApp::create("Repeat Beat", Some("boombap"), None, temp.path()).unwrap();
+        let mut app = BeatApp::open(&root).unwrap();
+        app.doc.sections[0].bars = 1;
+        app.doc.sections[0].pattern.bars = 1;
+        app.persist().unwrap();
+
+        let first = export_to_song(&mut app, Some("Repeat Export"), None).unwrap();
+        let first_dir = Path::new(first["project"].as_str().unwrap());
+        let first_meta: Value = serde_json::from_slice(&fs::read(first_dir.join("project.json")).unwrap()).unwrap();
+        assert_eq!(first_dir.file_name().unwrap().to_str().unwrap(), "repeat-export-song");
+        assert_eq!(first_meta["slug"], "repeat-export-song");
+        assert_eq!(first["slug"], "repeat-export-song");
+
+        let second = export_to_song(&mut app, Some("Repeat Export"), None).unwrap();
+        let second_dir = Path::new(second["project"].as_str().unwrap());
+        let second_meta: Value = serde_json::from_slice(&fs::read(second_dir.join("project.json")).unwrap()).unwrap();
+        assert_eq!(second_dir.file_name().unwrap().to_str().unwrap(), "repeat-export-song-2");
+        assert_eq!(second_meta["slug"], "repeat-export-song-2");
+        assert_eq!(second["slug"], "repeat-export-song-2");
+
+        let explicit = temp.path().join("custom-folder-name");
+        let third = export_to_song(&mut app, Some("Repeat Export"), Some(&explicit)).unwrap();
+        let third_meta: Value = serde_json::from_slice(&fs::read(explicit.join("project.json")).unwrap()).unwrap();
+        assert_eq!(third_meta["slug"], "custom-folder-name");
+        assert_eq!(third["slug"], "custom-folder-name");
     }
 }

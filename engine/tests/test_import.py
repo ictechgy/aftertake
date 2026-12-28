@@ -508,8 +508,11 @@ def test_force_restores_audio_metadata_and_replaced_stems_on_interruption(tmp_pa
         assert project.root == dst
         assert (dst / "audio.wav").read_bytes() != before[Path("audio.wav")]
         assert read_json(dst / "stems.json").get("generation")
-        for name in ("marks.json", "candidates.json", "suno-alignment.json"):
-            (dst / name).write_bytes(b"replaced")
+        (dst / "suno-alignment.json").write_bytes(b"replaced")
+        # Existing app-owned marks.json and candidates.json are never rewritten by --force,
+        # so rollback must preserve concurrent app edits rather than restoring stale snapshots.
+        for name in ("marks.json", "candidates.json"):
+            (dst / name).write_bytes(b"concurrent-app-edit")
         (dst / "midi").mkdir(exist_ok=True)
         (dst / "midi/manifest.json").write_bytes(b"partial")
         raise KeyboardInterrupt("interrupted after stems")
@@ -519,7 +522,11 @@ def test_force_restores_audio_metadata_and_replaced_stems_on_interruption(tmp_pa
         import_song(bundle, slug="existing", force=True)
     assert not list(dst.glob(".import-backup-*"))
     assert {p.relative_to(dst): p.read_bytes() for p in dst.rglob("*")
-            if p.is_file() and not p.name.endswith(".lock")} == before
+            if p.is_file() and not p.name.endswith(".lock")} == {
+        **before,
+        Path("marks.json"): b"concurrent-app-edit",
+        Path("candidates.json"): b"concurrent-app-edit",
+    }
 
 
 def test_force_rollback_removes_new_audio_extension_and_previously_absent_files(tmp_path, monkeypatch):
@@ -575,3 +582,32 @@ def test_import_measures_duration_via_streaming_without_full_decode(tmp_path, mo
     monkeypatch.setattr(importer, "decode", forbid_decode, raising=False)
     dst = import_song(src_f32, slug="streamed")
     assert read_json(dst / "project.json")["duration"] == pytest.approx(1.25, abs=1e-4)
+
+
+def test_force_rollback_preserves_concurrent_marks_and_candidates_edits(tmp_path, monkeypatch):
+    from aftertake_engine import importer
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    src = tmp_path / "song.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), src, SR)
+    dst = import_song(src, slug="existing")
+    old_marks = {"schema_version": 1, "marks": [{"id": "m-old"}]}
+    old_cands = {"schema_version": 1, "candidates": [{"id": "c-old"}]}
+    importer.write_json(dst / "marks.json", old_marks)
+    importer.write_json(dst / "candidates.json", old_cands)
+    original_write = importer.write_json
+    concurrent_marks = {"schema_version": 1, "marks": [{"id": "m-concurrent"}]}
+    concurrent_cands = {"schema_version": 1, "candidates": [{"id": "c-concurrent"}]}
+
+    def fail_after_concurrent_app_save(path, data):
+        original_write(path, data)
+        if path.name == "project.json":
+            original_write(dst / "marks.json", concurrent_marks)
+            original_write(dst / "candidates.json", concurrent_cands)
+            raise OSError("failed after project.json")
+
+    monkeypatch.setattr(importer, "write_json", fail_after_concurrent_app_save)
+    with pytest.raises(OSError, match="failed after project.json"):
+        import_song(src, slug="existing", force=True)
+    assert read_json(dst / "marks.json") == concurrent_marks
+    assert read_json(dst / "candidates.json") == concurrent_cands

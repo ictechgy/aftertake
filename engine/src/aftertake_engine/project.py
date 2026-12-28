@@ -105,7 +105,7 @@ def ffmpeg() -> str:
 # -- JSON -------------------------------------------------------------------------------------------
 def read_json(path: Path, default=None):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(_os.read_text(path, encoding="utf-8"))
     except FileNotFoundError:
         return default
 

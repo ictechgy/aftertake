@@ -305,3 +305,28 @@ fn retake_selects_the_committed_candidate_even_when_another_arrived_later() {
     model.pump();
     assert_ne!(model.app.last_candidate_id(), Some("other"));
 }
+
+#[test]
+fn record_stop_trims_preroll_samples_captured_before_playback_starts() {
+    let (_d, mut session) = open_session("retake-preroll", 0.0, 0.0);
+    let preroll_frames = 4_800; // 100 ms already buffered before player.play()
+    let mut preroll = vec![0.25f32; preroll_frames];
+    let mut body = vec![0.0f32; 3 * 48_000];
+    body[86_400] = 0.9; // click at exactly 1.8 s after playback frame 0
+    preroll.extend_from_slice(&body);
+    let (microphone, delivered) = mpsc::channel();
+    let input = AudioInput::scripted(delivered);
+    for packet in packets(&preroll[..preroll_frames]) {
+        microphone.send(packet).unwrap();
+    }
+    soon("preroll buffered", || input.recorded_samples() >= preroll_frames);
+    session.record_from(input, HEADLESS, 0.0).unwrap();
+    for packet in packets(&body) {
+        microphone.send(packet).unwrap();
+    }
+    drop(microphone);
+    assert_eq!(session.record_stop().unwrap().duration_s, 3.0);
+    let out = session.render_active(false).unwrap();
+    let heard: Vec<usize> = out.chunks(2).enumerate().filter(|(_, frame)| frame[0] != 0.0).map(|(i, _)| i).collect();
+    assert_eq!(heard, vec![86_400]);
+}

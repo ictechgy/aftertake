@@ -34,15 +34,16 @@ extension AppModel {
     }
 
     var hasUnsavedEdits: Bool {
-        (files != nil && (marksDirty || marks != marksOnDisk)) || beat?.isDirty == true
+        (files != nil && (marksDirty || marks != marksOnDisk)) || beat?.isDirty == true || beat?.recordingBusy == true
     }
 
     /// On quit and on leaving the project for another: cancel the debounced writes and write the current state now.
     @discardableResult
     func flush() -> Bool {
         var ok = true
-        if let b = beat, b.isDirty {
-            if !b.flush() { ok = false }
+        if let b = beat {
+            if b.recordingBusy { b.stopRecording(synchronously: true) }
+            if b.isDirty, !b.flush() { ok = false }
         }
         sessionWork?.cancel()
         if files != nil {

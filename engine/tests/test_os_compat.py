@@ -450,6 +450,29 @@ def test_unlink_says_whether_the_file_went(tmp_path, monkeypatch):
         _os.unlink(f, wait=0)
 
 
+def test_read_json_retries_transient_windows_sharing_violation(tmp_path, monkeypatch):
+    from aftertake_engine.project import read_json
+
+    f = tmp_path / "marks.json"
+    f.write_text('{"schema_version": 1, "ok": true}\n', encoding="utf-8")
+    real_read_text = Path.read_text
+    attempts = 0
+
+    def flaky_read_text(self, *args, **kwargs):
+        nonlocal attempts
+        if self == f and attempts < 2:
+            attempts += 1
+            err = PermissionError(errno.EACCES, "sharing violation", str(self))
+            err.winerror = 32
+            raise err
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+    monkeypatch.setattr(_os.time, "sleep", lambda _: None)
+    assert read_json(f) == {"schema_version": 1, "ok": True}
+    assert attempts == 2
+
+
 def test_publish_mode_is_skipped_on_windows(tmp_path, monkeypatch):
     f = tmp_path / "x"
     f.write_bytes(b"1")

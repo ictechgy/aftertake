@@ -262,7 +262,7 @@
       "title": "Beat: export a beat to a Song project repeatedly with matching folder and slug",
       "claims": [],
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/Model/AppModel+Bridge.swift#createSong"]},
-      "windows": {"status": "gap", "note": "Windows bounce.rs exports to a fixed {slug}-song directory (second export fails with AlreadyExists) and writes the beat's slug into project.json instead of the folder name."}
+      "windows": {"status": "beta", "anchors": ["windows/core/src/beat/bounce.rs#export_to_song_from"]}
     },
     {
       "id": "beat.piano-roll",

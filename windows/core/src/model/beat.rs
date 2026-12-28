@@ -409,6 +409,7 @@ impl BeatDocument {
                 c.loop_bars = c.loop_bars.map(|b| b.clamp(1, c.bars));
                 c.notes.retain(|n| n.pitch >= 0 && n.pitch <= 127 && n.step.is_finite() && n.len.is_finite() && n.vel.is_finite());
                 for n in &mut c.notes {
+                    n.pitch = n.pitch.clamp(21, 108);
                     n.step = n.step.max(0.0);
                     n.len = n.len.clamp(0.25, 64.0);
                     n.vel = n.vel.clamp(0.05, 1.0);

@@ -247,6 +247,10 @@ impl AudioInput {
         self.sample_rate
     }
 
+    pub fn recorded_samples(&self) -> usize {
+        self.ring.written.load(Ordering::Acquire)
+    }
+
     /// Reads and resets the live input peak `[0, 1+]` for the meter.
     pub fn peak(&self) -> f32 {
         f32::from_bits(self.ring.peak.swap(0, Ordering::Relaxed))

@@ -505,7 +505,12 @@ def _import_destination(dst: Path, force: bool, target: Path, with_stems: bool, 
             if created_dir:
                 yield None
                 return
-            paths = [target, dst / "lyrics.json", dst / "suno-alignment.json", dst / "marks.json", dst / "candidates.json"]
+            paths = [target, dst / "lyrics.json", dst / "suno-alignment.json"]
+            # Existing marks.json and candidates.json are app-owned and never rewritten by --force;
+            # only snapshot them when absent so rollback unlinks newly created files without clobbering concurrent edits.
+            for preserved in (dst / "marks.json", dst / "candidates.json"):
+                if not preserved.exists() and not _os.is_link(preserved):
+                    paths.append(preserved)
             old_meta = read_json(dst / "project.json")
             if not isinstance(old_meta, dict):
                 raise ProjectError(tr("프로젝트가 아니에요: {path}", path=dst))

@@ -587,8 +587,8 @@ def _stage_backup(project: Project, stem_dir: Path, old: dict, files: dict[str, 
     return staging
 
 
-def _install_backup(stem_dir: Path, staging: Path) -> None:
-    """Put a staged backup in the one slot, replacing the one there."""
+def _install_backup(stem_dir: Path, staging: Path) -> Path | None:
+    """Put a staged backup in the one slot, returning any retired prior backup for deferred cleanup."""
     slot = stem_dir / BACKUP
     retired = None
     if slot.exists() or slot.is_symlink():
@@ -600,8 +600,16 @@ def _install_backup(stem_dir: Path, staging: Path) -> None:
         if retired is not None:
             _os.rename(retired, slot)
         raise
-    if retired is not None:
-        shutil.rmtree(retired, ignore_errors=True)
+    return retired
+
+
+def _rollback_backup(stem_dir: Path, retired: Path | None) -> None:
+    """Restore the prior backup slot if publishing stems.json fails after swapping stems/.backup."""
+    slot = stem_dir / BACKUP
+    if slot.exists() or slot.is_symlink():
+        shutil.rmtree(slot, ignore_errors=True)
+    if retired is not None and (retired.exists() or retired.is_symlink()):
+        _os.rename(retired, slot)
 
 
 def _read_backup(project: Project) -> dict | None:
@@ -693,6 +701,8 @@ def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray]
             if not np.isfinite(samples).all():
                 raise ProjectError(tr("스템 오디오에 손상된 샘플(NaN/Inf)이 있어요: {name}", name=part_name))
         written = []
+        backup_installed = False
+        retired_backup: Path | None = None
         try:
             for entry in data["parts"]:
                 if (path := paths.get(entry["part"])) is not None:
@@ -706,15 +716,21 @@ def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray]
             data["audio_sha256"] = audio_sha
             data["at"] = now_iso()
             if staging is not None:
-                _install_backup(stem_dir, staging)
+                retired_backup = _install_backup(stem_dir, staging)
+                backup_installed = True
                 staging = None
             write_json(project.root / "stems.json", data)
         except BaseException:
+            if backup_installed:
+                _rollback_backup(stem_dir, retired_backup)
+                retired_backup = None
             for path in written:
                 path.unlink(missing_ok=True)
             if staging is not None:
                 shutil.rmtree(staging, ignore_errors=True)
             raise
+        if retired_backup is not None:
+            shutil.rmtree(retired_backup, ignore_errors=True)
         for path in old_wavs:
             if path.is_file() or path.is_symlink():
                 path.unlink(missing_ok=True)

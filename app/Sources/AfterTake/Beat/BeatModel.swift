@@ -236,8 +236,9 @@ final class BeatModel: ObservableObject {
 
     @discardableResult
     func close(force: Bool = false) -> Bool {
-        if isDirty && !force {
-            guard flush() else { return false }
+        if !force {
+            if recordingBusy { stopRecording(synchronously: true) }
+            if isDirty { guard flush() else { return false } }
         }
         saveWork?.cancel()
         saveWork = nil

@@ -69,6 +69,7 @@ const VOICE_COUNT: usize = 128;
 #[derive(Debug, Clone, Copy)]
 pub struct Voice {
     pub active: bool,
+    pub audition: bool,
     pub row_idx: usize,
     pub kind: VoiceKind,
     pub phase: f32,
@@ -81,7 +82,7 @@ pub struct Voice {
 
 impl Default for Voice {
     fn default() -> Voice {
-        Voice { active: false, row_idx: 0, kind: VoiceKind::Lead, phase: 0.0, freq: 440.0, velocity: 0.0,
+        Voice { active: false, audition: false, row_idx: 0, kind: VoiceKind::Lead, phase: 0.0, freq: 440.0, velocity: 0.0,
             age: 0, duration: 1, noise: 0x1234_5678 }
     }
 }
@@ -100,15 +101,25 @@ impl VoicePool {
     pub fn new() -> VoicePool { VoicePool { voices: [Voice::default(); VOICE_COUNT], cursor: 0 } }
 
     pub fn trigger(&mut self, row_idx: usize, kind: VoiceKind, freq: f32, velocity: f32, duration: u64, seed: u32) {
+        self.trigger_with(row_idx, kind, freq, velocity, duration, seed, false);
+    }
+
+    pub fn trigger_audition(&mut self, row_idx: usize, kind: VoiceKind, freq: f32, velocity: f32, duration: u64, seed: u32) {
+        self.trigger_with(row_idx, kind, freq, velocity, duration, seed, true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trigger_with(&mut self, row_idx: usize, kind: VoiceKind, freq: f32, velocity: f32, duration: u64, seed: u32, audition: bool) {
         let slot = self.voices.iter().position(|v| !v.active).unwrap_or_else(|| {
             let current = self.cursor % VOICE_COUNT;
             self.cursor = self.cursor.wrapping_add(1);
             current
         });
-        self.voices[slot] = Voice { active: true, row_idx, kind, phase: 0.0, freq: freq.clamp(8.0, 18_000.0),
+        self.voices[slot] = Voice { active: true, audition, row_idx, kind, phase: 0.0, freq: freq.clamp(8.0, 18_000.0),
             velocity: velocity.clamp(0.0, 1.0), age: 0, duration: duration.max(1), noise: seed | 1 };
     }
 
+    pub fn any_audition_active(&self) -> bool { self.voices.iter().any(|v| v.active && v.audition) }
     pub fn voices_mut(&mut self) -> &mut [Voice; VOICE_COUNT] { &mut self.voices }
     pub fn active(&self) -> impl Iterator<Item = &Voice> { self.voices.iter().filter(|v| v.active) }
 }

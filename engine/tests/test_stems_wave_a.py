@@ -405,6 +405,38 @@ def test_the_backup_copies_where_hard_links_are_refused(tmp_path, model_file, mo
     assert {rel: _sha(project.root / rel) for rel in hashes} == hashes
 
 
+def test_publish_failure_after_backup_swap_restores_previous_backup(tmp_path, model_file, monkeypatch):
+    project, vocals, _ = _suno(tmp_path)
+    _local(project, vocals)
+    slot = project.root / "stems" / ".backup"
+    prior_manifest = read_json(slot / "stems.json")
+    prior_files = {p.name: p.read_bytes() for p in slot.iterdir() if p.is_file()}
+    # Replace current stems with a new 4-stem generation so the next local publish replaces .backup.
+    suno_again = dict(prior_manifest)
+    suno_again["source"] = {"provider": "suno", "mode": "split"}
+    stems.write_json(project.root / "stems.json", suno_again)
+    for name, content in prior_files.items():
+        if name.endswith(".wav"):
+            (project.root / "stems" / name).write_bytes(content)
+    data = {"schema_version": 1, "parts": [{"part": "vocals", "name": "보컬", "fix": True}],
+            "source": {"provider": "local-mlx", "mode": "vocals"}}
+
+    real_write = stems.write_json
+
+    def intercept_write(path, payload):
+        if Path(path).name == "stems.json" and Path(path).parent == project.root:
+            raise OSError("disk full writing stems.json")
+        return real_write(path, payload)
+
+    monkeypatch.setattr(stems, "write_json", intercept_write)
+    with pytest.raises(OSError, match="disk full writing stems.json"):
+        stems._publish(project, SR, data, {"vocals": vocals}, stems._source_version(project), replace_midi=False,
+                       log=_quiet)
+    assert read_json(slot / "stems.json") == prior_manifest
+    assert {p.name: p.read_bytes() for p in slot.iterdir() if p.is_file()} == prior_files
+    assert not list((project.root / "stems").glob(".backup-old-*"))
+
+
 def test_a_failed_publish_leaves_the_old_stems_and_no_backup(tmp_path, model_file):
     project, vocals, mix = _suno(tmp_path)
     suno = read_json(project.root / "stems.json")

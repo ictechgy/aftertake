@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import _os
 from .ai_marks import find_mark, taken_as
 from .bands import check_band, mark_band, split_band
 from .checks import clean_intended, melody_check, seam_check
@@ -432,7 +433,7 @@ def check_candidates(project: Project, force: bool = False) -> list[dict]:
             (not merged_intended or (isinstance(pf, dict) and "measured_shift_ms" in pf))
         if current and not force:
             continue
-        f = project.root / c["file"]
+        f = safe_project_path(project.root, c["file"], allowed_subdirs=("candidates",))
         if not f.exists():
             continue
         cand = decode(f, sr, ch)
@@ -466,7 +467,7 @@ def extract_region(project: Project, start: float, end: float, pad: float = 0.5,
         c = next((c for c in project.candidates if c["id"] == candidate_id), None)
         if c is None:
             raise ProjectError(f"후보가 없습니다: {candidate_id}")
-        src = project.root / c["file"]
+        src = safe_project_path(project.root, c["file"], allowed_subdirs=("candidates",))
     audio = decode(src, sr, ch)
     a = max(0, int(round((start - pad) * sr)))
     b = min(len(audio), int(round((end + pad) * sr)))
@@ -499,5 +500,5 @@ def remove_candidate(project: Project, cid: str, guard=None, lock_app_write: boo
             # numbered with the removed one still in the list, so a legacy group's numbers do not shift
             numbering = backfill_numbers(items, project.numbering)
             project.save_candidates([c for c in items if c["id"] != cid], numbering)
-    target.unlink(missing_ok=True)
+    _os.unlink(target)
     return True

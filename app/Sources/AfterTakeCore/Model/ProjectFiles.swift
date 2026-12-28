@@ -50,9 +50,18 @@ public final class ProjectFiles {
     }
 
     /// Writes bytes the caller already has (so it knows exactly what the file holds afterwards).
+    /// Refuses to overwrite an existing JSON file whose `schema_version` is newer than `schemaVersion`.
     @discardableResult
     public func write(data: Data, _ name: String) -> Bool {
         let target = url(name)
+        if let existing = try? Data(contentsOf: target),
+           let obj = (try? JSONSerialization.jsonObject(with: existing)) as? [String: Any],
+           let found = Self.parsedSchemaVersion(of: obj),
+           found > schemaVersion {
+            NSLog("AfterTake: refusing to overwrite \(name): schema_version \(found) > \(schemaVersion)")
+            lastSeen[name] = stamp(name)
+            return false
+        }
         let tmp = root.appendingPathComponent(".\(name).\(UUID().uuidString.prefix(8)).tmp")
         do {
             try data.write(to: tmp)
@@ -78,6 +87,18 @@ public final class ProjectFiles {
         guard let a = try? FileManager.default.attributesOfItem(atPath: url.path),
               let m = a[.modificationDate] as? Date, let s = a[.size] as? Int else { return nil }
         return FileStamp(mtime: m, size: s)
+    }
+
+    private static func parsedSchemaVersion(of object: [String: Any]) -> Int? {
+        guard let raw = object["schema_version"] else { return nil }
+        if let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+            let value = num.doubleValue
+            if value.isFinite, value.rounded(.towardZero) == value,
+               value >= Double(Int.min), value <= Double(Int.max) {
+                return Int(value)
+            }
+        }
+        return nil
     }
 
     /// True when the file changed since we last read or wrote it (and records the new stamp).

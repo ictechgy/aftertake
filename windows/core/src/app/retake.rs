@@ -368,6 +368,7 @@ pub struct RetakeSession {
     input: Option<AudioInput>,
     capture_status: CaptureStatus,
     record_latency_ms: f64,
+    record_preroll_samples: usize,
     player: Option<Player>,
     next_take: usize,
 }
@@ -444,6 +445,7 @@ impl RetakeSession {
             input: None,
             capture_status: CaptureStatus::default(),
             record_latency_ms: 0.0,
+            record_preroll_samples: 0,
             player: None,
             next_take: 0,
         })
@@ -488,17 +490,25 @@ impl RetakeSession {
         }
         self.stop_player();
         self.capture_status = CaptureStatus::default();
+        // Prepare backing playback before opening the microphone so buffer construction never adds pre-roll skew.
+        let pcm = Pcm::from_samples(self.channels, RETAKE_SAMPLE_RATE, self.backing.clone())?;
         let input = AudioInput::start().map_err(|_| retake_err("녹음을 시작하지 못했어요"))?;
-        self.record_from(input, kind, latency_ms)
+        self.record_from_pcm(input, kind, latency_ms, pcm)
     }
 
     /// `record_start` once the microphone is open.
+    #[cfg(test)]
     pub(super) fn record_from(&mut self, input: AudioInput, kind: OutputKind, latency_ms: f64) -> Result<()> {
         let pcm = Pcm::from_samples(self.channels, RETAKE_SAMPLE_RATE, self.backing.clone())?;
+        self.record_from_pcm(input, kind, latency_ms, pcm)
+    }
+
+    fn record_from_pcm(&mut self, input: AudioInput, kind: OutputKind, latency_ms: f64, pcm: Pcm) -> Result<()> {
         let player = Player::with_output(RETAKE_SAMPLE_RATE, self.channels, kind);
         player.set_source(0, Some(pcm));
         player.seek(0.0);
         player.play();
+        self.record_preroll_samples = input.recorded_samples();
         self.record_latency_ms = if latency_ms.is_finite() { latency_ms.max(0.0) } else { 0.0 };
         self.player = Some(player);
         // The microphone can be over before the output is open. Kept, it would only stand in the way of the next recording.
@@ -507,6 +517,7 @@ impl RetakeSession {
             self.stop_player();
             input.stop();
             self.capture_status = status;
+            self.record_preroll_samples = 0;
             return Err(audio_err(reason));
         }
         self.input = Some(input);
@@ -520,9 +531,12 @@ impl RetakeSession {
             return Err(retake_err("not recording"));
         };
         let (raw, rate, status) = input.stop();
+        let preroll = self.record_preroll_samples;
+        self.record_preroll_samples = 0;
         self.capture_status = status;
         if let Some(reason) = status.error() { return Err(audio_err(reason)); }
-        self.record_stop_samples(&raw, rate, self.record_latency_ms)
+        let start = preroll.min(raw.len());
+        self.record_stop_samples(&raw[start..], rate, self.record_latency_ms)
     }
 
     /// Saves already-captured mono samples (`rate` Hz, `latency_ms` trimmed), validating target coverage.

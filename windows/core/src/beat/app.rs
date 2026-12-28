@@ -125,7 +125,7 @@ impl BeatApp {
         self.output_failed.swap(false, Ordering::AcqRel)
     }
 
-    pub fn play(&mut self, kind: OutputKind) -> Result<()> {
+    fn ensure_output_started(&mut self, kind: OutputKind) -> Result<()> {
         if self.output.is_none() {
             let mixer = self.mixer.clone();
             let make_chain = Arc::new(move |device| Chain::new_beat(mixer.clone(), device));
@@ -140,8 +140,24 @@ impl BeatApp {
             self.output = Some(output::open(&kind, make_chain, on_event)?);
         }
         if let Some(output) = self.output.as_mut() { output.start()?; }
+        Ok(())
+    }
+
+    pub fn play(&mut self, kind: OutputKind) -> Result<()> {
+        self.ensure_output_started(kind)?;
         self.mixer.lock().unwrap_or_else(|e| e.into_inner()).play();
         Ok(())
+    }
+
+    pub fn audition_row(&mut self, row_id: &str, kind: OutputKind) -> Result<bool> {
+        let (ok, playing) = {
+            let mut mixer = self.mixer.lock().unwrap_or_else(|e| e.into_inner());
+            let ok = mixer.audition(row_id);
+            (ok, mixer.is_playing())
+        };
+        if !ok { return Err(invalid(format!("unknown BeatMixer row {row_id}"))); }
+        self.ensure_output_started(kind)?;
+        Ok(playing)
     }
 
     pub fn pump(&mut self, frames: usize) -> Option<Vec<f32>> {
@@ -636,6 +652,40 @@ mod tests {
         assert!(!app.handled.contains_key("invalid"));
         let saved: Value = app.files.read_checked("beat.json").unwrap().unwrap();
         assert_eq!(saved["au_inserts"][0]["state"], "keep");
+    }
+
+    #[test]
+    fn midi_note_pitch_is_clamped_to_canonical_piano_range() {
+        let temp = TestDir::new("beat-pitch-clamp");
+        let dir = BeatApp::create("Pitch Beat", None, None, temp.path()).unwrap();
+        let mut app = BeatApp::open(&dir).unwrap();
+        let track = app.add_instrument("Keys".into(), None).unwrap();
+        let note = |id: &str, pitch: i64| MidiNote { id: id.into(), pitch, step: 0.0, len: 1.0, vel: 0.8, extra: BTreeMap::new() };
+        app.set_midi_note(Some("c1".into()), track.clone(), note("low", 5), Some(0)).unwrap();
+        app.set_midi_note(Some("c1".into()), track, note("high", 125), Some(0)).unwrap();
+        let notes = &app.doc.clips.as_ref().unwrap()[0].notes;
+        assert_eq!(notes.iter().find(|n| n.id == "low").unwrap().pitch, 21);
+        assert_eq!(notes.iter().find(|n| n.id == "high").unwrap().pitch, 108);
+        let mut raw_doc = app.doc.clone();
+        raw_doc.clips.as_mut().unwrap()[0].notes[0].pitch = 10;
+        let sanitized = raw_doc.sanitized();
+        assert_eq!(sanitized.clips.as_ref().unwrap()[0].notes[0].pitch, 21);
+    }
+
+    #[test]
+    fn audition_row_plays_voice_without_starting_transport() {
+        let temp = TestDir::new("beat-audition");
+        let dir = BeatApp::create("Audition Beat", Some("trap"), None, temp.path()).unwrap();
+        let mut app = BeatApp::open(&dir).unwrap();
+        let kind = OutputKind::Headless(OutputFormat { sample_rate: 48_000.0, channels: 2 });
+        assert!(!app.audition_row("keys", kind.clone()).unwrap());
+        let audio = app.pump(1024).unwrap();
+        assert!(audio.iter().any(|x| x.abs() > 0.001));
+        assert!(!app.mixer.lock().unwrap().is_playing());
+        assert_eq!(app.mixer.lock().unwrap().snapshot().frame, 0);
+        app.play(kind.clone()).unwrap();
+        assert!(app.audition_row("keys", kind).unwrap());
+        assert!(app.mixer.lock().unwrap().is_playing());
     }
 
     fn proposed(temp: &TestDir) -> BeatApp {

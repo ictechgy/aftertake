@@ -1193,6 +1193,25 @@ def test_add_candidate_reports_seams_and_check_candidates_fills_them(project):
     assert out[0]["seams"] == item["seams"] and "removed" in project.candidates[0]["melody"]
 
 
+def test_candidate_path_traversal_is_rejected(project, tmp_path):
+    from aftertake_engine import master as M
+
+    escape = project.root.parent / "escape.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), escape, SR)
+    bad = {"id": "c-bad", "number": 1, "mark_id": "m1", "label": "bad", "file": "../escape.wav",
+           "created": "2026-12-28T00:00:00+09:00"}
+    project.save_candidates([bad])
+    with pytest.raises(ProjectError):
+        C.check_candidates(project, force=True)
+    with pytest.raises(ProjectError):
+        C.extract_region(project, 0.5, 1.0, candidate_id="c-bad")
+    marks = read_json(project.root / "marks.json")
+    marks["marks"][0].update(status="resolved", chosen_candidate_id="c-bad")
+    write_json(project.root / "marks.json", marks)
+    with pytest.raises(ProjectError):
+        M.composite(project)
+
+
 def test_archived_candidates_keep_their_numbers_and_are_not_answers(project):
     from aftertake_engine import mcp_server as M
     orig = decode(project.audio_path, SR, 2)

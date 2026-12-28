@@ -52,7 +52,7 @@ public sealed partial class MainWindow
         if (!Covers(clip, here) && BeatGrid.SectionAt(sections, Span(clip).Start) is { } place) ChooseSection(place.Id, place.Bar);
         (_beatClipId, _beatNoteId, _beatNewClipTrack) = (clip["id"]?.GetValue<string>(), null, null);
         if ((clip["notes"] as JsonArray)?.OfType<JsonObject>().MinBy(n => n["step"]?.GetValue<double>() ?? 0) is { } first)
-            _beatOctave = Math.Clamp((int)(first["pitch"]?.GetValue<double>() ?? 60) / 12 - 1, 0, 8);
+            _beatOctave = Math.Clamp((int)(first["pitch"]?.GetValue<double>() ?? 60) / 12 - 1, 0, 7);
     }
 
     private void AddPianoRoll(StackPanel panel, JsonObject beat)
@@ -94,7 +94,7 @@ public sealed partial class MainWindow
         var lengths = new (int Steps, string Name)[] { (1, "1/16"), (2, "1/8"), (4, "1/4"), (8, "1/2"), (16, "1/1") };
         var length = Choice(T("음표 길이"), lengths.Select(l => l.Name).ToArray(), Math.Max(0, Array.FindIndex(lengths, l => l.Steps == _beatNoteLength)),
             n => _beatNoteLength = lengths[n].Steps);
-        var octave = Choice(T("옥타브 바꾸기"), Enumerable.Range(0, 9).Select(n => $"C{n}").ToArray(), _beatOctave, n => _ = Safe(() => ShowBeatAsync(() => _beatOctave = n)));
+        var octave = Choice(T("옥타브 바꾸기"), Enumerable.Range(0, 8).Select(n => $"C{n}").ToArray(), Math.Clamp(_beatOctave, 0, 7), n => _ = Safe(() => ShowBeatAsync(() => _beatOctave = Math.Clamp(n, 0, 7))));
         string? selected = _beatNoteId, clipId = _beatClipId;
         var delete = OutlineButton(T("음표 지우기"), () => _ = BeatEditAsync(() =>
         {
@@ -152,7 +152,7 @@ public sealed partial class MainWindow
                 var cell = GridCell(mark, $"{name} {column + 1}{(on ? " " + mark : "")}", 23,
                     picked ? "AfterTakeSelectionBrush" : on ? "AfterTakeWaveNowBrush" : black ? "AfterTakeRailBrush" : "AfterTakeWellBrush",
                     picked ? "AfterTakeInkBrush" : on ? "AfterTakePrimaryInkBrush" : "AfterTakeSoftBrush");
-                cell.IsEnabled = first is not null && pitch <= 127;
+                cell.IsEnabled = first is not null && pitch is >= 21 and <= 108;
                 int step = (first ?? 0) + column;
                 if (id is null)
                 {

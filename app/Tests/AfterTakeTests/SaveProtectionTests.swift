@@ -564,4 +564,61 @@ final class SaveProtectionTests: ProjectTestCase {
         XCTAssertNil(app2.root)
         XCTAssertEqual(try bytes(cleanBad, "marks.json"), badBytes)
     }
+
+    /// ProjectFiles.write refuses to overwrite a JSON file written with a newer schema_version, while allowing v1, unversioned, and non-JSON files.
+    func testProjectFilesWriteGuardsNewerSchemaVersion() throws {
+        let d = try makeProject("schema-guard")
+        let files = ProjectFiles(root: d)
+        let futureBytes = Data(#"{"schema_version":999,"extra":"keep"}"#.utf8)
+        try futureBytes.write(to: files.url("app.json"), options: .atomic)
+        XCTAssertFalse(files.write(Data(#"{"schema_version":1}"#.utf8), "app.json"))
+        XCTAssertEqual(try bytes(d, "app.json"), futureBytes)
+
+        let v1Bytes = Data(#"{"schema_version":1}"#.utf8)
+        try v1Bytes.write(to: files.url("app.json"), options: .atomic)
+        XCTAssertTrue(files.write(Data(#"{"schema_version":1,"ok":true}"#.utf8), "app.json"))
+
+        try Data(#"{"unversioned":true}"#.utf8).write(to: files.url("note.json"), options: .atomic)
+        XCTAssertTrue(files.write(Data(#"{"schema_version":1}"#.utf8), "note.json"))
+
+        try Data("{not json".utf8).write(to: files.url("broken.json"), options: .atomic)
+        XCTAssertTrue(files.write(Data(#"{"schema_version":1}"#.utf8), "broken.json"))
+    }
+
+    /// Quitting or closing during an active beat MIDI recording commits and persists the take before flushing.
+    func testClosingAndFlushingBeatCommitsActiveMIDIRecording() throws {
+        for mode in ["close", "flush"] {
+            let dBeat = try makeBeatFolder("beat-rec-\(mode)")
+            let app = AppModel()
+            app.undoManager = UndoManager()
+            app.open(dBeat)
+            let beat = try XCTUnwrap(app.beat)
+            beat.player.headless = true
+            beat.previewOnPick = false
+            let row = try XCTUnwrap(beat.addInstrumentTrack(createStarterClip: false))
+            XCTAssertTrue(beat.flush())
+            var take = BeatMIDITake(row: row, startBar: 0, limitBars: 4, looping: false,
+                                    stepFrames: 6000, quantize: .off, mode: .overdub)
+            take.receive(BeatMIDIEvent(channel: 0, message: .noteOn(60, 100)),
+                         port: .init(source: 1, channel: 0), step: 0)
+            take.receive(BeatMIDIEvent(channel: 0, message: .noteOff(60)),
+                         port: .init(source: 1, channel: 0), step: 4)
+            beat.midiTake = take
+            beat.midiRecordingTrackID = row
+            XCTAssertFalse(beat.isDirty)
+            XCTAssertTrue(beat.recordingBusy)
+            XCTAssertTrue(app.hasUnsavedEdits)
+
+            if mode == "close" {
+                XCTAssertTrue(beat.close())
+            } else {
+                XCTAssertTrue(app.flush())
+            }
+            XCTAssertFalse(beat.recordingBusy)
+            let saved = try XCTUnwrap(ProjectFiles(root: dBeat).read(BeatDocument.self, "beat.json"))
+            XCTAssertTrue(saved.effectiveClips.contains { $0.track_id == row && $0.notes.contains { $0.pitch == 60 } },
+                          "recorded MIDI take must be saved on \(mode)")
+            _ = app.closeProject(force: true)
+        }
+    }
 }

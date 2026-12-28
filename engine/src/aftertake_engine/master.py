@@ -567,14 +567,14 @@ def _composite(project: Project) -> tuple[np.ndarray, list[dict], np.ndarray]:
 
     def load(c: dict) -> np.ndarray:
         if c["id"] not in cache:
-            cache[c["id"]] = decode(project.root / c["file"], sr, ch)
+            cache[c["id"]] = decode(safe_project_path(project.root, c["file"], allowed_subdirs=("candidates",)), sr, ch)
         return cache[c["id"]]
 
     n = max([len(x)] + [len(load(c)) for c in members])
     y = _fit(x, n).astype(np.float64)
     for c in members:
         b = by_id.get(c.get("base") or "")
-        usable = b is not None and (project.root / b["file"]).exists()
+        usable = b is not None and safe_project_path(project.root, b["file"], allowed_subdirs=("candidates",)).exists()
         if c.get("base") and not c.get("region") and (not usable or c.get("base_file") not in (None, b["file"])):
             raise ProjectError(tr("마커 {n}의 수정본은 지금 없는(또는 다시 만든) 수정본 위에 곡 전체 길이로 만들어져서 "
                                   "그 수정만 떼어 낼 수 없어요. 다시 만들거나 다른 수정본을 선택해 주세요.",

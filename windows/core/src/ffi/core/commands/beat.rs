@@ -130,16 +130,14 @@ impl Core {
             }),
             B::BeatSetMidiNote { clip_id, track_id, note_id, pitch, step, len, vel, start_bar } => self.with_beat(|b| {
                 if !step.is_finite() || !len.is_finite() || vel.is_some_and(|v| !v.is_finite()) { return Err(invalid("MIDI note contains a non-finite number")); }
-                let note = crate::model::beat::MidiNote { id: note_id, pitch: pitch.clamp(0, 127), step: step.max(0.0), len: len.clamp(0.25, 64.0),
+                let note = crate::model::beat::MidiNote { id: note_id, pitch: pitch.clamp(21, 108), step: step.max(0.0), len: len.clamp(0.25, 64.0),
                     vel: vel.unwrap_or(0.85).clamp(0.05, 1.0), extra: Default::default() };
                 let id = b.set_midi_note(clip_id, track_id, note, start_bar)?; Ok(json!({"clip_id": id, "beat": b.doc}))
             }),
             B::BeatRemoveMidiNote { clip_id, note_id } => self.with_beat(|b| { b.remove_midi_note(&clip_id, &note_id)?; Ok(json!({"beat": b.doc})) }),
             B::BeatAuditionRow { row_id } => self.with_beat(|b| {
-                let ok = b.mixer.lock().unwrap_or_else(|e| e.into_inner()).audition(&row_id);
-                if !ok { return Err(invalid(format!("unknown BeatMixer row {row_id}"))); }
-                b.play(self.kind.clone())?;
-                Ok(json!({"row_id": row_id, "playing": true}))
+                let playing = b.audition_row(&row_id, self.kind.clone())?;
+                Ok(json!({"row_id": row_id, "playing": playing}))
             }),
             B::BeatUndo => self.with_beat(|b| Ok(json!({"changed": b.undo_once()?}))),
             B::BeatRedo => self.with_beat(|b| Ok(json!({"changed": b.redo_once()?}))),
