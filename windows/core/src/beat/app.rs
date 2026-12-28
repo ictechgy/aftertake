@@ -380,7 +380,7 @@ impl BeatApp {
         })
     }
 
-    pub fn duplicate_section(&mut self, id: &str) -> Result<String> {
+    pub fn duplicate_section(&mut self, id: &str) -> Result<(String, Vec<(String, String)>)> {
         let Some(orig_idx) = self.doc.sections.iter().position(|section| section.id == id) else {
             return Err(invalid("unknown beat section"));
         };
@@ -408,6 +408,7 @@ impl BeatApp {
                 fill.id = fid;
             }
         }
+        let mut cloned_clips: Vec<(String, String)> = Vec::new();
         self.apply_edit(None, true, |d| {
             let Some(idx) = d.sections.iter().position(|s| s.id == id) else { return };
             let orig_start = section_start_bar(&d.sections, idx);
@@ -430,6 +431,7 @@ impl BeatApp {
                         while used_clips.contains(&format!("clip-{clip_serial}")) { clip_serial += 1; }
                         let cid = format!("clip-{clip_serial}");
                         used_clips.insert(cid.clone());
+                        cloned_clips.push((c.id.clone(), cid.clone()));
                         dup.id = cid;
                         dup.start_bar += orig_bars;
                         for note in &mut dup.notes {
@@ -445,7 +447,7 @@ impl BeatApp {
                 d.clips = Some(clips);
             }
         })?;
-        Ok(new_id)
+        Ok((new_id, cloned_clips))
     }
 
     pub fn move_section(&mut self, id: &str, delta: i64) -> Result<()> {
@@ -482,7 +484,9 @@ impl BeatApp {
     }
 
     pub fn set_section(&mut self, id: &str, name: Option<String>, bars: Option<i64>, pattern_bars: Option<i64>, chords: Option<Vec<Option<String>>>) -> Result<()> {
-        if !self.doc.sections.iter().any(|section| section.id == id) { return Err(invalid("unknown beat section")); }
+        let Some(orig_idx) = self.doc.sections.iter().position(|section| section.id == id) else {
+            return Err(invalid("unknown beat section"));
+        };
         let trimmed_name = match name {
             Some(v) => {
                 let t = v.trim().to_string();
@@ -491,6 +495,18 @@ impl BeatApp {
             }
             None => None,
         };
+        if let Some(v) = bars {
+            let clamped = v.clamp(1, 64);
+            let old_bars = self.doc.sections[orig_idx].bars.max(1);
+            if clamped < old_bars {
+                let sec_start = section_start_bar(&self.doc.sections, orig_idx);
+                let new_end = sec_start + clamped;
+                let old_end = sec_start + old_bars;
+                if self.doc.clips.as_deref().unwrap_or_default().iter().any(|c| c.start_bar >= new_end && c.start_bar < old_end) {
+                    return Err(invalid("section_shrink_clips_in_removed_bars"));
+                }
+            }
+        }
         self.apply_edit(None, true, |d| {
             let Some(idx) = d.sections.iter().position(|s| s.id == id) else { return };
             if let Some(v) = trimmed_name {
@@ -504,7 +520,7 @@ impl BeatApp {
                     let sec_start = section_start_bar(&d.sections, idx);
                     let sec_end = sec_start + old_bars;
                     d.sections[idx].bars = clamped;
-                    shift_clips(&mut d.clips, sec_end, delta, sec_start);
+                    shift_clips(&mut d.clips, sec_end, delta, sec_start + clamped);
                 }
             }
             if let Some(pb) = pattern_bars {
@@ -1091,8 +1107,10 @@ mod tests {
         assert_eq!((app.doc.sections[0].pattern.bars, steps_1), (1, vec![0]));
 
         // Duplicate s0 -> unique section/fill/clip/note IDs and clip-2 shifts from 4 to 8
-        let dup_id = app.duplicate_section(&s0).unwrap();
+        let (dup_id, cloned_map) = app.duplicate_section(&s0).unwrap();
         assert_ne!(dup_id, s0);
+        assert_eq!(cloned_map.len(), 1);
+        assert_eq!(cloned_map[0].0, "clip-1");
         assert_eq!(app.doc.sections[1].id, dup_id);
         let fill_ids: BTreeSet<_> = app.doc.sections.iter().flat_map(|s| s.fills.as_deref().unwrap_or_default()).map(|f| f.id.as_str()).collect();
         assert_eq!(fill_ids.len(), 2);
@@ -1100,6 +1118,7 @@ mod tests {
         assert_eq!(clips.len(), 3);
         assert_eq!(clips.iter().find(|c| c.id == "clip-2").unwrap().start_bar, 8);
         let dup_clip = clips.iter().find(|c| c.id != "clip-1" && c.id != "clip-2").unwrap();
+        assert_eq!(dup_clip.id, cloned_map[0].1);
         assert_eq!(dup_clip.start_bar, 4);
         assert_ne!(dup_clip.notes[0].id, "note-1");
         let dup_clip_id = dup_clip.id.clone();
@@ -1150,7 +1169,78 @@ mod tests {
             extra: BTreeMap::new(),
         }).collect());
         temp2.persist().unwrap();
-        let _ = temp2.duplicate_section(&sec0).unwrap();
+        let (_, cap_cloned) = temp2.duplicate_section(&sec0).unwrap();
+        assert!(cap_cloned.is_empty());
         assert_eq!(temp2.doc.clips.as_ref().unwrap().len(), 128);
+    }
+
+    #[test]
+    fn shrinking_section_rejects_clips_in_removed_bars() {
+        let temp = TestDir::new("beat-shrink-clip-guard");
+        let dir = BeatApp::create("Shrink Guard", Some("boombap"), None, temp.path()).unwrap();
+        let mut app = BeatApp::open(&dir).unwrap();
+        let s0 = app.doc.sections[0].id.clone();
+        app.doc.sections.truncate(1);
+        app.doc.sections[0].bars = 8;
+        app.persist().unwrap();
+        let s1 = app.add_section(Some("B".into()), Some(4), None).unwrap();
+        let inst = app.add_instrument("Lead".into(), None).unwrap();
+        let note = |id: &str| MidiNote { id: id.into(), pitch: 60, step: 0.0, len: 1.0, vel: 0.8, extra: BTreeMap::new() };
+        app.set_midi_note(Some("clip-in-removed".into()), inst.clone(), note("n1"), Some(4)).unwrap();
+        app.set_midi_note(Some("clip-in-b".into()), inst.clone(), note("n2"), Some(8)).unwrap();
+
+        let undo_len = app.undo.len();
+        let err = app.set_section(&s0, Some("Renamed".into()), Some(4), None, None).unwrap_err();
+        assert!(err.to_string().contains("section_shrink_clips_in_removed_bars"));
+        assert_eq!(app.doc.sections[0].bars, 8);
+        assert_ne!(app.doc.sections[0].name, "Renamed");
+        assert_eq!(app.undo.len(), undo_len);
+
+        // Single-section song with clip at bar 4 must also refuse shrinking to 4.
+        let single_temp = TestDir::new("beat-shrink-single-guard");
+        let single_dir = BeatApp::create("Single Guard", Some("boombap"), None, single_temp.path()).unwrap();
+        let mut single = BeatApp::open(&single_dir).unwrap();
+        let only = single.doc.sections[0].id.clone();
+        single.doc.sections.truncate(1);
+        single.doc.sections[0].bars = 8;
+        single.persist().unwrap();
+        let single_inst = single.add_instrument("Keys".into(), None).unwrap();
+        single.set_midi_note(Some("clip-mid".into()), single_inst, note("n3"), Some(4)).unwrap();
+        assert!(single.set_section(&only, None, Some(4), None, None).is_err());
+        assert_eq!(single.doc.sections[0].bars, 8);
+
+        // Removing the clip in removed bars allows shrinking safely and preserves clip-in-b at bar 4.
+        app.set_midi_note(Some("clip-kept".into()), inst, note("n4"), Some(2)).unwrap();
+        app.doc.clips.as_mut().unwrap().retain(|c| c.id != "clip-in-removed");
+        app.persist().unwrap();
+        app.set_section(&s0, None, Some(4), None, None).unwrap();
+        assert_eq!(app.doc.clips.as_ref().unwrap().iter().find(|c| c.id == "clip-kept").unwrap().start_bar, 2);
+        assert_eq!(app.doc.clips.as_ref().unwrap().iter().find(|c| c.id == "clip-in-b").unwrap().start_bar, 4);
+        app.remove_section(&s1).unwrap();
+        let kept = app.doc.clips.as_ref().unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "clip-kept");
+        assert_eq!(kept[0].start_bar, 2);
+    }
+
+    #[test]
+    fn duplicate_section_returns_source_to_clone_clip_mapping() {
+        let temp = TestDir::new("beat-dup-clip-map");
+        let dir = BeatApp::create("Dup Map", Some("boombap"), None, temp.path()).unwrap();
+        let mut app = BeatApp::open(&dir).unwrap();
+        let s0 = app.doc.sections[0].id.clone();
+        app.doc.sections.truncate(1);
+        app.doc.sections[0].bars = 2;
+        app.persist().unwrap();
+        let inst = app.add_instrument("Lead".into(), None).unwrap();
+        let note = MidiNote { id: "n1".into(), pitch: 60, step: 0.0, len: 1.0, vel: 0.8, extra: BTreeMap::new() };
+        app.set_midi_note(Some("active".into()), inst, note, Some(0)).unwrap();
+
+        let (new_id, mapping) = app.duplicate_section(&s0).unwrap();
+        assert_ne!(new_id, s0);
+        assert_eq!(mapping, vec![("active".to_string(), "clip-1".to_string())]);
+        let clips = app.doc.clips.as_ref().unwrap();
+        assert_eq!(clips.iter().find(|c| c.id == "active").unwrap().start_bar, 0);
+        assert_eq!(clips.iter().find(|c| c.id == "clip-1").unwrap().start_bar, 2);
     }
 }

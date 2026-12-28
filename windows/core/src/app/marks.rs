@@ -623,9 +623,43 @@ impl SongApp {
 
     // MARK: changing a marker
 
+    pub(crate) fn note_non_drag_mark_mutation(&mut self, id: &str) {
+        if let Some(drag) = self.mark_drag_start.get_mut(id) {
+            drag.non_drag_mutated = true;
+        }
+    }
+
+    /// Validates an active drag for `id`.
+    /// - `None`: no active drag for `id`.
+    /// - `Some(true)`: active drag is valid and may write.
+    /// - `Some(false)`: active drag was invalidated (external edit, duplicate ID, unreadable marks.json,
+    ///   or concurrent timing mutation) and must ignore all writes until `end_mark_drag`.
+    fn active_drag_state(&mut self, id: &str) -> Option<bool> {
+        let drag = self.mark_drag_start.get(id)?.clone();
+        if drag.invalidated {
+            return Some(false);
+        }
+        self.reconcile_marks_from_disk();
+        let valid = !self.marks_unreadable
+            && id_counts(&self.marks).get(id) == Some(&1)
+            && self.mark_external_epoch(id) == drag.epoch_before
+            && self.mark(id).is_some();
+        if !valid {
+            if let Some(entry) = self.mark_drag_start.get_mut(id) {
+                entry.invalidated = true;
+            }
+            return Some(false);
+        }
+        Some(true)
+    }
+
     /// Changes a marker: start and end kept in order and inside the song, the word it sits on found again, the
     /// list kept in time order. A chosen card fix whose spot moved no longer matches its marker.
     pub fn update_mark(&mut self, id: &str, body: impl FnOnce(&mut Mark)) {
+        self.update_mark_inner(id, false, body);
+    }
+
+    fn update_mark_inner(&mut self, id: &str, from_drag: bool, body: impl FnOnce(&mut Mark)) {
         let Some(i) = self.marks.iter().position(|m| m.id == id) else { return };
         let old = self.marks[i].clone();
         let mut m = old.clone();
@@ -635,6 +669,14 @@ impl SongApp {
         }
         m.start = m.start.max(0.0);
         m.end = m.end.max(m.start);
+        if !from_drag {
+            if let Some(drag) = self.mark_drag_start.get_mut(id) {
+                drag.non_drag_mutated = true;
+                if (m.start - old.start).abs() > 1e-6 || (m.end - old.end).abs() > 1e-6 {
+                    drag.invalidated = true;
+                }
+            }
+        }
         m.anchor = self.anchor_for(m.start);
         m.updated = iso::now();
         let spot_changed = (m.start - old.start).abs() > 1e-6 || (m.end - old.end).abs() > 1e-6 || m.fmin != old.fmin || m.fmax != old.fmax;
@@ -657,8 +699,20 @@ impl SongApp {
 
     /// Drag on the timeline: moves a marker, keeping its length, inside the song.
     pub fn move_mark(&mut self, id: &str, raw_start: f64, deck: &mut dyn Deck) {
+        if !raw_start.is_finite() {
+            return;
+        }
+        let dragging = match self.active_drag_state(id) {
+            Some(false) => {
+                self.push_mark_to_deck(deck);
+                self.apply_band(deck);
+                return;
+            }
+            Some(true) => true,
+            None => false,
+        };
         let d = self.duration();
-        self.update_mark(id, |m| {
+        self.update_mark_inner(id, dragging, |m| {
             let len = (m.end - m.start).max(0.0);
             let max_start = if d > 0.0 { (d - len).max(0.0) } else { raw_start.max(0.0) };
             let s = raw_start.max(0.0).min(max_start);
@@ -666,42 +720,73 @@ impl SongApp {
             m.end = s + len;
         });
         self.push_mark_to_deck(deck);
+        self.apply_band(deck);
     }
 
-    /// A drag on the timeline begins: the marker's place and epoch are kept, so the whole drag is one undo step.
+    /// A drag on the timeline begins: the marker's place, epoch, and stale state are kept, so the whole drag is one undo step.
     pub fn begin_mark_drag(&mut self, id: &str) {
         if self.mark_drag_start.contains_key(id) {
             return;
         }
-        if id_counts(&self.marks).get(id) != Some(&1) {
+        self.reconcile_marks_from_disk();
+        if self.marks_unreadable || id_counts(&self.marks).get(id) != Some(&1) {
             return;
         }
-        if let Some(m) = self.mark(id) {
-            let span = (m.start, m.end, self.mark_external_epoch(id));
-            self.mark_drag_start.insert(id.to_string(), span);
+        if let Some(m) = self.mark(id).cloned() {
+            let drag = super::ActiveMarkDrag {
+                start: m.start,
+                end: m.end,
+                epoch_before: self.mark_external_epoch(id),
+                was_stale: self.stale_chosen_marks.contains(id),
+                orig_chosen: m.chosen_candidate_id,
+                orig_fmin: m.fmin,
+                orig_fmax: m.fmax,
+                orig_chain: m.chain,
+                orig_harmonics: m.harmonics,
+                orig_stem: m.stem,
+                non_drag_mutated: false,
+                invalidated: false,
+            };
+            self.mark_drag_start.insert(id.to_string(), drag);
         }
     }
 
-    /// The drag ended: one "마커 이동" step back to where it began (none if it did not move or changed externally).
+    /// The drag ended: one "마커 이동" step back to where it began (none if it did not move, was cancelled, or changed externally).
     pub fn end_mark_drag(&mut self, id: &str) {
-        let Some((start, end, epoch_before)) = self.mark_drag_start.remove(id) else { return };
+        let Some(drag) = self.mark_drag_start.remove(id) else { return };
         self.reconcile_marks_from_disk();
-        if id_counts(&self.marks).get(id) != Some(&1) || self.mark_external_epoch(id) != epoch_before {
+        if drag.invalidated
+            || self.marks_unreadable
+            || id_counts(&self.marks).get(id) != Some(&1)
+            || self.mark_external_epoch(id) != drag.epoch_before
+        {
             return;
         }
         let Some(cur) = self.mark(id).cloned() else { return };
-        if (cur.start - start).abs() <= 1e-6 && (cur.end - end).abs() <= 1e-6 {
+        if (cur.start - drag.start).abs() <= 1e-6 && (cur.end - drag.end).abs() <= 1e-6 {
+            if !drag.was_stale
+                && !drag.non_drag_mutated
+                && cur.chosen_candidate_id == drag.orig_chosen
+                && cur.fmin == drag.orig_fmin
+                && cur.fmax == drag.orig_fmax
+                && cur.chain == drag.orig_chain
+                && cur.harmonics == drag.orig_harmonics
+                && cur.stem == drag.orig_stem
+                && self.stale_chosen_marks.remove(id)
+            {
+                self.after_marks_changed();
+            }
             return;
         }
         self.register_field_undo(
             "마커 이동",
             Step::Timing {
                 id: id.to_string(),
-                start,
-                end,
+                start: drag.start,
+                end: drag.end,
                 expected_start: cur.start,
                 expected_end: cur.end,
-                expected_epoch: epoch_before,
+                expected_epoch: drag.epoch_before,
             },
         );
     }
@@ -731,6 +816,10 @@ impl SongApp {
         expected: Option<(f64, f64, u64)>,
         deck: &mut dyn Deck,
     ) {
+        if !start.is_finite() || !end.is_finite() {
+            return;
+        }
+        let mut dragging = false;
         let (cur, epoch_before) = if let Some((exp_s, exp_e, exp_epoch)) = expected {
             let Some(m) = self.can_replay_mark(id, exp_epoch) else {
                 self.push_mark_to_deck(deck);
@@ -744,6 +833,15 @@ impl SongApp {
             }
             (m, exp_epoch)
         } else {
+            dragging = match self.active_drag_state(id) {
+                Some(false) => {
+                    self.push_mark_to_deck(deck);
+                    self.apply_band(deck);
+                    return;
+                }
+                Some(true) => true,
+                None => false,
+            };
             if id_counts(&self.marks).get(id) != Some(&1) {
                 self.push_mark_to_deck(deck);
                 self.apply_band(deck);
@@ -760,7 +858,6 @@ impl SongApp {
         if target_end < target_start {
             std::mem::swap(&mut target_start, &mut target_end);
         }
-        let dragging = expected.is_none() && self.mark_drag_start.contains_key(id);
         let d = self.duration();
         if dragging && d > 0.0 {
             target_start = target_start.clamp(0.0, d);
@@ -769,7 +866,7 @@ impl SongApp {
             target_start = target_start.max(0.0);
             target_end = target_end.max(target_start);
         }
-        self.update_mark(id, |m| {
+        self.update_mark_inner(id, dragging, |m| {
             m.start = target_start;
             m.end = target_end;
         });
@@ -1519,6 +1616,7 @@ impl SongApp {
             // choosing its own card fix again does not clear stale; any other choice clears it
             if chosen.as_deref() != Some(format!("cards-{id}").as_str()) {
                 self.stale_chosen_marks.remove(id);
+                self.note_non_drag_mark_mutation(id);
             }
             return;
         }
@@ -1541,6 +1639,7 @@ impl SongApp {
         if new_chosen.as_deref() != Some(format!("cards-{id}").as_str()) {
             self.stale_chosen_marks.remove(id);
         }
+        self.note_non_drag_mark_mutation(id);
         if let Some(t) = toast {
             self.say(t);
         }
@@ -2490,11 +2589,13 @@ impl SongApp {
         }
         if ok && output.contains("모두 꺼서") {
             self.stale_chosen_marks.remove(mark_id);
+            self.note_non_drag_mark_mutation(mark_id);
             self.reload("candidates.json", deck);
             self.retry_pending_unarchives();
             self.say_key("이펙트를 모두 꺼서 이펙트 수정본을 지웠어요");
         } else if ok {
             self.stale_chosen_marks.remove(mark_id);
+            self.note_non_drag_mark_mutation(mark_id);
             self.reload("candidates.json", deck);
             self.retry_pending_unarchives();
             if let Some(c) = self.card_candidate(mark_id).cloned() {
@@ -2590,11 +2691,11 @@ impl SongApp {
     }
 
     /// 박자·마디 분석: asks for the engine's `beats` command (`tempo.json`).
-    pub fn analyze_beats(&mut self, force: bool) {
+    pub fn analyze_beats(&mut self, force: bool) -> bool {
         if self.analyzing_beats {
-            return;
+            return false;
         }
-        let Some(root) = self.root.clone() else { return };
+        let Some(root) = self.root.clone() else { return false };
         self.analyzing_beats = true;
         self.say_key("박자·마디 분석 중…");
         let mut args = vec!["beats".into(), root.to_string_lossy().into_owned()];
@@ -2602,6 +2703,7 @@ impl SongApp {
             args.push("--force".into());
         }
         self.engine_requests.push(EngineRequest::Beats { args });
+        true
     }
 
     /// Beat/bar analysis ended (`cancelled` when the person stopped it).

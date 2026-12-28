@@ -626,10 +626,7 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             app.run_checkup();
             json!({})
         }
-        C::AnalyzeBeats { force } => {
-            app.analyze_beats(force);
-            json!({})
-        }
+        C::AnalyzeBeats { force } => json!({"started": app.analyze_beats(force)}),
         C::AcceptFinding { id, note } => json!({"mark_id": app.accept_finding(&id, note.as_deref(), deck)}),
         C::DismissFinding { id } => {
             app.try_dismiss_finding(&id)?;

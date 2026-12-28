@@ -122,7 +122,12 @@ impl Core {
             }),
             B::BeatRemoveSection { id } => self.with_beat(|b| { b.remove_section(&id)?; Ok(json!({"beat": b.doc})) }),
             B::BeatDuplicateSection { id } => self.with_beat(|b| {
-                let id = b.duplicate_section(&id)?; Ok(json!({"id": id, "beat": b.doc}))
+                let (new_id, cloned_clips) = b.duplicate_section(&id)?;
+                let clip_map: serde_json::Map<String, Value> = cloned_clips
+                    .into_iter()
+                    .map(|(src, dst)| (src, json!(dst)))
+                    .collect();
+                Ok(json!({"id": new_id, "cloned_clips": clip_map, "beat": b.doc}))
             }),
             B::BeatMoveSection { id, delta } => self.with_beat(|b| {
                 b.move_section(&id, delta)?; Ok(json!({"beat": b.doc}))

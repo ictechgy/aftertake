@@ -367,7 +367,7 @@ impl Core {
             (generation, pre_reserved, run_result, own_reserved)
         };
         let pre_jobs = self.spawn_reserved(generation, pre_reserved);
-        let own_jobs = self.spawn_reserved(generation, own_reserved);
+        let (own_jobs, own_errors) = self.spawn_reserved_detailed(generation, own_reserved);
         self.drain_loads();
         self.sync_link();
         let mut reply = run_result?;
@@ -379,6 +379,12 @@ impl Core {
             }
             if all_jobs.len() > 1 || (own_jobs.is_empty() && !all_jobs.is_empty()) {
                 map.entry("jobs").or_insert_with(|| json!(all_jobs));
+            }
+            if own_jobs.is_empty() && !own_errors.is_empty() {
+                if map.contains_key("started") {
+                    map.insert("started".into(), json!(false));
+                }
+                map.entry("launch_error").or_insert_with(|| super::error_value(&own_errors[0]));
             }
         }
         Ok(reply)

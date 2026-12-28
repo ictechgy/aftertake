@@ -175,6 +175,24 @@ pub(crate) struct SpareListen {
     pub focus: bool,
 }
 
+/// Snapshot of a marker when a timeline drag began, so the whole drag collapses into one undo step,
+/// ignores writes after external/concurrent timing edits, and restores non-stale status on cancel.
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveMarkDrag {
+    pub start: f64,
+    pub end: f64,
+    pub epoch_before: u64,
+    pub was_stale: bool,
+    pub orig_chosen: Option<String>,
+    pub orig_fmin: Option<f64>,
+    pub orig_fmax: Option<f64>,
+    pub orig_chain: Option<Vec<crate::model::ChainCard>>,
+    pub orig_harmonics: Option<String>,
+    pub orig_stem: Option<String>,
+    pub non_drag_mutated: bool,
+    pub invalidated: bool,
+}
+
 /// The song screen: one song open at most, its markers, fixed versions and what the person is doing with them.
 #[derive(Debug)]
 pub struct SongApp {
@@ -293,7 +311,7 @@ pub struct SongApp {
     /// The person's words for the texts written into memos (`easy::note_keys`), by catalogue key.
     pub(crate) note_words: BTreeMap<String, String>,
     /// A marker being dragged on the timeline: where it was when the drag began and its external epoch (one undo step per drag).
-    pub(crate) mark_drag_start: BTreeMap<String, (f64, f64, u64)>,
+    pub(crate) mark_drag_start: BTreeMap<String, ActiveMarkDrag>,
     /// Incremented per mark ID whenever an external disk read changes that mark's content or multiplicity.
     pub(crate) mark_external_epoch: BTreeMap<String, u64>,
     /// Marks removed by reconciliation before playback cleanup has run on a `Deck`.
@@ -1370,6 +1388,9 @@ impl SongApp {
             }
         }
         for id in changed_ids {
+            if let Some(drag) = self.mark_drag_start.get_mut(&id) {
+                drag.invalidated = true;
+            }
             let entry = self.mark_external_epoch.entry(id).or_insert(0);
             *entry = entry.wrapping_add(1);
         }

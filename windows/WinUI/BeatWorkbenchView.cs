@@ -81,6 +81,7 @@ public sealed partial class MainWindow
 
     private async Task CreateBeatAsync()
     {
+        if (_importJob != null || _opening) return;
         var notice = new ContentDialog
         {
             Title = T("비트 만들기 (베타)"),
@@ -112,7 +113,7 @@ public sealed partial class MainWindow
         };
         title.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(title.Text);
         dialog.Opened += (_, _) => title.Focus(FocusState.Programmatic);
-        if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
+        if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary || _importJob != null || _opening || _disposed) return;
         JsonObject created = _core.CreateBeat(title.Text.Trim(), templates[Math.Max(0, template.SelectedIndex)]);
         string? dir = created["dir"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(dir)) throw new CoreException("internal", "The core did not return the new project folder.");
@@ -256,20 +257,44 @@ public sealed partial class MainWindow
     private static StackPanel Field(string name, FrameworkElement control) => Row(6, Label(name, 12, color: "AfterTakeSubBrush"), control);
 
     /// <summary>A number that is put into the beat as soon as it is entered.</summary>
-    private NumberBox Number(string name, double low, double high, double step, double value, Action<double> set)
+    private NumberBox Number(string name, double low, double high, double step, double value, Action<double> set,
+        Func<CoreException, bool>? onRefused = null)
     {
         var box = new NumberBox { Minimum = low, Maximum = high, SmallChange = step, Value = value, Width = 92,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(box, name);
         int opened = _projectVersion;
-        box.ValueChanged += (sender, e) =>
+        box.ValueChanged += async (sender, e) =>
         {
             if (opened != _projectVersion) return;
+            if (_blockingCommand || _disposed) { sender.Value = value; return; }
             if (!double.IsFinite(e.NewValue)) sender.Value = value;   // emptied: what was there
             else if (Math.Abs(e.NewValue - value) > 1e-9)
             {
-                value = e.NewValue;
-                _ = BeatEditAsync(() => set(value));
+                double prev = value;
+                double next = e.NewValue;
+                value = next;
+                try
+                {
+                    await ChangeSong(() => set(next));
+                }
+                catch (CoreException ex)
+                {
+                    value = prev;
+                    if (opened == _projectVersion) sender.Value = prev;
+                    await RefreshStateAsync();
+                    if (onRefused?.Invoke(ex) == true) return;
+                    _status = EngineJobs.ErrorMessage(ex);
+                    await Alert("AfterTake", _status);
+                }
+                catch (Exception ex)
+                {
+                    value = prev;
+                    if (opened == _projectVersion) sender.Value = prev;
+                    App.LogCrash("MainWindow.Number", ex, ex.Message);
+                    _status = EngineJobs.ErrorMessage(ex);
+                    await Alert("AfterTake", _status);
+                }
             }
         };
         return box;
@@ -395,7 +420,7 @@ public sealed partial class MainWindow
             up.IsEnabled = idx > 0;
             var down = MenuItem(T("아래로 이동"), () => ChangeSong(() => _core.BeatMoveSection(id, 1)));
             down.IsEnabled = idx < sections.Length - 1;
-            var dup = MenuItem(T("구간 복제"), () => ChangeSong(() => ChooseSection(_core.BeatDuplicateSection(id)["id"]?.GetValue<string>(), 0)));
+            var dup = MenuItem(T("구간 복제"), () => ChangeSong(() => SelectDuplicatedSection(_core.BeatDuplicateSection(id))));
             dup.IsEnabled = sections.Length < 32;
             var remove = MenuItem(T("구간 삭제"), () => ChangeSong(() => _core.BeatRemoveSection(id)));
             remove.IsEnabled = sections.Length > 1;
@@ -414,6 +439,41 @@ public sealed partial class MainWindow
                 ChooseSection(_core.BeatAddSection(T(name), 4, "boombap")["id"]?.GetValue<string>(), 0))));
         panel.Children.Add(MenuButton(T("구간 추가"), menu));
         return panel;
+    }
+
+    private void SelectDuplicatedSection(JsonObject reply)
+    {
+        string? newId = reply["id"]?.GetValue<string>();
+        var clonedMap = reply["cloned_clips"] as JsonObject;
+        string? nextClipId = null;
+        if (_beatClipId is string curClip && clonedMap?[curClip]?.GetValue<string>() is string mapped)
+            nextClipId = mapped;
+        else if (_beatNewClipTrack is string newTrack && reply["beat"] is JsonObject updatedBeat && clonedMap is not null)
+        {
+            var clonedIds = clonedMap.Select(kv => kv.Value?.GetValue<string>()).Where(v => v is not null).ToHashSet();
+            nextClipId = Clips(updatedBeat).FirstOrDefault(c => clonedIds.Contains(c["id"]?.GetValue<string>()) && c["track_id"]?.GetValue<string>() == newTrack)?["id"]?.GetValue<string>();
+        }
+        if (nextClipId is null && clonedMap is not null)
+            nextClipId = clonedMap.Select(kv => kv.Value?.GetValue<string>()).FirstOrDefault(v => !string.IsNullOrEmpty(v));
+
+        int targetBar = 0;
+        if (nextClipId is not null && reply["beat"] is JsonObject beatAfter && newId is not null)
+        {
+            var sections = SectionBars(beatAfter);
+            var newSec = Sections(beatAfter).FirstOrDefault(s => s["id"]?.GetValue<string>() == newId);
+            var clonedClip = Clips(beatAfter).FirstOrDefault(c => c["id"]?.GetValue<string>() == nextClipId);
+            if (newSec is not null && clonedClip is not null && BeatGrid.SectionStart(sections, newId) is int newStart)
+            {
+                int rel = Span(clonedClip).Start - newStart;
+                if (rel >= 0 && rel < BarsOf(newSec)) targetBar = rel;
+            }
+        }
+        ChooseSection(newId, targetBar);
+        if (nextClipId is not null)
+        {
+            _beatClipId = nextClipId;
+            _beatNewClipTrack = null;
+        }
     }
 
     private void ChooseSection(string? id, int bar)
@@ -462,12 +522,19 @@ public sealed partial class MainWindow
         }
         nameBox.LostFocus += (_, _) => SaveName();
         nameBox.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; SaveName(); } };
-        var barsBox = Number(T("마디 수 바꾸기"), 1, 64, 1, bars, v => _core.BeatSetSection(sectionId, bars: (long)Math.Round(v)));
+        var barsBox = Number(T("마디 수 바꾸기"), 1, 64, 1, bars, v => _core.BeatSetSection(sectionId, bars: (long)Math.Round(v)), ex =>
+        {
+            if (ex.Code != "invalid_argument" || !ex.Message.Contains("section_shrink_clips_in_removed_bars", StringComparison.Ordinal))
+                return false;
+            Notify(T("줄어드는 마디에 MIDI 클립이 있어 마디 수를 줄일 수 없어요. 해당 마디의 클립을 먼저 옮기거나 지워 주세요."),
+                T("마디 수 바꾸기"), InfoBarSeverity.Warning);
+            return true;
+        });
         var moveUp = SymbolButton("\uE74A", T("위로 이동"), () => _ = BeatEditAsync(() => _core.BeatMoveSection(sectionId, -1)));
         moveUp.IsEnabled = secIdx > 0;
         var moveDown = SymbolButton("\uE74B", T("아래로 이동"), () => _ = BeatEditAsync(() => _core.BeatMoveSection(sectionId, 1)));
         moveDown.IsEnabled = secIdx >= 0 && secIdx < allSections.Length - 1;
-        var duplicate = SymbolButton("\uE8C8", T("구간 복제"), () => _ = BeatEditAsync(() => ChooseSection(_core.BeatDuplicateSection(sectionId)["id"]?.GetValue<string>(), 0)));
+        var duplicate = SymbolButton("\uE8C8", T("구간 복제"), () => _ = BeatEditAsync(() => SelectDuplicatedSection(_core.BeatDuplicateSection(sectionId))));
         duplicate.IsEnabled = allSections.Length < 32;
         panel.Children.Add(Horizontal(Row(8, nameBox, Field(T("마디"), barsBox), moveUp, moveDown, duplicate, before, bar, after)));
 

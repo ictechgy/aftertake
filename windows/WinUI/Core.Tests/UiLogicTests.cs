@@ -168,11 +168,14 @@ internal static partial class Program
         static double X(double t) => t * 100;
         var marks = new[]
         {
-            new TimelineMath.MarkHitBox("pt", 1.0, 1.0, 100, 124),
-            new TimelineMath.MarkHitBox("range", 2.0, 4.0, 200, 230),
-            new TimelineMath.MarkHitBox("narrow", 5.0, 5.08, 500, 524),
+            new TimelineMath.MarkHitBox("pt", 1.0, 1.0, 100, 124, true),
+            new TimelineMath.MarkHitBox("shortPt", 1.5, 1.5003, 150, 174, true),
+            new TimelineMath.MarkHitBox("range", 2.0, 4.0, 200, 230, false),
+            new TimelineMath.MarkHitBox("narrow", 5.0, 5.08, 500, 524, false),
         };
         Check(TimelineMath.HitMarkEdge(marks, 118, true, false, X) == ("pt", 0), "point flag hits body");
+        Check(TimelineMath.HitMarkEdge(marks, 150, true, false, X) == ("shortPt", 0), "0.0003s point marker flag start hits body");
+        Check(TimelineMath.HitMarkEdge(marks, 152, false, true, X) == ("shortPt", 0), "0.0003s point marker scrolled body hits body");
         Check(TimelineMath.HitMarkEdge(marks, 201, true, false, X) == ("range", -1), "range start edge hits -1");
         Check(TimelineMath.HitMarkEdge(marks, 399, true, false, X) == ("range", 1), "range end edge hits +1");
         Check(TimelineMath.HitMarkEdge(marks, 300, true, false, X) == ("range", 0), "range interior hits body");
@@ -182,8 +185,8 @@ internal static partial class Program
 
         var overlap = new[]
         {
-            new TimelineMath.MarkHitBox("back", 2.0, 4.0, 200, 230),
-            new TimelineMath.MarkHitBox("front", 2.0, 4.0, 200, 230),
+            new TimelineMath.MarkHitBox("back", 2.0, 4.0, 200, 230, false),
+            new TimelineMath.MarkHitBox("front", 2.0, 4.0, 200, 230, false),
         };
         Check(TimelineMath.HitMarkEdge(overlap, 399, true, false, X) == ("front", 1), "selected mark last in draw order wins");
 

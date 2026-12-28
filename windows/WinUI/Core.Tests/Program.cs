@@ -887,6 +887,13 @@ internal static partial class Program
             Check(!string.IsNullOrEmpty(second) && Clip()["start_bar"]!.GetValue<int>() == 5 && Clip()["notes"]![0]!["step"]!.GetValue<double>() == 3, "a new clip begins where its first note was put");
             core.BeatSetMidiNote("clip-new", lead, "note-2", 62, 5, 2, startBar: 0);
             Check(Clip()["start_bar"]!.GetValue<int>() == 5 && Clip()["notes"]!.AsArray().Count == 2, "a clip that is there stays where it is");
+            JsonObject dupWithClip = core.BeatDuplicateSection(second);
+            string? mappedClipId = dupWithClip["cloned_clips"]?["clip-new"]?.GetValue<string>();
+            Check(!string.IsNullOrEmpty(mappedClipId) && mappedClipId != "clip-new"
+                  && dupWithClip["beat"]?["clips"]?.AsArray().Any(c => c?["id"]?.GetValue<string>() == mappedClipId) == true,
+                  "BeatDuplicateSection returns cloned_clips map pointing to fresh clip id");
+            try { core.BeatSetSection(second, bars: 1); Check(false, "shrinking a section over a clip is refused"); }
+            catch (CoreException e) { Check(e.Code == "invalid_argument", "shrinking a section over a clip is refused"); }
             try { core.BeatSetMidiNote("clip-out", lead, "note-3", 60, 0, 1, startBar: 4000); Check(false, "a clip outside the song is refused"); }
             catch (CoreException e) { Check(e.Code == "invalid_argument", "a clip outside the song is refused"); }
             core.BeatTogglePlay();

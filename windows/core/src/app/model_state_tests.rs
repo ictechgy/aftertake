@@ -2314,6 +2314,149 @@ fn mark_edge_drag_collapses_into_one_undo_step_and_cancel_leaves_none() {
 }
 
 #[test]
+fn mark_drag_ignores_writes_after_external_edit_on_release_cancel_and_move() {
+    let write_ext = |d: &Project, start: f64, end: f64| {
+        let mut disk = saved_marks(d);
+        let ext = disk.marks.iter_mut().find(|m| m.id == "m1").unwrap();
+        ext.start = start;
+        ext.end = end;
+        d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+    };
+
+    // 1. Polled external edit + Release SetMarkTiming
+    let d1 = make_project("drag-ext-polled-release");
+    write_marks5(&d1, &[("m1", 0.4, 0.8, "open", None)]);
+    let mut m1 = Model::new();
+    m1.open(&d1);
+    m1.app.begin_mark_drag("m1");
+    m1.app.set_mark_timing("m1", 0.3, 0.8, &mut m1.deck);
+    write_ext(&d1, 0.75, 0.95);
+    m1.poll();
+    m1.app.set_mark_timing("m1", 0.2, 0.8, &mut m1.deck);
+    m1.app.end_mark_drag("m1");
+    assert!(!m1.app.can_undo());
+    close(m1.app.mark("m1").unwrap().start, 0.75, 1e-6);
+    close(m1.app.mark("m1").unwrap().end, 0.95, 1e-6);
+    close(saved_marks(&d1).marks[0].start, 0.75, 1e-6);
+    close(saved_marks(&d1).marks[0].end, 0.95, 1e-6);
+
+    // 2. Polled external edit + Cancel restore SetMarkTiming
+    let d2 = make_project("drag-ext-polled-cancel");
+    write_marks5(&d2, &[("m1", 0.4, 0.8, "open", None)]);
+    let mut m2 = Model::new();
+    m2.open(&d2);
+    m2.app.begin_mark_drag("m1");
+    m2.app.set_mark_timing("m1", 0.3, 0.8, &mut m2.deck);
+    write_ext(&d2, 0.75, 0.95);
+    m2.poll();
+    m2.app.set_mark_timing("m1", 0.4, 0.8, &mut m2.deck);
+    m2.app.end_mark_drag("m1");
+    assert!(!m2.app.can_undo());
+    close(m2.app.mark("m1").unwrap().start, 0.75, 1e-6);
+    close(saved_marks(&d2).marks[0].start, 0.75, 1e-6);
+
+    // 3. Polled external edit + MoveMark
+    let d3 = make_project("drag-ext-polled-move");
+    write_marks5(&d3, &[("m1", 0.4, 0.8, "open", None)]);
+    let mut m3 = Model::new();
+    m3.open(&d3);
+    m3.app.begin_mark_drag("m1");
+    m3.app.move_mark("m1", 0.3, &mut m3.deck);
+    write_ext(&d3, 0.75, 0.95);
+    m3.poll();
+    m3.app.move_mark("m1", 0.2, &mut m3.deck);
+    m3.app.end_mark_drag("m1");
+    assert!(!m3.app.can_undo());
+    close(m3.app.mark("m1").unwrap().start, 0.75, 1e-6);
+    close(saved_marks(&d3).marks[0].start, 0.75, 1e-6);
+
+    // 4. Unpolled external edit + SetMarkTiming and MoveMark
+    let d4 = make_project("drag-ext-unpolled");
+    write_marks5(&d4, &[("m1", 0.4, 0.8, "open", None)]);
+    let mut m4 = Model::new();
+    m4.open(&d4);
+    m4.app.begin_mark_drag("m1");
+    m4.app.set_mark_timing("m1", 0.3, 0.8, &mut m4.deck);
+    write_ext(&d4, 0.75, 0.95);
+    m4.app.set_mark_timing("m1", 0.2, 0.8, &mut m4.deck);
+    m4.app.move_mark("m1", 0.1, &mut m4.deck);
+    m4.app.end_mark_drag("m1");
+    assert!(!m4.app.can_undo());
+    close(m4.app.mark("m1").unwrap().start, 0.75, 1e-6);
+    close(saved_marks(&d4).marks[0].start, 0.75, 1e-6);
+
+    // 5. Duplicate mark ID appearing during drag invalidates writes and undo
+    let d5 = make_project("drag-ext-dup-id");
+    write_marks5(&d5, &[("m1", 0.4, 0.8, "open", None)]);
+    let mut m5 = Model::new();
+    m5.open(&d5);
+    m5.app.begin_mark_drag("m1");
+    let mut dup_disk = saved_marks(&d5);
+    let mut copy = dup_disk.marks[0].clone();
+    copy.start = 0.7;
+    copy.end = 0.9;
+    dup_disk.marks.push(copy);
+    d5.write("marks.json", &serde_json::to_string(&dup_disk).unwrap());
+    m5.app.set_mark_timing("m1", 0.1, 0.3, &mut m5.deck);
+    m5.app.move_mark("m1", 0.15, &mut m5.deck);
+    m5.app.end_mark_drag("m1");
+    assert!(!m5.app.can_undo());
+    assert_eq!(saved_marks(&d5).marks.len(), 2);
+}
+
+#[test]
+fn mark_drag_cancel_restores_non_stale_card_fix_without_clearing_preexisting_stale() {
+    let mark = r#"{"id":"m1","start":0.4,"end":0.8,"fmin":800,"fmax":2500,"stem":"vocals","harmonics":"partials","kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"resolved","chosen_candidate_id":"cards-m1","created":"","updated":""}"#;
+    let record = r#","rendered_mark":{"start":0.4,"end":0.8,"fmin":800.0,"fmax":2500.0,"stem":"vocals","harmonics":"partials"}"#;
+
+    // Normal chosen cards-m1 WAV: drag then cancel restores non-stale state.
+    let d = make_project("drag-cancel-non-stale");
+    write_rendered_card(&d, mark, record, "[0.2,0.9]");
+    let mut model = Model::new();
+    model.open(&d);
+    assert!(model.app.stale_chosen_marks().is_empty());
+    model.app.begin_mark_drag("m1");
+    model.app.set_mark_timing("m1", 0.3, 0.8, &mut model.deck);
+    assert!(model.app.stale_chosen_marks().contains("m1"));
+    model.app.set_mark_timing("m1", 0.4, 0.8, &mut model.deck);
+    model.app.end_mark_drag("m1");
+    assert!(!model.app.can_undo());
+    assert!(model.app.stale_chosen_marks().is_empty());
+
+    // Pre-existing stale mark: drag then cancel must keep it stale.
+    model.app.stale_chosen_marks.insert("m1".into());
+    model.app.begin_mark_drag("m1");
+    model.app.set_mark_timing("m1", 0.3, 0.8, &mut model.deck);
+    model.app.set_mark_timing("m1", 0.4, 0.8, &mut model.deck);
+    model.app.end_mark_drag("m1");
+    assert!(model.app.stale_chosen_marks().contains("m1"));
+
+    // Non-drag mutation mid-drag: drag then cancel must keep it stale.
+    let d2 = make_project("drag-cancel-mid-mutation");
+    write_rendered_card(&d2, mark, record, "[0.2,0.9]");
+    let mut m2 = Model::new();
+    m2.open(&d2);
+    assert!(m2.app.stale_chosen_marks().is_empty());
+    m2.app.begin_mark_drag("m1");
+    m2.app.set_mark_timing("m1", 0.3, 0.8, &mut m2.deck);
+    m2.app.update_mark("m1", |m| m.fmax = Some(2600.0));
+    m2.app.set_mark_timing("m1", 0.4, 0.8, &mut m2.deck);
+    m2.app.end_mark_drag("m1");
+    assert!(m2.app.stale_chosen_marks().contains("m1"));
+
+    // Committed drag (timing changed): remains stale with one undo step.
+    let d3 = make_project("drag-commit-stale");
+    write_rendered_card(&d3, mark, record, "[0.2,0.9]");
+    let mut m3 = Model::new();
+    m3.open(&d3);
+    m3.app.begin_mark_drag("m1");
+    m3.app.set_mark_timing("m1", 0.3, 0.8, &mut m3.deck);
+    m3.app.end_mark_drag("m1");
+    assert!(m3.app.can_undo());
+    assert!(m3.app.stale_chosen_marks().contains("m1"));
+}
+
+#[test]
 fn ai_import_undo_preserves_externally_replaced_marker_with_same_id() {
     let d = make_project("r4-p1-03-ai-undo");
     write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None)]);

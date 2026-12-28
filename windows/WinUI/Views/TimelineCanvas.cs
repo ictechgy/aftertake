@@ -97,7 +97,7 @@ internal sealed class TimelineCanvas
     private static D2DColor Faded(D2DColor color, byte alpha) => D2DColor.FromArgb(alpha, color.R, color.G, color.B);
 
     /// <summary>A marker as it is drawn; no band is a <see cref="High"/> of 0. One made from a note has its part and pitch.</summary>
-    private readonly record struct Marker(string Id, int Number, double Start, double End, bool Done, bool Choose, double Low, double High, string Name, string? Part, int? Pitch);
+    private readonly record struct Marker(string Id, int Number, double Start, double End, bool IsPoint, bool Done, bool Choose, double Low, double High, string Name, string? Part, int? Pitch);
 
     /// <summary>One of the open marker's fixes: where it plays, and the stretch of the song it is a version of.</summary>
     private sealed record Take(string Id, string Name, string? Sub, int Number, int? Key, int? Slot, string? File, bool Loaded, bool Reading, bool Chosen, double Start, double End,
@@ -130,9 +130,11 @@ internal sealed class TimelineCanvas
             Marks = state.At("marks").Items().OfType<JsonObject>().Select(m =>
             {
                 double start = m["start"].Number() ?? 0;
+                double end = m["end"].Number() ?? start;
+                bool isPoint = m["is_point"] is not null ? m["is_point"].Yes() : end - start < 0.0005;
                 var band = m["band"].Span();
                 bool done = m["status"].Word() == "resolved";
-                return new Marker(m["id"].Word() ?? "", (int)(m["number"].Number() ?? 0), start, m["end"].Number() ?? start, done, !done && m["fixes"].Number() > 0,
+                return new Marker(m["id"].Word() ?? "", (int)(m["number"].Number() ?? 0), start, end, isPoint, done, !done && m["fixes"].Number() > 0,
                     band?.Start ?? 0, band?.End ?? 0, Strings.Render(m["kind_label"]) ?? "", m["pitch_part"].Word(), (int?)m["pitch"].Number());
             }).ToArray();
             Selected = state.At("selected_mark").Word();
@@ -873,7 +875,7 @@ internal sealed class TimelineCanvas
             Marker mark = Shown(rawMark);
             bool open = mark.Id == scene.Selected;
             if (pinned) Fill(mark.Start, mark.End, top, bottom, p.Wash(mark));
-            else if (open && mark.End > mark.Start)
+            else if (open && !mark.IsPoint)
             {
                 LaneRect clear = lanes.Spectrum;
                 Fill(mark.Start, mark.End, top, clear.Shown ? Math.Min(clear.Y, bottom) : bottom, p.Wash(mark));
@@ -883,8 +885,8 @@ internal sealed class TimelineCanvas
                     foreach (double edge in new[] { mark.Start, mark.End }) Edge(edge, clear.Y, clear.Bottom, Faded(p.Ink, 140), 1);
                 }
             }
-            if (pinned || mark.End <= mark.Start || !open) Edge(mark.Start, top, bottom, pinned ? p.Tone(mark) : Faded(p.Tone(mark), open ? (byte)230 : (byte)90), open ? 2 : pinned ? 1.1f : 1);
-            if (pinned && mark.End > mark.Start) Edge(mark.End, top, bottom, open ? p.Tone(mark) : Faded(p.Tone(mark), 160), open ? 2 : 1.1f);
+            if (pinned || mark.IsPoint || !open) Edge(mark.Start, top, bottom, pinned ? p.Tone(mark) : Faded(p.Tone(mark), open ? (byte)230 : (byte)90), open ? 2 : pinned ? 1.1f : 1);
+            if (pinned && !mark.IsPoint) Edge(mark.End, top, bottom, open ? p.Tone(mark) : Faded(p.Tone(mark), 160), open ? 2 : 1.1f);
             if (mark.High > 0) Band(mark.Start, mark.End, mark.Low, mark.High, p.Tone(mark), open ? 2.4f : 1.4f);
         }
 
@@ -930,13 +932,13 @@ internal sealed class TimelineCanvas
             if (i == front) continue;
             Marker m = Shown(marks[i]);
             Rect flag = FlagRect(marks, i, w, lanes).Flag;
-            list.Add(new TimelineMath.MarkHitBox(m.Id, m.Start, m.End, flag.X, flag.X + flag.Width));
+            list.Add(new TimelineMath.MarkHitBox(m.Id, m.Start, m.End, flag.X, flag.X + flag.Width, m.IsPoint));
         }
         if (front >= 0)
         {
             Marker m = Shown(marks[front]);
             Rect flag = FlagRect(marks, front, w, lanes).Flag;
-            list.Add(new TimelineMath.MarkHitBox(m.Id, m.Start, m.End, flag.X, flag.X + flag.Width));
+            list.Add(new TimelineMath.MarkHitBox(m.Id, m.Start, m.End, flag.X, flag.X + flag.Width, m.IsPoint));
         }
         return list.ToArray();
     }

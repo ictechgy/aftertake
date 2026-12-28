@@ -81,7 +81,7 @@ public sealed partial class MainWindow
         {
             case WorkbenchView.Library: ShowLibrary(); break;
             case WorkbenchView.Beat: ResetBeatShell(); ShowBeatWorkbench(); break;
-            case WorkbenchView.Song: ResetSongShell(preserveJobs: true); ShowWorkbench(); break;
+            case WorkbenchView.Song: _timeline.CancelDrag(); ResetSongShell(preserveJobs: true); ShowWorkbench(); break;
         }
         if (_availableUpdate != null) SetAvailableUpdate(_availableUpdate);
         if (_tour.IsOpen) DrawTour();
@@ -341,6 +341,8 @@ public sealed partial class MainWindow
                 bool hasLyrics = _state?["folds"]?["has_lyrics"]?.GetValue<bool>() == true;
                 double lyricsOffset = _state?["lyrics_offset"]?.GetValue<double>() ?? 0;
                 var lyricsSub = new MenuFlyoutSubItem { Text = T("가사"), IsEnabled = hasLyrics };
+                lyricsSub.Items.Add(new MenuFlyoutItem { Text = T("가사 오프셋 %+.2f초", lyricsOffset), IsEnabled = false });
+                lyricsSub.Items.Add(new MenuFlyoutSeparator());
                 lyricsSub.Items.Add(MenuItem(T("가사 0.01초 당기기") + " (Ctrl+[)", () => NudgeLyricsAsync(-0.01)));
                 lyricsSub.Items.Add(MenuItem(T("가사 0.01초 밀기") + " (Ctrl+])", () => NudgeLyricsAsync(0.01)));
                 lyricsSub.Items.Add(MenuItem(T("가사 0.1초 당기기") + " (Ctrl+Shift+[)", () => NudgeLyricsAsync(-0.1)));

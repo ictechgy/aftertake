@@ -141,7 +141,7 @@ public static class TimelineMath
         .Select(m => m.Id).FirstOrDefault();
 
     /// <summary>A marker and its flag's horizontal bounds in draw order (selected last).</summary>
-    public readonly record struct MarkHitBox(string Id, double Start, double End, double FlagLeft, double FlagRight);
+    public readonly record struct MarkHitBox(string Id, double Start, double End, double FlagLeft, double FlagRight, bool IsPoint);
 
     /// <summary>Exact Mac <c>TimelineView.markHit</c> edge/body hit-test: returns edge -1 (start), 0 (body), or +1 (end).</summary>
     public static (string Id, int Edge)? HitMarkEdge(
@@ -157,8 +157,7 @@ public static class TimelineMath
             {
                 MarkHitBox m = drawOrder[i];
                 double a = xOf(m.Start), b = xOf(m.End);
-                bool isPoint = m.End - m.Start <= 1e-6;
-                if (isPoint)
+                if (m.IsPoint)
                 {
                     if (x >= a - 4 && x <= m.FlagRight + 2) return (m.Id, 0);
                     continue;
@@ -175,7 +174,7 @@ public static class TimelineMath
             for (int i = drawOrder.Count - 1; i >= 0; i--)
             {
                 MarkHitBox m = drawOrder[i];
-                if (m.End - m.Start <= 1e-6 && Math.Abs(x - xOf(m.Start)) <= 3) return (m.Id, 0);
+                if (m.IsPoint && Math.Abs(x - xOf(m.Start)) <= 3) return (m.Id, 0);
             }
         }
         return null;

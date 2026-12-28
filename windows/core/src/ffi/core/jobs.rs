@@ -125,14 +125,20 @@ impl Core {
         reserved
     }
 
-    pub(super) fn spawn_reserved(&self, generation: u64, reserved: Vec<(u64, Vec<String>)>) -> Vec<u64> {
+    pub(super) fn spawn_reserved_detailed(&self, generation: u64, reserved: Vec<(u64, Vec<String>)>) -> (Vec<u64>, Vec<CoreError>) {
         let mut started = Vec::new();
+        let mut errors = Vec::new();
         for (id, args) in reserved {
-            if self.spawn_registered(generation, id, args).is_ok() {
-                started.push(id);
+            match self.spawn_registered(generation, id, args) {
+                Ok(_) => started.push(id),
+                Err(err) => errors.push(err),
             }
         }
-        started
+        (started, errors)
+    }
+
+    pub(super) fn spawn_reserved(&self, generation: u64, reserved: Vec<(u64, Vec<String>)>) -> Vec<u64> {
+        self.spawn_reserved_detailed(generation, reserved).0
     }
 
     /// What the song screen asked for meanwhile: reserve pending engine commands before reading
@@ -525,6 +531,10 @@ impl Core {
     }
 
     fn engine(&self) -> Result<Engine> {
+        #[cfg(test)]
+        if self.force_engine_not_found.load(Ordering::SeqCst) {
+            return Err(CoreError::EngineNotFound { looked_in: Vec::new() });
+        }
         let mut inner = self.lock();
         if inner.engine.is_none() {
             let exe = std::env::current_exe().map_err(|e| CoreError::io("the app's own path", e))?;

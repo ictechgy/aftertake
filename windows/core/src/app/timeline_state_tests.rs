@@ -150,10 +150,10 @@ fn analyze_beats_tracks_state_dedups_and_reloads_tempo() {
     model.open(&d);
     assert_eq!(state(&model)["analyzing_beats"], json!(false));
 
-    model.app.analyze_beats(false);
+    assert!(model.app.analyze_beats(false));
     assert!(model.app.analyzing_beats());
     assert_eq!(state(&model)["analyzing_beats"], json!(true));
-    model.app.analyze_beats(true); // dedup while running
+    assert!(!model.app.analyze_beats(true)); // dedup while running
     let reqs = model.app.take_engine_requests();
     assert_eq!(reqs.len(), 1);
     match &reqs[0] {
@@ -177,7 +177,7 @@ fn analyze_beats_tracks_state_dedups_and_reloads_tempo() {
     assert_eq!(status_key(&model), Some("박자를 찾지 못했어요"));
 
     // Force run + success with tempo.json reloads BPM and bar count.
-    model.app.analyze_beats(true);
+    assert!(model.app.analyze_beats(true));
     let reqs = model.app.take_engine_requests();
     assert_eq!(reqs.len(), 1);
     match &reqs[0] {

@@ -231,3 +231,93 @@ fn link_queued_render_does_not_steal_or_hide_checkup_job_id() {
     assert_eq!(dup["jobs"].as_array().map(Vec::len), Some(1));
     core.close_project(true).unwrap();
 }
+
+#[test]
+fn analyze_beats_distinguishes_launch_failure_duplicate_and_post_launch_failure() {
+    // 1. Launch failure (engine not found): started=false, no job, launch_error=engine_not_found, analyzing_beats=false.
+    let project = make_project("beats-launch-outcomes");
+    let core_missing = Core::new(r#"{"output":"headless","poll_ms":0}"#).unwrap();
+    core_missing.force_engine_not_found.store(true, std::sync::atomic::Ordering::SeqCst);
+    core_missing.open_project(project.path()).unwrap();
+    let failed = core_missing.run(Command::Song(SongCommand::AnalyzeBeats { force: false })).unwrap();
+    assert_eq!(failed["started"], json!(false), "launch failure reply: {failed}");
+    assert!(failed.get("job").is_none(), "launch failure must not emit a job id: {failed}");
+    assert_eq!(failed["launch_error"]["code"], json!("engine_not_found"));
+    assert_eq!(core_missing.run(Command::Song(SongCommand::GetAppState)).unwrap()["analyzing_beats"], json!(false));
+    assert!(core_missing.poll_events().is_empty());
+    core_missing.close_project(true).unwrap();
+
+    // 2. Duplicate refusal while running and post-launch failure emit distinct replies/events.
+    let py = std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|_| "python3")
+        .or_else(|| {
+            std::process::Command::new("python")
+                .arg("--version")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|_| "python")
+        });
+    let Some(py) = py else { return };
+
+    let sleep_cfg = json!({
+        "output": "headless",
+        "engine_program": py,
+        "engine_args": ["-c", "import time; time.sleep(0.15)"],
+        "poll_ms": 0
+    });
+    let core_dup = Core::new(&sleep_cfg.to_string()).unwrap();
+    core_dup.open_project(project.path()).unwrap();
+    let first = core_dup.run(Command::Song(SongCommand::AnalyzeBeats { force: false })).unwrap();
+    assert_eq!(first["started"], json!(true));
+    assert!(first["job"].as_u64().is_some());
+    assert!(first.get("launch_error").is_none());
+    let dup = core_dup.run(Command::Song(SongCommand::AnalyzeBeats { force: true })).unwrap();
+    assert_eq!(dup["started"], json!(false));
+    assert!(dup.get("job").is_none());
+    assert!(dup.get("launch_error").is_none());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut saw_done = false;
+    while std::time::Instant::now() < deadline && !saw_done {
+        for ev in core_dup.poll_events() {
+            if ev["type"] == "engine_done" && ev["app"] == "beats" {
+                saw_done = true;
+            }
+        }
+        if !saw_done {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    assert!(saw_done);
+    assert_eq!(core_dup.run(Command::Song(SongCommand::GetAppState)).unwrap()["analyzing_beats"], json!(false));
+    core_dup.close_project(true).unwrap();
+
+    let fail_cfg = json!({
+        "output": "headless",
+        "engine_program": py,
+        "engine_args": ["-c", "import sys; sys.exit(2)"],
+        "poll_ms": 0
+    });
+    let core_post = Core::new(&fail_cfg.to_string()).unwrap();
+    core_post.open_project(project.path()).unwrap();
+    let post = core_post.run(Command::Song(SongCommand::AnalyzeBeats { force: false })).unwrap();
+    assert_eq!(post["started"], json!(true));
+    assert!(post["job"].as_u64().is_some());
+    assert!(post.get("launch_error").is_none());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut done_ev = None;
+    while std::time::Instant::now() < deadline && done_ev.is_none() {
+        done_ev = core_post.poll_events().into_iter().find(|ev| ev["type"] == "engine_done" && ev["app"] == "beats");
+        if done_ev.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    let done_ev = done_ev.expect("post-launch failure must emit engine_done");
+    assert_eq!(done_ev["ok"], json!(false));
+    assert_eq!(core_post.run(Command::Song(SongCommand::GetAppState)).unwrap()["analyzing_beats"], json!(false));
+    core_post.close_project(true).unwrap();
+}

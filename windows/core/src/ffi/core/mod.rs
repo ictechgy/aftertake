@@ -123,6 +123,8 @@ pub struct Core {
     started: Instant,
     last_file_poll_us: AtomicU64,
     shutting_down: AtomicBool,
+    #[cfg(test)]
+    pub(super) force_engine_not_found: AtomicBool,
 }
 
 fn seconds(name: &str, v: Option<f64>, default: f64) -> Result<Duration> {
@@ -192,6 +194,8 @@ impl Core {
             started: Instant::now(),
             last_file_poll_us: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
+            #[cfg(test)]
+            force_engine_not_found: AtomicBool::new(false),
         })
     }
 

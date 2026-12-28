@@ -603,4 +603,9 @@ T: "dict[str, tuple[str, str, str]]" = {
         "約 %@ GB",
         "约 %@ GB",
     ),
+    "줄어드는 마디에 MIDI 클립이 있어 마디 수를 줄일 수 없어요. 해당 마디의 클립을 먼저 옮기거나 지워 주세요.": (
+        "Can’t shorten this section because MIDI clips start in the bars being removed. Move or delete those clips first.",
+        "短くすると消える小節に MIDI クリップがあるため小節数を減らせません。先にそのクリップを移動するか削除してください。",
+        "要缩短的小节中包含 MIDI 片段，无法减少小节数。请先移动或删除这些片段。",
+    ),
 }

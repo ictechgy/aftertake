@@ -64,7 +64,7 @@ public sealed partial class MainWindow
 
         if (_beatNewClipTrack is not null && instruments.All(t => t["id"]?.GetValue<string>() != _beatNewClipTrack)) _beatNewClipTrack = null;
         var clip = _beatNewClipTrack is null ? clips.FirstOrDefault(c => c["id"]?.GetValue<string>() == _beatClipId)
-            ?? clips.FirstOrDefault(c => Covers(c, songBar)) ?? clips.FirstOrDefault() : null;
+            ?? clips.FirstOrDefault(c => Span(c).Start == songBar) ?? clips.FirstOrDefault(c => Covers(c, songBar)) ?? clips.FirstOrDefault() : null;
         if (clip is null) _beatNewClipTrack ??= instruments.FirstOrDefault()?["id"]?.GetValue<string>();
         if (clip is null && _beatNewClipTrack is null) return;
         _beatClipId = clip?["id"]?.GetValue<string>();
