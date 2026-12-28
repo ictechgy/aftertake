@@ -1420,6 +1420,11 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "CUDA 対応 PyTorch パッケージを確認できませんでした ({ver})。ネットワーク接続を確認してもう一度お試しください。",
         "zh-Hans": "无法确认 CUDA 加速版 PyTorch 包 ({ver})。请检查网络后重试。",
     },
+    "이전 러너 전환 복구가 끝나지 않았어요 ({group}). 실행 중인 작업이나 디스크 공간을 확인한 뒤 다시 시도해 주세요.": {
+        "en": "Previous runner switch recovery hasn't finished ({group}). Check running tasks or free disk space and try again.",
+        "ja": "前回のランナー切り替え復旧が完了していません（{group}）。実行中の作業や空き容量を確認してからもう一度お試しください。",
+        "zh-Hans": "上一次运行器切换恢复尚未完成（{group}）。请检查正在运行的任务或磁盘空间后重试。",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")
