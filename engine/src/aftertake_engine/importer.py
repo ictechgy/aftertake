@@ -357,8 +357,34 @@ def _probe_checked(path: Path, expected: str, *, required: bool = False) -> bool
     return True
 
 
+def _validate_step_hits(hits_obj: object) -> bool:
+    from .project import json_int
+
+    if not isinstance(hits_obj, dict):
+        return False
+    for track_id, items in hits_obj.items():
+        if not isinstance(track_id, str) or not isinstance(items, list):
+            return False
+        for hit in items:
+            if not isinstance(hit, dict):
+                return False
+            if json_int(hit.get("step"), 0) is None:
+                return False
+            vel = hit.get("vel")
+            if not (isinstance(vel, (int, float)) and not isinstance(vel, bool) and math.isfinite(float(vel))):
+                return False
+            for opt_num in ("offset", "prob"):
+                ov = hit.get(opt_num)
+                if ov is not None and not (isinstance(ov, (int, float)) and not isinstance(ov, bool) and math.isfinite(float(ov))):
+                    return False
+            rat = hit.get("ratchet")
+            if rat is not None and json_int(rat, 1) is None:
+                return False
+    return True
+
+
 def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
-    """Verify required BeatDocument contract fields before publishing an imported beat archive."""
+    """Verify required BeatDocument contract fields (including nested hits/chords/clips)."""
     from .project import json_int
 
     def _fail() -> None:
@@ -396,6 +422,14 @@ def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
                 or not isinstance(trk.get("name"), str)
                 or not isinstance(trk.get("sound"), str)):
             _fail()
+        for num_k in ("gain_db", "pan", "pitch_semi", "room_send"):
+            nv = trk.get(num_k)
+            if nv is not None and not _is_finite_num(nv):
+                _fail()
+        for str_k in ("sample", "color"):
+            sv = trk.get(str_k)
+            if sv is not None and not isinstance(sv, str):
+                _fail()
     sections = doc.get("sections")
     if not isinstance(sections, list):
         _fail()
@@ -406,9 +440,64 @@ def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
                 or json_int(sec.get("bars"), 1) is None
                 or not isinstance(sec.get("chords"), list)):
             _fail()
-        pat = sec.get("pattern")
-        if not isinstance(pat, dict) or json_int(pat.get("bars"), 1) is None or not isinstance(pat.get("hits"), dict):
+        if any(ch is not None and not isinstance(ch, str) for ch in sec["chords"]):
             _fail()
+        mute = sec.get("mute")
+        if mute is not None and (not isinstance(mute, list) or any(not isinstance(m, str) for m in mute)):
+            _fail()
+        pat = sec.get("pattern")
+        if not isinstance(pat, dict) or json_int(pat.get("bars"), 1) is None or not _validate_step_hits(pat.get("hits")):
+            _fail()
+        fills = sec.get("fills")
+        if fills is not None:
+            if not isinstance(fills, list):
+                _fail()
+            for fill in fills:
+                if (not isinstance(fill, dict)
+                        or not isinstance(fill.get("id"), str)
+                        or json_int(fill.get("start_bar"), 0) is None):
+                    _fail()
+                if fill.get("bars") is not None and json_int(fill.get("bars"), 1) is None:
+                    _fail()
+                if fill.get("hits") is not None and not _validate_step_hits(fill.get("hits")):
+                    _fail()
+                if fill.get("replace") is not None and not isinstance(fill.get("replace"), bool):
+                    _fail()
+    instruments = doc.get("instruments")
+    if instruments is not None:
+        if not isinstance(instruments, list):
+            _fail()
+        for inst in instruments:
+            if not isinstance(inst, dict) or not isinstance(inst.get("id"), str):
+                _fail()
+            for sk in ("name", "sound"):
+                if inst.get(sk) is not None and not isinstance(inst.get(sk), str):
+                    _fail()
+    clips = doc.get("clips")
+    if clips is not None:
+        if not isinstance(clips, list):
+            _fail()
+        for clip in clips:
+            if (not isinstance(clip, dict)
+                    or not isinstance(clip.get("id"), str)
+                    or not isinstance(clip.get("track_id"), str)):
+                _fail()
+            for ik in ("start_bar", "bars", "loop_bars"):
+                if clip.get(ik) is not None and json_int(clip.get(ik), 0) is None:
+                    _fail()
+            notes = clip.get("notes")
+            if notes is not None:
+                if not isinstance(notes, list):
+                    _fail()
+                for note in notes:
+                    if (not isinstance(note, dict)
+                            or not isinstance(note.get("id"), str)
+                            or json_int(note.get("pitch"), 0, 127) is None
+                            or not _is_finite_num(note.get("step"))
+                            or not _is_finite_num(note.get("len"))):
+                        _fail()
+                    if note.get("vel") is not None and not _is_finite_num(note.get("vel")):
+                        _fail()
 
 
 def _archive_replace_journal(root: Path, dir_name: str) -> Path:
@@ -418,27 +507,50 @@ def _archive_replace_journal(root: Path, dir_name: str) -> Path:
 def _recover_archive_replace_journal(root: Path, dir_name: str, log) -> None:
     """Finish or roll back any interrupted archive replacement under `.archive-import.lock`."""
     journal = _archive_replace_journal(root, dir_name)
-    if _os.probe_path(journal) != "file":
+    j_kind = _os.probe_path(journal)
+    if j_kind == "missing":
         return
+    if j_kind != "file":
+        raise ProjectError(tr("이전 프로젝트 교체 기록을 읽을 수 없어요({path}). 안전을 위해 가져오기를 멈췄어요.", path=journal))
     data = _read_bounded_json(journal, 64 * 1024)
     if not isinstance(data, dict):
-        return
+        raise ProjectError(tr("이전 프로젝트 교체 기록을 읽을 수 없어요({path}). 안전을 위해 가져오기를 멈췄어요.", path=journal))
     state = data.get("state")
     bak_name = data.get("backup")
-    if not isinstance(bak_name, str) or not bak_name.startswith(".archive-bak-") or "/" in bak_name or "\\" in bak_name or ".." in bak_name:
-        return
+    replace_id = data.get("replace_id")
+    if (state not in ("replacing", "cleanup_pending")
+            or not isinstance(bak_name, str)
+            or not bak_name.startswith(".archive-bak-")
+            or "/" in bak_name or "\\" in bak_name or ".." in bak_name
+            or (replace_id is not None and not isinstance(replace_id, str))):
+        raise ProjectError(tr("이전 프로젝트 교체 기록을 읽을 수 없어요({path}). 안전을 위해 가져오기를 멈췄어요.", path=journal))
     dst = safe_project_path(root, dir_name)
     bak = root / bak_name
-    if state == "cleanup_pending" and dst.exists():
-        if bak.exists():
-            try:
-                _os.remove_tree(bak)
-            except OSError as exc:
-                log(tr("이전 백업 정리를 다시 시도했지만 보류됐어요({backup}): {error}", backup=bak, error=exc))
-                return
+    pub_marker = dst / ".archive-publish-id"
+
+    def _cleanup_bak() -> None:
+        try:
+            _os.remove_tree(bak)
+        except OSError as exc:
+            raise ProjectError(tr(
+                "이전 백업({backup})이 아직 정리되지 않아 같은 이름의 프로젝트 작업을 진행할 수 없어요: {error}",
+                backup=bak, error=exc,
+            )) from exc
+        with suppress(OSError):
+            _os.unlink(pub_marker)
         with suppress(OSError):
             _os.unlink(journal)
-    elif state == "replacing" and not dst.exists() and bak.exists():
+
+    if state == "cleanup_pending" and dst.exists():
+        if bak.exists():
+            _cleanup_bak()
+            return
+        with suppress(OSError):
+            _os.unlink(pub_marker)
+        with suppress(OSError):
+            _os.unlink(journal)
+        return
+    if state == "replacing" and not dst.exists() and bak.exists():
         try:
             _os.rename(bak, dst)
         except OSError as exc:
@@ -446,9 +558,29 @@ def _recover_archive_replace_journal(root: Path, dir_name: str, log) -> None:
                                   backup=bak, error=exc)) from exc
         with suppress(OSError):
             _os.unlink(journal)
-    elif state in ("cleanup_pending", "replacing") and dst.exists() and not bak.exists():
+        return
+    if state == "replacing" and dst.exists() and bak.exists():
+        matched_publish = False
+        if isinstance(replace_id, str) and replace_id and _os.probe_path(pub_marker) == "file":
+            with suppress(OSError, UnicodeDecodeError):
+                matched_publish = pub_marker.read_text(encoding="utf-8").strip() == replace_id
+        if matched_publish:
+            _cleanup_bak()
+            return
+        raise ProjectError(tr(
+            "이전 프로젝트 교체가 완전히 끝나지 않았어요. 원본 백업({backup})과 교체 기록({journal})을 확인해 주세요.",
+            backup=bak, journal=journal,
+        ))
+    if dst.exists() and not bak.exists():
+        with suppress(OSError):
+            _os.unlink(pub_marker)
         with suppress(OSError):
             _os.unlink(journal)
+        return
+    raise ProjectError(tr(
+        "이전 프로젝트 교체가 완전히 끝나지 않았어요. 원본 백업({backup})과 교체 기록({journal})을 확인해 주세요.",
+        backup=bak, journal=journal,
+    ))
 
 
 def _snapshot_archive_meta_stamps(root: Path, names: tuple[str, ...]) -> dict[str, tuple[int, int] | None]:
@@ -536,8 +668,12 @@ def export_project_archive(project: Project, out_path: str | Path, *, log=print)
     if _os.resolve(out).is_relative_to(root_res):
         raise ProjectError(tr("프로젝트 폴더 안에는 프로젝트 파일을 저장할 수 없어요: {path}", path=out))
 
-    watched_meta = ("project.json", "master.json", "stems.json", "candidates.json")
+    watched_meta = (
+        "project.json", "master.json", "stems.json", "candidates.json",
+        "lyrics.json", "suno-alignment.json", "marks.json", "beat.json",
+    )
     for attempt in range(3):
+        # Phase 1 (short lock): read/validate every JSON into memory and snapshot asset stamps.
         with (file_lock(root / ".import.lock"),
               file_lock(root / ".master.lock"),
               project.lock(),
@@ -565,42 +701,59 @@ def export_project_archive(project: Project, out_path: str | Path, *, log=print)
             stamps_before = _snapshot_archive_meta_stamps(root, watched_meta)
             memory_payloads: dict[str, bytes] = {}
             master_wav: str | None = None
-            if kind == "song" and _probe_checked(root / "master.json", "file"):
-                master_doc = _read_bounded_json(root / "master.json", MAX_ARCHIVE_JSON_BYTES)
-                if master_doc is None:
-                    raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=root / "master.json"))
-                memory_payloads["master.json"] = (json.dumps(master_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-                mf = _is_single_portable_filename(master_doc.get("file"))
-                if mf and Path(mf).suffix.casefold() in AUDIO_EXTENSIONS and _probe_checked(root / mf, "file"):
-                    master_wav = mf
-            if _probe_checked(root / "stems.json", "file"):
-                stems_doc = _read_bounded_json(root / "stems.json", MAX_ARCHIVE_JSON_BYTES)
-                if stems_doc is None:
-                    raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=root / "stems.json"))
-                # stems/.backup is not exported, so strip its stale pointer from the archived stems.json.
-                stems_doc_clean = dict(stems_doc)
-                stems_doc_clean.pop("backup", None)
-                memory_payloads["stems.json"] = (json.dumps(stems_doc_clean, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            for name in sorted(ARCHIVE_ROOT_JSONS | {"midi/manifest.json"}):
+                if name == "project.json":
+                    continue
+                p = root / name
+                if not _probe_checked(p, "file") or not all(_os.portable_name(part) for part in PurePosixPath(name).parts):
+                    continue
+                if name == "suno-alignment.json":
+                    try:
+                        with p.open("rb") as sf:
+                            raw_suno = sf.read(MAX_ARCHIVE_JSON_BYTES + 1)
+                        if len(raw_suno) > MAX_ARCHIVE_JSON_BYTES:
+                            raise ProjectError(tr("프로젝트 파일 안의 JSON이 너무 커요: {name}", name=name))
+                        L.suno_words(raw_suno.decode("utf-8-sig"))
+                    except (OSError, UnicodeDecodeError, L.LyricsError, ValueError) as exc:
+                        raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=p)) from exc
+                    memory_payloads[name] = raw_suno
+                    continue
+                jdoc = _read_bounded_json(p, MAX_ARCHIVE_JSON_BYTES)
+                if jdoc is None:
+                    raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=p))
+                if "schema_version" in jdoc and json_int(jdoc["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION:
+                    raise ProjectError(tr("지원하지 않는 프로젝트 파일 버전이에요: {path}", path=p))
+                if name == "beat.json" and kind == "beat":
+                    _validate_beat_archive_doc(jdoc, p)
+                if name == "master.json" and kind == "song":
+                    mf = _is_single_portable_filename(jdoc.get("file"))
+                    if mf and Path(mf).suffix.casefold() in AUDIO_EXTENSIONS and _probe_checked(root / mf, "file"):
+                        master_wav = mf
+                if name == "stems.json":
+                    # stems/.backup is not exported, so strip its stale pointer from the archived stems.json.
+                    jdoc = dict(jdoc)
+                    jdoc.pop("backup", None)
+                memory_payloads[name] = (json.dumps(jdoc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
             seen_rel: set[str] = {"project.json", ARCHIVE_MANIFEST}
             entries: list[tuple[str, Path | bytes]] = []
-            for name in sorted(ARCHIVE_ROOT_JSONS):
+            for name in sorted(memory_payloads):
                 if name in seen_rel:
                     continue
-                if name in memory_payloads:
-                    entries.append((name, memory_payloads[name]))
-                    seen_rel.add(name)
-                    continue
-                p = root / name
-                if _probe_checked(p, "file") and _os.portable_name(name):
-                    entries.append((name, p))
-                    seen_rel.add(name)
+                entries.append((name, memory_payloads[name]))
+                seen_rel.add(name)
+            asset_stamps_before: dict[str, tuple[int, int]] = {}
             for single in (root_audio, master_wav):
                 if single is not None and single not in seen_rel:
                     p = root / single
                     if _probe_checked(p, "file", required=(single == root_audio)):
                         entries.append((single, p))
                         seen_rel.add(single)
+                        try:
+                            st = p.stat()
+                        except OSError as exc:
+                            raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=p)) from exc
+                        asset_stamps_before[single] = (st.st_size, st.st_mtime_ns)
 
             for sub_name in sorted(ARCHIVE_SUBDIRS):
                 sub_dir = root / sub_name
@@ -635,7 +788,15 @@ def export_project_archive(project: Project, out_path: str | Path, *, log=print)
                         if fk != "file":
                             continue
                         rel_posix = fp.relative_to(root).as_posix()
+                        if rel_posix in seen_rel:
+                            continue
                         entries.append((rel_posix, fp))
+                        seen_rel.add(rel_posix)
+                        try:
+                            st = fp.stat()
+                        except OSError as exc:
+                            raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=fp)) from exc
+                        asset_stamps_before[rel_posix] = (st.st_size, st.st_mtime_ns)
 
             if len(entries) + 2 > MAX_ARCHIVE_FILES:
                 raise ProjectError(tr("ZIP 안의 파일이 너무 많아요(최대 {n}개): {path}", n=MAX_ARCHIVE_FILES, path=root))
@@ -667,38 +828,67 @@ def export_project_archive(project: Project, out_path: str | Path, *, log=print)
             }
             manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
-            fd, tmp_name = tempfile.mkstemp(prefix=f".{out.stem}.", suffix=".tmp.aftertake", dir=out.parent)
-            os.close(fd)
-            tmp_path = Path(tmp_name)
-            try:
-                written: set[str] = set()
-                with zipfile.ZipFile(tmp_path, "w", allowZip64=True) as zf:
-                    zf.writestr(ARCHIVE_MANIFEST, manifest_bytes, compress_type=zipfile.ZIP_DEFLATED)
-                    written.add(ARCHIVE_MANIFEST)
-                    zf.writestr("project.json", meta_bytes, compress_type=zipfile.ZIP_DEFLATED)
-                    written.add("project.json")
-                    for rel_posix, src_item in entries:
-                        ctype = zipfile.ZIP_STORED if Path(rel_posix).suffix.casefold() in ARCHIVE_STORED_EXTS else zipfile.ZIP_DEFLATED
-                        if isinstance(src_item, bytes):
-                            zf.writestr(rel_posix, src_item, compress_type=ctype)
-                        else:
-                            zf.write(src_item, rel_posix, compress_type=ctype)
-                        written.add(rel_posix)
-                required_name = "beat.json" if kind == "beat" else root_audio
-                if "project.json" not in written or not required_name or required_name not in written:
-                    raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=root / (required_name or "project.json")))
+        # Phase 2 (unlocked): stream binary/audio files into the temp ZIP without blocking app writes.
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{out.stem}.", suffix=".tmp.aftertake", dir=out.parent)
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        changed = False
+        try:
+            written: set[str] = set()
+            with zipfile.ZipFile(tmp_path, "w", allowZip64=True) as zf:
+                zf.writestr(ARCHIVE_MANIFEST, manifest_bytes, compress_type=zipfile.ZIP_DEFLATED)
+                written.add(ARCHIVE_MANIFEST)
+                zf.writestr("project.json", meta_bytes, compress_type=zipfile.ZIP_DEFLATED)
+                written.add("project.json")
+                for rel_posix, src_item in entries:
+                    ctype = zipfile.ZIP_STORED if Path(rel_posix).suffix.casefold() in ARCHIVE_STORED_EXTS else zipfile.ZIP_DEFLATED
+                    if isinstance(src_item, bytes):
+                        zf.writestr(rel_posix, src_item, compress_type=ctype)
+                    else:
+                        zf.write(src_item, rel_posix, compress_type=ctype)
+                    written.add(rel_posix)
+            required_name = "beat.json" if kind == "beat" else root_audio
+            if "project.json" not in written or not required_name or required_name not in written:
+                raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=root / (required_name or "project.json")))
+
+            # Phase 3 (short lock): verify nothing changed while streaming before publishing.
+            with (file_lock(root / ".import.lock"),
+                  file_lock(root / ".master.lock"),
+                  project.lock(),
+                  file_lock(root / ".app-write.lock")):
                 stamps_after = _snapshot_archive_meta_stamps(root, watched_meta)
                 if stamps_after != stamps_before:
-                    _os.unlink(tmp_path)
-                    if attempt < 2:
-                        continue
-                    raise ProjectError(tr("내보내는 동안 프로젝트 파일이 바뀌었어요. 작업이 끝난 뒤 다시 시도해 주세요."))
-                _os.publish_mode(tmp_path)
-                _os.replace(tmp_path, out)
-                break
-            except BaseException:
-                _os.unlink(tmp_path)
-                raise
+                    changed = True
+                else:
+                    for rel_posix, prev_stamp in asset_stamps_before.items():
+                        ap = root / rel_posix
+                        if _os.probe_path(ap) != "file":
+                            changed = True
+                            break
+                        try:
+                            cur = ap.stat()
+                        except OSError:
+                            changed = True
+                            break
+                        if (cur.st_size, cur.st_mtime_ns) != prev_stamp:
+                            changed = True
+                            break
+                if not changed:
+                    _os.publish_mode(tmp_path)
+                    _os.replace(tmp_path, out)
+                    break
+            _os.unlink(tmp_path)
+            if attempt < 2:
+                continue
+            raise ProjectError(tr("내보내는 동안 프로젝트 파일이 바뀌었어요. 작업이 끝난 뒤 다시 시도해 주세요."))
+        except FileNotFoundError:
+            _os.unlink(tmp_path)
+            if attempt < 2:
+                continue
+            raise ProjectError(tr("내보내는 동안 프로젝트 파일이 바뀌었어요. 작업이 끝난 뒤 다시 시도해 주세요.")) from None
+        except BaseException:
+            _os.unlink(tmp_path)
+            raise
 
     file_count = len(entries) + 1
     log(tr("프로젝트 파일을 저장했어요: {name} ({n}개 파일)", name=out.name, n=file_count))
@@ -910,10 +1100,17 @@ def import_project_archive(archive_path: str | Path, *, slug: str | None = None,
                 if old_kind != kind:
                     raise ProjectError(tr("기존 프로젝트와 종류가 달라 덮어쓸 수 없어요: {path}", path=dst))
                 bak = root / f".archive-bak-{os.urandom(8).hex()}"
+                replace_id = os.urandom(8).hex()
+                pub_marker = dst / ".archive-publish-id"
                 journal = _archive_replace_journal(root, dir_name)
+                _write_text_atomic(stage / ".archive-publish-id", replace_id + "\n")
                 _write_text_atomic(
                     journal,
-                    json.dumps({"state": "replacing", "target": dir_name, "backup": bak.name, "at": now_iso()}, ensure_ascii=False, indent=2) + "\n",
+                    json.dumps(
+                        {"state": "replacing", "target": dir_name, "backup": bak.name, "replace_id": replace_id, "at": now_iso()},
+                        ensure_ascii=False,
+                        indent=2,
+                    ) + "\n",
                 )
                 _os.rename(dst, bak)
                 try:
@@ -935,13 +1132,19 @@ def import_project_archive(archive_path: str | Path, *, slug: str | None = None,
                 try:
                     _write_text_atomic(
                         journal,
-                        json.dumps({"state": "cleanup_pending", "target": dir_name, "backup": bak.name, "at": now_iso()}, ensure_ascii=False, indent=2) + "\n",
+                        json.dumps(
+                            {"state": "cleanup_pending", "target": dir_name, "backup": bak.name, "replace_id": replace_id, "at": now_iso()},
+                            ensure_ascii=False,
+                            indent=2,
+                        ) + "\n",
                     )
                     _os.remove_tree(bak)
                 except OSError:
                     pending_backup = str(bak)
                     log(tr("프로젝트를 가져왔지만 이전 백업 정리가 보류됐어요({backup}). 다음 가져오기 때 다시 정리해요.", backup=bak))
                 else:
+                    with suppress(OSError):
+                        _os.unlink(pub_marker)
                     with suppress(OSError):
                         _os.unlink(journal)
             else:
@@ -1171,13 +1374,17 @@ def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path 
 
             lrc_file = None if prebuilt_lyrics is not None else _bundle_text(files, mix, ".lrc")
             lrc = ""
+            lrc_title: str | None = None
             if lrc_file is not None:
                 try:
                     raw_lrc = lrc_file.read_text(encoding="utf-8-sig")
-                    if L.parse_lrc(raw_lrc) or re.search(r"^\s*\[ti:([^\]]+)\]", raw_lrc, re.IGNORECASE | re.MULTILINE):
+                    ti_match = re.search(r"^\s*\[ti:([^\]]+)\]", raw_lrc, re.IGNORECASE | re.MULTILINE)
+                    if ti_match and ti_match.group(1).strip():
+                        lrc_title = ti_match.group(1).strip()
+                    if any(c.text for c in L.parse_lrc(raw_lrc)):
                         lrc = raw_lrc
                         matched.add(lrc_file)
-                    else:
+                    elif not lrc_title:
                         log(tr("LRC 가사를 건너뛰었어요(형식 오류): {name}", name=lrc_file.name))
                 except (OSError, UnicodeDecodeError):
                     log(tr("LRC 가사를 건너뛰었어요(형식 오류): {name}", name=lrc_file.name))
@@ -1197,9 +1404,8 @@ def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path 
                 if slug is None and mix.stem.casefold() == "audio":
                     slug = _is_valid_portable_slug(bundle_proj.get("slug"))
             else:
-                tag = re.search(r"^\s*\[ti:([^\]]+)\]", lrc, re.IGNORECASE | re.MULTILINE)
                 name = first.stem if len(inputs) == 1 and mix.stem.casefold() == "audio" else mix.stem
-                song = Song((tag.group(1).strip() if tag else "") or _os.nfc(name), "")
+                song = Song(lrc_title or _os.nfc(name), "")
 
             if single_loose_audio:
                 sib_proj_p = mix.parent / "project.json"
@@ -1468,7 +1674,8 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
                     force: bool, log, *, archive: Path | None = None, lrc_text: str | None = None,
                     stem_files: list[Path], midis: list[Path], skipped: list[str], allow_untimed: bool = False,
                     stem_source: dict | None = None, sample_locked: bool = False,
-                    prebuilt_lyrics: dict | None = None, prebuilt_lyrics_check_duration: bool = False) -> Path:
+                    prebuilt_lyrics: dict | None = None, prebuilt_lyrics_check_duration: bool = False,
+                    allow_folder_lrc: bool = False) -> Path:
     if slug is not None:
         slug_s = _os.nfc(slug.strip()) if isinstance(slug, str) else ""
         # one folder name, and one Windows can hold too (no `:` or `?`, no trailing dot, not a device name):
@@ -1493,7 +1700,7 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
         raise ProjectError(tr("이미 있는 프로젝트예요: {path} (다시 가져오려면 --force. 마커와 수정본은 남겨요)", path=dst))
 
     lines = L.lyric_lines(song)
-    if archive is None and lrc_text is None and lines and (src / "lyrics.lrc").exists():
+    if allow_folder_lrc and prebuilt_lyrics is None and archive is None and lrc_text is None and lines and (src / "lyrics.lrc").exists():
         lrc_text = (src / "lyrics.lrc").read_text(encoding="utf-8")
     suno_text: str | None = None
     transcript: list[dict] = []
@@ -1506,7 +1713,7 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
             except (OSError, L.LyricsError) as e:
                 raise ProjectError(str(e)) from e
             source, cap = "suno", False
-        elif archive is None and (src / "build" / "transcript.json").exists():
+        elif prebuilt_lyrics is None and archive is None and (src / "build" / "transcript.json").exists():
             try:
                 raw_tr = json.loads((src / "build" / "transcript.json").read_text(encoding="utf-8"))
                 transcript = raw_tr["words"]
@@ -1576,6 +1783,9 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
                 log(f"가사: {len(lines)}줄, 단어 {n}개 (추정 {est}개, 출처 {lyrics['source']})")
 
         write_json(dst / "lyrics.json", lyrics)
+        suno_path = dst / "suno-alignment.json"
+        if suno_text is None and _os.probe_path(suno_path) == "file":
+            suno_path.unlink()
         if created_dir:
             # Brand-new project directory: atomic temp+replace works on every volume (including exFAT)
             # and failure removes the entire newly created directory.
@@ -1632,32 +1842,39 @@ def retime_lyrics(project, suno_words: str, log=print) -> dict:
     text itself. Whisper word times on a full mix run early by up to a second; Suno's are where the words are
     sung. Refuses an alignment that matches less than 60% of the words: that is most likely another take.
     """
-    lines = [ln["text"] for ln in project.lyrics.get("lines", [])]
-    if not lines:
-        raise ProjectError("이 프로젝트에는 가사가 없습니다.")
     src = str(suno_words).strip()
     text = src if src[:1] in "{[" or "\n" in src else Path(src).expanduser().read_text(encoding="utf-8")
     try:
         transcript = L.suno_words(text)
     except L.LyricsError as e:
         raise ProjectError(str(e)) from None
-    new = word_timings(lines, transcript, None, float(project.meta["duration"]), False)
-    secs = _sections_for(project, lines) or [ln.get("section") for ln in project.lyrics["lines"]]
-    for ln, sec in zip(new, secs):
-        if sec:
-            ln["section"] = sec
-    for ln, k in zip(new, stanzas_for(project, lines) or [ln.get("stanza") for ln in project.lyrics["lines"]]):
-        if k is not None:
-            ln["stanza"] = k
-    n = sum(len(ln["words"]) for ln in new)
-    est = sum(w["est"] for ln in new for w in ln["words"])
-    if n and (n - est) / n < 0.6:
-        raise ProjectError(f"가사와 맞는 단어가 {n - est}/{n}개뿐입니다. 다른 테이크의 정렬 같습니다(곡 ID를 확인하세요).")
-    old = read_json(project.root / "lyrics.json", {"lines": []})
-    shifts = [w2["s"] - w1["s"] for l1, l2 in zip(old.get("lines", []), new) if len(l1.get("words", [])) == len(l2["words"])
-              for w1, w2 in zip(l1["words"], l2["words"])]
-    _write_text_atomic(project.root / "suno-alignment.json", text)
-    write_json(project.root / "lyrics.json", {"schema_version": SCHEMA_VERSION, "source": "suno", "lines": new})
+    lyr_path = project.root / "lyrics.json"
+    suno_path = project.root / "suno-alignment.json"
+    with project.lock():
+        for check_p in (lyr_path, suno_path):
+            if _os.is_link(check_p):
+                raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=check_p))
+        old = read_json(lyr_path, {"lines": []})
+        lines = [ln["text"] for ln in old.get("lines", [])]
+        if not lines:
+            raise ProjectError("이 프로젝트에는 가사가 없습니다.")
+        new = word_timings(lines, transcript, None, float(project.meta["duration"]), False)
+        secs = _sections_for(project, lines) or [ln.get("section") for ln in old["lines"]]
+        for ln, sec in zip(new, secs):
+            if sec:
+                ln["section"] = sec
+        for ln, k in zip(new, stanzas_for(project, lines) or [ln.get("stanza") for ln in old["lines"]]):
+            if k is not None:
+                ln["stanza"] = k
+        n = sum(len(ln["words"]) for ln in new)
+        est = sum(w["est"] for ln in new for w in ln["words"])
+        if n and (n - est) / n < 0.6:
+            raise ProjectError(f"가사와 맞는 단어가 {n - est}/{n}개뿐입니다. 다른 테이크의 정렬 같습니다(곡 ID를 확인하세요).")
+        shifts = [w2["s"] - w1["s"] for l1, l2 in zip(old.get("lines", []), new) if len(l1.get("words", [])) == len(l2["words"])
+                  for w1, w2 in zip(l1["words"], l2["words"])]
+        with _rollback_on_failure(project.root, [lyr_path, suno_path]):
+            _write_text_atomic(suno_path, text)
+            write_json(lyr_path, {"schema_version": SCHEMA_VERSION, "source": "suno", "lines": new})
     out = {"words": n, "estimated": est,
            "median_shift": round(sorted(shifts)[len(shifts) // 2], 3) if shifts else None}
     log(f"가사 시각을 Suno 정렬로 바꿨습니다: 단어 {n}개(추정 {est}개)"

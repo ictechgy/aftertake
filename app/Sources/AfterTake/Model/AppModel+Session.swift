@@ -53,13 +53,17 @@ extension AppModel {
             sessionWork?.cancel()
         }
         if files != nil {
+            if !closingSession && marksUnreadable {
+                ok = false
+            }
             // only what changed here is written. With nothing changed marks.json is left alone: what another program
             // (or the phone, or a newer app) put there is never replaced by this app's unchanged copy.
             if marksDirty || marks != marksOnDisk {
                 if !writeMarks() { ok = false }
             } else {
                 marksWork?.cancel()
-                _ = marksBrokeUnseen()   // nothing to write, but a file that broke meanwhile is still noticed here
+                let broke = marksBrokeUnseen()   // nothing to write, but a file that broke meanwhile is still noticed here
+                if !closingSession && (broke || marksUnreadable) { ok = false }
             }
             if ok && closingSession {
                 writeSession(open: false)

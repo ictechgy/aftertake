@@ -1000,7 +1000,14 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         catch (CoreException ex)
         {
             if (!_disposed && version == _projectVersion && _projectDir == projectDir)
-                Notify(ex.Message, Strings.T("프로젝트 파일을 저장하지 못했어요"));
+            {
+                string detail = ex.IsMarksConflict
+                    ? Strings.T("다른 창이나 도구에서 마커를 바꿨어요. 충돌을 해결한 뒤 다시 저장해 주세요.")
+                    : ex.IsUnsavedMarks
+                        ? Strings.T("marks.json을 저장하지 못했어요")
+                        : ex.Message;
+                Notify(detail, Strings.T("프로젝트 파일을 저장하지 못했어요"));
+            }
             return;
         }
         if (_disposed || version != _projectVersion || _projectDir != projectDir) return;

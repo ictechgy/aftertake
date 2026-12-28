@@ -628,4 +628,9 @@ T: "dict[str, tuple[str, str, str]]" = {
         "歌詞を読み込みました",
         "已导入歌词",
     ),
+    "다른 창이나 도구에서 마커를 바꿨어요. 충돌을 해결한 뒤 다시 저장해 주세요.": (
+        "Markers changed in another window or tool. Resolve the conflict and try saving again.",
+        "別のウィンドウやツールでマーカーが変更されました。競合を解消してからもう一度保存してください。",
+        "其他窗口或工具已更改标记。请解决冲突后再试保存。",
+    ),
 }

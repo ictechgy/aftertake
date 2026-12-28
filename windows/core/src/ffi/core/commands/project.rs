@@ -23,9 +23,9 @@ impl Core {
         if let Some(s) = inner.session.as_mut() {
             if !s.app.flush_for_export() {
                 let message = if s.app.has_conflict_draft() {
-                    "marks.json 충돌을 해결한 뒤 다시 저장해 주세요"
+                    "marks.json conflict"
                 } else {
-                    "marks.json을 저장하지 못했어요"
+                    "marks.json write failed"
                 };
                 return Err(crate::error::CoreError::io(
                     s.files.path("marks.json"),

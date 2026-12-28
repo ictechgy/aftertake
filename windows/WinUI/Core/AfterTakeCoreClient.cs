@@ -52,6 +52,9 @@ public sealed class CoreException : Exception
     /// <summary>A project was not left because its marks.json could not be written: the edits are still in memory.</summary>
     public bool IsUnsavedMarks => Code == "io" && Message.Contains("marks.json", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>A project export was refused because an unresolved marks.json conflict draft exists.</summary>
+    public bool IsMarksConflict => IsUnsavedMarks && Message.Contains("conflict", StringComparison.OrdinalIgnoreCase);
+
     public CoreException(string code, string message) : base(message)
     {
         Code = code;

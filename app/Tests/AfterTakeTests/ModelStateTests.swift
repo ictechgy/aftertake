@@ -130,6 +130,11 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(AppModel.extractDuplicateProjectURL(from: msg)?.path, "/tmp/demo-song")
         let enMsg = "✗ The project already exists: /tmp/en-song (use --slug to import under a new name; use import-project --replace-existing to replace)"
         XCTAssertEqual(AppModel.extractDuplicateProjectURL(from: enMsg)?.path, "/tmp/en-song")
+
+        // Corrupt marks.json on disk while clean in memory must fail export flush and mark unreadable.
+        try "{broken".write(to: song.appendingPathComponent("marks.json"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(model.flush(closingSession: false))
+        XCTAssertTrue(model.marksUnreadable)
     }
 
     func testGoingToAFixedVersionTurnsSoloAndMuteOff() throws {

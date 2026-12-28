@@ -761,6 +761,195 @@ def test_r1_regressions_replace_recovery_export_atomicity_and_lyrics(tmp_path, m
     assert md_doc["lines"][0]["section"] == "1절"
 
 
+def test_r2_regressions_journal_beat_consistency_and_md_locks(tmp_path, monkeypatch):
+    from aftertake_engine import checkup
+
+    # C1 (1): unreadable journal refuses import instead of hiding backup m2
+    song = _make_song_project(tmp_path, monkeypatch, slug="r2-song", seconds=4.0)
+    arc = tmp_path / "r2-song.aftertake"
+    importer.export_project_archive(song, arc, log=lambda *_: None)
+    write_json(song.root / "marks.json", {"schema_version": SCHEMA_VERSION, "marks": [{"id": "m2", "start": 0.2, "end": 0.5}]})
+    real_rename = importer._os.rename
+    cnt = {"n": 0}
+
+    def fail_pub_and_restore(src, dst):
+        cnt["n"] += 1
+        if cnt["n"] in (2, 3):
+            raise PermissionError("locked")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(importer._os, "rename", fail_pub_and_restore)
+    with pytest.raises(ProjectError, match="원래 프로젝트 백업은"):
+        importer.import_project_archive(arc, slug="r2-song", replace_existing=True, log=lambda *_: None)
+    monkeypatch.setattr(importer._os, "rename", real_rename)
+    journal_path = song.root.parent / ".archive-replace-r2-song.json"
+    assert journal_path.is_file() and not song.root.exists()
+    real_probe = importer._os.probe_path
+    monkeypatch.setattr(importer._os, "probe_path", lambda p: "error" if Path(p) == journal_path else real_probe(p))
+    with pytest.raises(ProjectError, match="교체 기록"):
+        importer.import_project_archive(arc, slug="r2-song", log=lambda *_: None)
+    assert not song.root.exists()
+    monkeypatch.setattr(importer._os, "probe_path", real_probe)
+    # Normal recovery succeeds once journal is readable again.
+    with pytest.raises(ProjectError, match="--replace-existing"):
+        importer.import_project_archive(arc, slug="r2-song", log=lambda *_: None)
+    assert [m["id"] for m in read_json(song.root / "marks.json")["marks"]] == ["m2"]
+    assert not journal_path.exists()
+
+    # C1 (2): ENOSPC updating journal to cleanup_pending leaves replacing+publish-id; locked backup blocks overwrite
+    real_write_text = importer._write_text_atomic
+
+    def fail_cleanup_journal(path, text):
+        if Path(path) == journal_path and '"cleanup_pending"' in text:
+            raise OSError(28, "No space left on device")
+        return real_write_text(path, text)
+
+    monkeypatch.setattr(importer, "_write_text_atomic", fail_cleanup_journal)
+    rep: dict = {}
+    importer.import_project_archive(arc, slug="r2-song", replace_existing=True, report=rep, log=lambda *_: None)
+    monkeypatch.setattr(importer, "_write_text_atomic", real_write_text)
+    assert "pending_backup" in rep and Path(rep["pending_backup"]).exists()
+    assert json.loads(journal_path.read_text(encoding="utf-8"))["state"] == "replacing"
+    pub_marker = song.root / ".archive-publish-id"
+    assert pub_marker.is_file()
+    journal_before = journal_path.read_text(encoding="utf-8")
+
+    real_rm = importer._os.remove_tree
+    monkeypatch.setattr(importer._os, "remove_tree", lambda p: (_ for _ in ()).throw(PermissionError("busy")) if ".archive-bak-" in str(p) else real_rm(p))
+    with pytest.raises(ProjectError, match="정리되지 않아"):
+        importer.import_project_archive(arc, slug="r2-song", replace_existing=True, log=lambda *_: None)
+    assert journal_path.read_text(encoding="utf-8") == journal_before
+    monkeypatch.setattr(importer._os, "remove_tree", real_rm)
+    with pytest.raises(ProjectError, match="--replace-existing"):
+        importer.import_project_archive(arc, slug="r2-song", log=lambda *_: None)
+    assert not Path(rep["pending_backup"]).exists()
+    assert not pub_marker.exists()
+    assert not journal_path.exists()
+
+    # C2: nested BeatDocument defects rejected before replacing valid Beat project
+    beat_proj = _make_beat_project(tmp_path, monkeypatch, "R2 Valid Beat")
+    valid_beat = read_json(beat_proj.root / "beat.json")
+    for label, mutate in (
+        ("no-vel", lambda d: d["sections"][0]["pattern"]["hits"]["hat"][0].pop("vel")),
+        ("bad-chord", lambda d: d["sections"][0]["chords"].__setitem__(0, 123)),
+        ("bad-note-pitch", lambda d: d.__setitem__("clips", [{"id": "c1", "track_id": "t1", "notes": [{"id": "n1", "pitch": 999, "step": 0, "len": 1}]}])),
+    ):
+        broken = json.loads(json.dumps(valid_beat))
+        mutate(broken)
+        bad_arc = tmp_path / f"bad-beat-{label}.aftertake"
+        with zipfile.ZipFile(bad_arc, "w") as zf:
+            zf.writestr(importer.ARCHIVE_MANIFEST, json.dumps({"schema_version": SCHEMA_VERSION, "format": importer.ARCHIVE_FORMAT, "kind": "beat", "title": "Bad", "slug": beat_proj.root.name}))
+            zf.writestr("project.json", json.dumps({"schema_version": SCHEMA_VERSION, "kind": "beat", "title": "Bad", "slug": beat_proj.root.name}))
+            zf.writestr("beat.json", json.dumps(broken))
+        with pytest.raises(ProjectError, match="beat.json"):
+            importer.import_project_archive(bad_arc, slug=beat_proj.root.name, replace_existing=True, log=lambda *_: None)
+        assert read_json(beat_proj.root / "beat.json") == valid_beat
+
+    # C3 + D3: retime_lyrics concurrent with export succeeds without holding .app-write.lock during ZipFile.write
+    init_lyr = tmp_path / "r2-init.txt"
+    init_lyr.write_text("하나 둘\n", encoding="utf-8")
+    importer.attach_lyrics(Project(song.root), init_lyr, log=lambda *_: None)
+    align1 = tmp_path / "align1.json"
+    align1.write_text(json.dumps({"words": [{"word": "하나", "start_s": 0.1, "end_s": 0.4, "success": True}, {"word": "둘", "start_s": 0.5, "end_s": 0.8, "success": True}]}), encoding="utf-8")
+    importer.retime_lyrics(Project(song.root), str(align1), log=lambda *_: None)
+    align2 = tmp_path / "align2.json"
+    align2.write_text(json.dumps({"words": [{"word": "하나", "start_s": 2.1, "end_s": 2.4, "success": True}, {"word": "둘", "start_s": 2.5, "end_s": 2.8, "success": True}]}), encoding="utf-8")
+    real_zip_write = zipfile.ZipFile.write
+    fired = {"done": False, "lock_free": False}
+
+    def write_hook(self, filename, arcname=None, compress_type=None, compresslevel=None):
+        if not fired["done"] and arcname == "audio.wav":
+            fired["done"] = True
+            # Verify .app-write.lock is NOT held while streaming binary files (D3).
+            import fcntl
+
+            lock_file = song.root / ".app-write.lock"
+            with lock_file.open("a+b") as lf:
+                try:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fired["lock_free"] = True
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                except BlockingIOError:
+                    fired["lock_free"] = False
+            # Retime concurrently (C3): export must detect mismatch and retry cleanly.
+            importer.retime_lyrics(Project(song.root), str(align2), log=lambda *_: None)
+        return real_zip_write(self, filename, arcname=arcname, compress_type=compress_type, compresslevel=compresslevel)
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", write_hook)
+    c3_arc = tmp_path / "c3.aftertake"
+    importer.export_project_archive(Project(song.root), c3_arc, log=lambda *_: None)
+    monkeypatch.setattr(zipfile.ZipFile, "write", real_zip_write)
+    assert fired["done"] and fired["lock_free"]
+    c3_dst = importer.import_project_archive(c3_arc, slug="c3-restored", log=lambda *_: None)
+    assert read_json(c3_dst / "lyrics.json")["lines"][0]["words"][0]["s"] == pytest.approx(2.1)
+    assert json.loads((c3_dst / "suno-alignment.json").read_text(encoding="utf-8"))["words"][0]["start_s"] == pytest.approx(2.1)
+
+    # C4: regular force re-import with sibling lyrics.json clears stale suno-alignment.json
+    old_suno = tmp_path / "old-suno.json"
+    old_suno.write_text(json.dumps({"words": [{"word": "원래", "start_s": 0.1, "end_s": 0.3, "success": True}]}), encoding="utf-8")
+    importer.attach_lyrics(Project(song.root), old_suno, log=lambda *_: None)
+    assert (song.root / "suno-alignment.json").is_file()
+    demo_dir = tmp_path / "c4-demo"
+    demo_dir.mkdir()
+    _make_wav(demo_dir / "demo.wav", 4.0)
+    write_json(demo_dir / "demo.lyrics.json", {"schema_version": SCHEMA_VERSION, "source": "custom", "lines": [{"text": "새말", "start": 0.7, "end": 1.2}]})
+    importer.import_song(demo_dir / "demo.wav", slug="r2-song", force=True, log=lambda *_: None)
+    assert not (song.root / "suno-alignment.json").exists()
+    syls = checkup._syllables(Project(song.root), read_json(song.root / "lyrics.json")["lines"])
+    assert all(w != "원래" for _, _, w in syls)
+
+    # C5: Suno JSON with invalid start_s ("N/A") stores only valid canonical tokens and round-trips
+    na_suno = tmp_path / "na-suno.json"
+    na_suno.write_text(json.dumps({"words": [
+        {"word": "정상", "start_s": 0.2, "end_s": 0.6, "success": True},
+        {"word": "깨짐", "start_s": "N/A", "end_s": 1.0, "success": True},
+    ]}), encoding="utf-8")
+    importer.attach_lyrics(Project(song.root), na_suno, log=lambda *_: None)
+    c5_arc = tmp_path / "c5.aftertake"
+    importer.export_project_archive(Project(song.root), c5_arc, log=lambda *_: None)
+    c5_dst = importer.import_project_archive(c5_arc, slug="c5-restored", log=lambda *_: None)
+    c5_syls = checkup._syllables(Project(c5_dst), read_json(c5_dst / "lyrics.json")["lines"])
+    assert c5_syls and all(w == "정상" for _, _, w in c5_syls)
+
+    # C6: corrupt marks.json aborts export and preserves existing archive bytes
+    safe_arc = tmp_path / "safe.aftertake"
+    safe_arc.write_bytes(b"existing-good-archive")
+    (song.root / "marks.json").write_text('{"schema_version": 1, "marks": [', encoding="utf-8")
+    with pytest.raises(ProjectError, match="marks.json"):
+        importer.export_project_archive(Project(song.root), safe_arc, log=lambda *_: None)
+    assert safe_arc.read_bytes() == b"existing-good-archive"
+    write_json(song.root / "marks.json", {"schema_version": SCHEMA_VERSION, "marks": []})
+
+    # D1: song.md + SRT + UTF-16 LRC imports SRT; title-only LRC + SRT keeps title and imports SRT
+    d1a = tmp_path / "d1-utf16"
+    d1a.mkdir()
+    _make_wav(d1a / "audio.wav", 4.0)
+    (d1a / "song.md").write_text("---\ntitle: D1제목\n---\n## Lyrics\n[Verse 1]\n한 줄\n", encoding="utf-8")
+    (d1a / "lyrics.srt").write_text("1\n00:00:00,500 --> 00:00:02,000\n한 줄\n", encoding="utf-8")
+    (d1a / "lyrics.lrc").write_bytes("[00:00.50]깨진LRC\n".encode("utf-16"))
+    p_d1a = importer.import_song(d1a, log=lambda *_: None)
+    assert read_json(p_d1a / "lyrics.json")["source"] == "srt"
+    assert read_json(p_d1a / "lyrics.json")["lines"][0]["section"] == "1절"
+
+    d1b = tmp_path / "d1-ti-only"
+    d1b.mkdir()
+    _make_wav(d1b / "audio.wav", 4.0)
+    (d1b / "lyrics.lrc").write_text("[ti:제목만]\n", encoding="utf-8")
+    (d1b / "lyrics.srt").write_text("1\n00:00:00,500 --> 00:00:02,000\n진짜 가사\n", encoding="utf-8")
+    p_d1b = importer.import_song(d1b, log=lambda *_: None)
+    assert read_json(p_d1b / "project.json")["title"] == "제목만"
+    assert read_json(p_d1b / "lyrics.json")["source"] == "srt"
+    assert read_json(p_d1b / "lyrics.json")["lines"][0]["text"] == "진짜 가사"
+
+    # D2: broken front matter in .md raises LyricsError instead of turning metadata into lyrics
+    broken_md = tmp_path / "broken.md"
+    broken_md.write_text("---\ntitle: Demo\nStudio draft\n", encoding="utf-8")
+    prev_lyrics = read_json(song.root / "lyrics.json")
+    with pytest.raises(ProjectError, match="앞머리"):
+        importer.attach_lyrics(Project(song.root), broken_md, log=lambda *_: None)
+    assert read_json(song.root / "lyrics.json") == prev_lyrics
+
+
 def test_messages_table_covers_lyrics_and_importer_tr_calls():
     engine_dir = Path(importer.__file__).parent
     msg_tree = ast.parse((engine_dir / "messages.py").read_text(encoding="utf-8"))

@@ -325,5 +325,9 @@ internal static partial class Program
         Check(EngineStdout.LastInt("not json\n{\"lines\":\"oops\"}\n", "lines") is null, "wrong type returns null");
         Check(EngineStdout.LastString("warn\n{\"folder\":\"/tmp/song\"}\n", "folder") == "/tmp/song", "warning before folder JSON");
         Check(EngineStdout.LastString("{\"broken\n", "folder") is null, "invalid JSON returns null");
+        var conflict = new CoreException("io", "marks.json conflict");
+        var writeFail = new CoreException("io", "marks.json write failed");
+        Check(conflict.IsUnsavedMarks && conflict.IsMarksConflict, "marks conflict detected");
+        Check(writeFail.IsUnsavedMarks && !writeFail.IsMarksConflict, "plain write fail is not conflict");
     }
 }

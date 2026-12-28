@@ -1675,6 +1675,26 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "LRC 歌詞をスキップしました（形式エラー）: {name}",
         "zh-Hans": "已跳过 LRC 歌词（格式无效）：{name}",
     },
+    "Markdown 앞머리(---) 형식이 올바르지 않아요: {path}": {
+        "en": "Invalid Markdown front matter (---): {path}",
+        "ja": "Markdown のフロントマター（---）の形式が正しくありません: {path}",
+        "zh-Hans": "Markdown 前置元数据（---）格式无效：{path}",
+    },
+    "이전 프로젝트 교체 기록을 읽을 수 없어요({path}). 안전을 위해 가져오기를 멈췄어요.": {
+        "en": "Couldn't read the previous project replacement record ({path}). Stopped importing for safety.",
+        "ja": "以前のプロジェクト置き換え記録を読み取れません（{path}）。安全のため取り込みを中止しました。",
+        "zh-Hans": "无法读取之前的项目替换记录（{path}）。为安全起见已停止导入。",
+    },
+    "이전 백업({backup})이 아직 정리되지 않아 같은 이름의 프로젝트 작업을 진행할 수 없어요: {error}": {
+        "en": "Can't proceed on this project name while the previous backup ({backup}) hasn't been cleaned up: {error}",
+        "ja": "以前のバックアップ（{backup}）がまだ整理されていないため、同じ名前のプロジェクト操作を進められません: {error}",
+        "zh-Hans": "旧备份（{backup}）尚未清理完成，无法继续操作同名项目：{error}",
+    },
+    "이전 프로젝트 교체가 완전히 끝나지 않았어요. 원본 백업({backup})과 교체 기록({journal})을 확인해 주세요.": {
+        "en": "The previous project replacement didn't finish cleanly. Check the original backup ({backup}) and replacement record ({journal}).",
+        "ja": "以前のプロジェクト置き換えが完了していません。元のバックアップ（{backup}）と置き換え記録（{journal}）を確認してください。",
+        "zh-Hans": "之前的项目替换未完全完成。请检查原始备份（{backup}）和替换记录（{journal}）。",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

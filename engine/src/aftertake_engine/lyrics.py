@@ -457,6 +457,10 @@ def suno_words_to_lines(text: str, duration: float) -> dict:
     """Convert Suno lyric alignment JSON or `start end word` lines into a `lyrics.json` v1 document."""
     from .project import SCHEMA_VERSION
 
+def _suno_words_to_lines_detail(text: str, duration: float) -> tuple[dict, str]:
+    """Convert Suno alignment input into `(lyrics_doc, canonical_suno_json)`."""
+    from .project import SCHEMA_VERSION
+
     raw = text.strip()
     try:
         data = _strict_json_loads(raw)
@@ -547,7 +551,24 @@ def suno_words_to_lines(text: str, duration: float) -> dict:
         })
     if len(lines) > MAX_LYRIC_LINES:
         raise LyricsError(tr("가사 줄 수가 너무 많아요(최대 {n}줄).", n=MAX_LYRIC_LINES))
-    return {"schema_version": SCHEMA_VERSION, "source": "suno", "lines": lines}
+    canonical_suno = json.dumps(
+        {
+            "words": [
+                {"word": w["w"], "start_s": w["s"], "end_s": w["e"], "success": True}
+                for ln in lines
+                for w in ln["words"]
+            ]
+        },
+        ensure_ascii=False,
+        indent=2,
+    ) + "\n"
+    suno_words(canonical_suno)
+    return {"schema_version": SCHEMA_VERSION, "source": "suno", "lines": lines}, canonical_suno
+
+
+def suno_words_to_lines(text: str, duration: float) -> dict:
+    """Convert Suno lyric alignment JSON or `start end word` lines into a `lyrics.json` v1 document."""
+    return _suno_words_to_lines_detail(text, duration)[0]
 
 
 def _parse_lyrics_file_detail(path: Path, duration: float, *, max_bytes: int = MAX_LYRICS_BYTES) -> tuple[dict, str | None]:
@@ -583,7 +604,7 @@ def _parse_lyrics_file_detail(path: Path, duration: float, *, max_bytes: int = M
         if isinstance(data, dict) and "lines" in data:
             return validate_lyrics_json(data, require_non_empty=True), None
         if (isinstance(data, dict) and "words" in data) or isinstance(data, list):
-            return suno_words_to_lines(text, dur), text
+            return _suno_words_to_lines_detail(text, dur)
         raise LyricsError(tr("지원하지 않는 가사 JSON 형식이에요: {path}", path=path))
 
     if suffix == ".lrc":
@@ -630,9 +651,14 @@ def _parse_lyrics_file_detail(path: Path, duration: float, *, max_bytes: int = M
 
     if suffix in (".txt", ".md"):
         if suffix == ".md":
-            try:
-                song = parse_song(text)
-            except SongFormatError:
+            from .songfile import _strip_fences
+
+            if _strip_fences(text).startswith("---"):
+                try:
+                    song = parse_song(text)
+                except SongFormatError as exc:
+                    raise LyricsError(tr("Markdown 앞머리(---) 형식이 올바르지 않아요: {path}", path=path)) from exc
+            else:
                 normalized_md = unicodedata.normalize("NFC", text).lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
                 sec_body = _lyrics_section(normalized_md)
                 if sec_body:
