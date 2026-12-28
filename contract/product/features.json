@@ -27,7 +27,8 @@
         "windows": ["windows/WinUI/Views/LibraryView.cs", "windows/WinUI/Core/LibraryCatalog.cs", "windows/WinUI/Core/UserFolders.cs", "windows/core/src/files/project.rs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Shell/EmptyProject.swift#EmptyProject", "app/Sources/AfterTake/Model/AppModel+Import.swift#AppModel"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/LibraryView.cs#MainWindow", "windows/WinUI/Core/LibraryCatalog.cs#LibraryCatalog"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/LibraryView.cs#MainWindow", "windows/WinUI/Core/LibraryCatalog.cs#LibraryCatalog"]},
+      "e2e": {"mac": ["M.launch", "M.projects"], "windows": ["W1.window", "W2.cycle"]}
     },
     {
       "id": "timeline.overview",
@@ -38,7 +39,8 @@
         "windows": ["windows/WinUI/Views/TimelineCanvas.cs", "windows/WinUI/Views/Redraw.cs", "windows/WinUI/Core/TimelineLayout.cs", "windows/WinUI/Core/TimelineData.cs", "windows/core/src/layout.rs", "windows/core/src/app/folds.rs", "windows/core/src/app/state.rs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawRuler"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawOverview"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawOverview"]},
+      "e2e": {"mac": ["M.launch"], "windows": ["W2.lanes"]}
     },
     {
       "id": "timeline.markers",
@@ -49,42 +51,48 @@
         "windows": ["windows/WinUI/Views/SidePanel.cs", "windows/core/src/app/marks.rs", "windows/core/src/app/slots.rs", "windows/core/src/app/ai.rs", "windows/core/src/app/undo.rs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawFlags", "app/Sources/AfterTake/UI/MarkDetail/MarkDetail.swift#MarkDetail"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawFlags", "windows/WinUI/Views/MarkerDetail.cs#MainWindow"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawFlags", "windows/WinUI/Views/MarkerDetail.cs#MainWindow"]},
+      "e2e": {"mac": ["M.marker", "M.panel"], "windows": ["W2.panes", "W2.lanes"]}
     },
     {
       "id": "timeline.marker-resize",
       "title": "Markers: drag a marker body or its start/end edges to adjust timing",
       "claims": [],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#mouseDragged"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#HitMarkDrag", "windows/WinUI/Core/UiLogic.cs#HitMarkEdge"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#HitMarkDrag", "windows/WinUI/Core/UiLogic.cs#HitMarkEdge"]},
+      "e2e": {"mac": [], "windows": [], "reason": "Pointer-drag edge resize is covered by unit tests (ModelStateTests/UiLogicTests), not scripted smoke walks."}
     },
     {
       "id": "timeline.original",
       "title": "Timeline: the original's waveform",
       "claims": ["mac.lane.original", "win.lane.Wave"],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawWave"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawWave"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawWave"]},
+      "e2e": {"mac": ["M.launch"], "windows": ["W2.lanes"]}
     },
     {
       "id": "timeline.difference",
       "title": "Timeline: what a fix changed, and hearing only that",
       "claims": ["mac.lane.diff", "win.lane.Diff"],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawDiff"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawDiff"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawDiff"]},
+      "e2e": {"mac": [], "windows": ["W2.lanes"], "mac_reason": "Diff lane toggling is covered by app-tests; Mac smoke focuses on marker/panel/master/lyrics/archive."}
     },
     {
       "id": "timeline.spectrogram",
       "title": "Timeline: spectrogram, and marking a frequency band on it",
       "claims": ["mac.lane.spectrum", "mac.guide.spectrogram", "win.lane.Spectrum", "win.guide.Spectrogram"],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawSpectrogram"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawSpectrum"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawSpectrum"]},
+      "e2e": {"mac": [], "windows": ["W2.panes", "W2.lanes"], "mac_reason": "Spectrogram band marking is covered by app-tests rather than background smoke events."}
     },
     {
       "id": "timeline.fixes",
       "title": "Timeline: one lane for each fixed version of the open marker",
       "claims": ["mac.lane.takes", "win.lane.Takes"],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawTake"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawTakes"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawTakes"]},
+      "e2e": {"mac": [], "windows": ["W2.lanes"], "mac_reason": "Fix-lane click auditioning is covered by app-tests."}
     },
     {
       "id": "timeline.lyrics",
@@ -95,14 +103,28 @@
         "windows": ["windows/WinUI/Views/TimelineCanvas.cs", "windows/WinUI/Core/AfterTakeCoreClient.Song.cs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawLyrics"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawLyrics"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawLyrics"]},
+      "e2e": {"mac": ["M.lyrics"], "windows": ["W2.lanes", "W5.lyrics"]}
+    },
+    {
+      "id": "timeline.lyrics-attach",
+      "title": "Lyrics: attach a standalone lyrics file onto an open song",
+      "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/Model/AppModel+Import.swift"],
+        "windows": ["windows/WinUI/MainWindow.cs", "windows/WinUI/Core/UiLogic.cs"]
+      },
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppModel+Import.swift#attachLyrics"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/MainWindow.cs#AttachLyricsFileAsync"]},
+      "e2e": {"mac": ["M.lyrics"], "windows": ["W5.lyrics"]}
     },
     {
       "id": "timeline.lyrics-offset",
       "title": "Lyrics: nudge or reset sync offset in the UI",
       "claims": [],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppModel+Words.swift#nudgeLyrics", "app/Sources/AfterTake/AfterTakeApp.swift#nudgeLyrics"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/MainWindow.cs#NudgeLyricsAsync", "windows/WinUI/Input/Shortcuts.cs#ControlKey"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/MainWindow.cs#NudgeLyricsAsync", "windows/WinUI/Input/Shortcuts.cs#ControlKey"]},
+      "e2e": {"mac": [], "windows": [], "reason": "Lyrics offset nudge/reset shortcuts are covered by unit tests."}
     },
     {
       "id": "timeline.sections",
@@ -113,14 +135,16 @@
         "windows": ["windows/WinUI/Views/TimelineCanvas.cs", "windows/core/src/app/mod.rs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawSections", "app/Sources/AfterTake/UI/TimelineView.swift#drawBars"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawSections", "windows/WinUI/Views/TimelineCanvas.cs#DrawBars"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawSections", "windows/WinUI/Views/TimelineCanvas.cs#DrawBars"]},
+      "e2e": {"mac": ["M.projects"], "windows": ["W2.lanes"]}
     },
     {
       "id": "timeline.beat-analysis",
       "title": "Tempo: run beat and bar analysis from the app",
       "claims": [],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppModel+Melody.swift#analyzeBeats"]},
-      "windows": {"status": "shipped", "anchors": ["windows/core/src/ffi/song.rs#AnalyzeBeats", "windows/WinUI/MainWindow.cs#AnalyzeBeatsAsync"]}
+      "windows": {"status": "shipped", "anchors": ["windows/core/src/ffi/song.rs#AnalyzeBeats", "windows/WinUI/MainWindow.cs#AnalyzeBeatsAsync"]},
+      "e2e": {"mac": [], "windows": [], "reason": "Requires engine beat/bar analysis subprocess; covered by engine and core integration tests."}
     },
     {
       "id": "timeline.notes",
@@ -131,7 +155,8 @@
         "windows": ["windows/WinUI/Views/TimelineCanvas.cs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawNotes"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawNotes"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawNotes"]},
+      "e2e": {"mac": [], "windows": ["W2.lanes"], "mac_reason": "Piano-roll note picking is covered by app-tests."}
     },
     {
       "id": "stems",
@@ -142,7 +167,8 @@
         "windows": ["windows/WinUI/Views/Dialogs/StemsDialog.cs", "windows/WinUI/Views/SongTopBar.cs", "windows/WinUI/Views/TimelineCanvas.cs", "windows/WinUI/Core/StemTimeEstimator.cs", "windows/core/src/app/split.rs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Stems/StemsSection.swift#StemsSection", "app/Sources/AfterTake/UI/TimelineView.swift#drawStems"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/StemsDialog.cs#StemsDialog", "windows/WinUI/Views/TimelineCanvas.cs#DrawStems"], "note": "In the top bar, timeline stem lanes, and a dialog; no MLX-only splits."}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/StemsDialog.cs#StemsDialog", "windows/WinUI/Views/TimelineCanvas.cs#DrawStems"], "note": "In the top bar, timeline stem lanes, and a dialog; no MLX-only splits."},
+      "e2e": {"mac": [], "windows": [], "reason": "Local stem separation requires downloaded ML weights and hardware; covered by engine/core tests and Tier 2 live QA."}
     },
     {
       "id": "stems.runners",
@@ -153,7 +179,8 @@
         "windows": ["windows/WinUI/Views/Dialogs/StemsDialog.cs", "windows/WinUI/Core/ManagedStemRunners.cs", "windows/WinUI/Core/StemRunnerRecovery.cs", "windows/core/src/files/runners.rs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Sheets/CustomStemRunnersSheet.swift#CustomStemRunnersSheet"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/StemsDialog.cs#CustomRunnersAsync"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/StemsDialog.cs#CustomRunnersAsync"]},
+      "e2e": {"mac": [], "windows": [], "reason": "External runner installation requires network/GPU and is covered by engine tests and Tier 2 live QA."}
     },
     {
       "id": "stages",
@@ -164,14 +191,16 @@
         "windows": ["windows/WinUI/Views/TimelineCanvas.cs", "windows/WinUI/Views/SongTopBar.cs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/EasyStage.swift#EasyStage"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#Lanes"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#Lanes"]},
+      "e2e": {"mac": ["M.panel"], "windows": ["W2.lanes"]}
     },
     {
       "id": "compare",
       "title": "A/B: original against fixes on the number keys, in step",
       "claims": [],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppModel+Slots.swift#AppModel"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SongTopBar.cs#AbSwitch"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SongTopBar.cs#AbSwitch"]},
+      "e2e": {"mac": ["M.master"], "windows": ["P1.playback", "W5.master"]}
     },
     {
       "id": "requests",
@@ -182,7 +211,8 @@
         "windows": ["windows/WinUI/Views/MarkerDetail.cs", "windows/core/src/app/easy.rs", "windows/core/src/app/deck.rs", "windows/core/src/app/search.rs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/MarkDetail/AskClaude.swift#AskClaude"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/MarkerDetail.cs#AddRequest"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/MarkerDetail.cs#AddRequest"]},
+      "e2e": {"mac": [], "windows": [], "reason": "AI request queue and card deck workflows are covered by core/app unit tests."}
     },
     {
       "id": "ai-setup",
@@ -193,7 +223,8 @@
         "windows": ["windows/WinUI/Views/Dialogs/SetupGuideDialog.cs", "windows/WinUI/Core/SetupGuideLogic.cs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Sheets/SetupGuideSheet.swift#SetupGuideSheet"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/SetupGuideDialog.cs#SetupGuideDialog"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/SetupGuideDialog.cs#SetupGuideDialog"]},
+      "e2e": {"mac": [], "windows": [], "reason": "MCP client setup instructions are static UI verified by unit tests and manual visual review."}
     },
     {
       "id": "checkup",
@@ -204,7 +235,8 @@
         "windows": ["windows/WinUI/Views/SidePanel.cs", "windows/core/src/app/ai.rs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Marks/CheckupSection.swift#CheckupSection"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SidePanel.cs#CheckupEmpty"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SidePanel.cs#CheckupEmpty"]},
+      "e2e": {"mac": [], "windows": ["W2.panes"], "mac_reason": "Checkup engine scan is covered by engine/app tests."}
     },
     {
       "id": "master",
@@ -215,7 +247,8 @@
         "windows": ["windows/WinUI/Views/SidePanel.cs", "windows/WinUI/Views/Dialogs/SaveSongDialog.cs", "windows/core/src/ffi/core/commands/engine.rs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Master/MasterSection.swift#MasterSection", "app/Sources/AfterTake/UI/Master/CodecBlock.swift#CodecBlock"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SidePanel.cs#MakeMaster", "windows/WinUI/Views/SidePanel.cs#MakeCodecs"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SidePanel.cs#MakeMaster", "windows/WinUI/Views/SidePanel.cs#MakeCodecs"]},
+      "e2e": {"mac": ["M.master"], "windows": ["W2.panes", "W5.master"]}
     },
     {
       "id": "vocal-retake",
@@ -226,7 +259,8 @@
         "windows": ["windows/WinUI/Views/Dialogs/RetakeDialog.cs", "windows/WinUI/Core/RetakeState.cs", "windows/WinUI/Core/AfterTakeCoreClient.Retake.cs", "windows/core/src/app/retake.rs", "windows/core/src/ffi/core/commands/retake.rs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/VocalRetakeSheet.swift#VocalRetakeSheet"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/RetakeDialog.cs#RetakeDialog"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/RetakeDialog.cs#RetakeDialog"]},
+      "e2e": {"mac": [], "windows": ["W3.close_once", "W3.guard"], "mac_reason": "Microphone recording and retake sheet are covered by app-tests and manual audio checks."}
     },
     {
       "id": "release-checklist",
@@ -237,7 +271,20 @@
         "windows": ["windows/WinUI/Views/Dialogs/ChecklistDialog.cs", "windows/core/src/app/checklist.rs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/ReleaseChecklistSheet.swift#ReleaseChecklistSheet"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/ChecklistDialog.cs#ChecklistDialog"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/ChecklistDialog.cs#ChecklistDialog"]},
+      "e2e": {"mac": [], "windows": [], "reason": "Release checklist dialog/sheet logic is covered by app and core unit tests."}
+    },
+    {
+      "id": "project.archive",
+      "title": "Project archive: export and re-import a single .aftertake file",
+      "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/Model/AppModel+Import.swift"],
+        "windows": ["windows/WinUI/MainWindow.cs", "windows/WinUI/Core/UiLogic.cs"]
+      },
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppModel+Import.swift#exportProjectArchive"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/MainWindow.cs#ExportProjectArchiveToPathAsync"]},
+      "e2e": {"mac": ["M.archive"], "windows": ["W5.archive"]}
     },
     {
       "id": "beat.sections",
@@ -248,21 +295,24 @@
         "windows": ["windows/WinUI/BeatWorkbenchView.cs", "windows/WinUI/Core/AfterTakeCoreClient.Beat.cs", "windows/core/src/beat/**", "windows/core/src/ffi/core/commands/beat.rs"]
       },
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/BeatEasyPanels.swift#BeatSectionDock"]},
-      "windows": {"status": "beta", "anchors": ["windows/WinUI/BeatWorkbenchView.cs#MainWindow"]}
+      "windows": {"status": "beta", "anchors": ["windows/WinUI/BeatWorkbenchView.cs#MainWindow"]},
+      "e2e": {"mac": ["M.projects"], "windows": ["W2.cycle"]}
     },
     {
       "id": "beat.section-editing",
       "title": "Beat: rename, resize, duplicate and reorder sections",
       "claims": [],
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/Beat/BeatModel.swift#renameSection", "app/Sources/AfterTake/Beat/BeatModel.swift#setSectionBars", "app/Sources/AfterTake/Beat/BeatModel.swift#moveSection"]},
-      "windows": {"status": "beta", "anchors": ["windows/WinUI/BeatWorkbenchView.cs#BuildBeatSections", "windows/core/src/beat/app.rs#move_section", "windows/core/src/beat/app.rs#duplicate_section"]}
+      "windows": {"status": "beta", "anchors": ["windows/WinUI/BeatWorkbenchView.cs#BuildBeatSections", "windows/core/src/beat/app.rs#move_section", "windows/core/src/beat/app.rs#duplicate_section"]},
+      "e2e": {"mac": [], "windows": [], "reason": "Beat section CRUD/reorder is covered by Swift and Rust unit tests."}
     },
     {
       "id": "beat.export-song",
       "title": "Beat: export a beat to a Song project repeatedly with matching folder and slug",
       "claims": [],
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/Model/AppModel+Bridge.swift#createSong"]},
-      "windows": {"status": "beta", "anchors": ["windows/core/src/beat/bounce.rs#export_to_song_from"]}
+      "windows": {"status": "beta", "anchors": ["windows/core/src/beat/bounce.rs#export_to_song_from"]},
+      "e2e": {"mac": [], "windows": [], "reason": "Beat-to-song bounce requires audio rendering and is covered by Swift and Rust tests."}
     },
     {
       "id": "beat.piano-roll",
@@ -273,7 +323,8 @@
         "windows": ["windows/WinUI/Views/BeatPianoRoll.cs", "windows/core/src/beat/schedule.rs"]
       },
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/PianoRollView.swift#PianoRollView"]},
-      "windows": {"status": "beta", "anchors": ["windows/WinUI/Views/BeatPianoRoll.cs#MainWindow"]}
+      "windows": {"status": "beta", "anchors": ["windows/WinUI/Views/BeatPianoRoll.cs#MainWindow"]},
+      "e2e": {"mac": [], "windows": [], "reason": "Piano roll note editing and MIDI import/export are covered by Swift/Rust/engine unit tests."}
     },
     {
       "id": "beat.proposals",
@@ -284,21 +335,24 @@
         "windows": ["windows/WinUI/Core/BeatProposal.cs", "windows/WinUI/BeatWorkbenchView.cs"]
       },
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/BeatView.swift#BeatView"]},
-      "windows": {"status": "beta", "anchors": ["windows/WinUI/Core/BeatProposal.cs#BeatProposal"]}
+      "windows": {"status": "beta", "anchors": ["windows/WinUI/Core/BeatProposal.cs#BeatProposal"]},
+      "e2e": {"mac": [], "windows": [], "reason": "AI beat proposals are covered by contract and unit tests."}
     },
     {
       "id": "beat.mixer",
       "title": "Beat: a mixer with effects, automation and Audio Units",
       "claims": ["mac.beat_tab.mixer"],
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/BeatMixerView.swift#BeatMixerView", "app/Sources/AfterTake/UI/AutomationLaneView.swift#AutomationLaneView", "app/Sources/AfterTake/Beat/BeatAUHost.swift#BeatAUHost"]},
-      "windows": {"status": "gap", "note": "Level, pan, mute and solo only. A beat that uses the Mac's effects, automation or Audio Units is kept whole and not bounced (needs_mac_audio)."}
+      "windows": {"status": "gap", "note": "Level, pan, mute and solo only. A beat that uses the Mac's effects, automation or Audio Units is kept whole and not bounced (needs_mac_audio)."},
+      "e2e": {"mac": [], "windows": [], "mac_reason": "Audio Units and mixer automation require audio plugins/devices; covered by app-tests."}
     },
     {
       "id": "beat.recording",
       "title": "Beat: record or drop audio, and choose the best of several takes",
       "claims": ["mac.beat_tab.tracks"],
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/BeatAudioCompView.swift#BeatAudioCompView", "app/Sources/AfterTake/Beat/BeatRecorder.swift#BeatRecorder"]},
-      "windows": {"status": "gap", "note": "Audio tracks in beat.json are kept and not played."}
+      "windows": {"status": "gap", "note": "Audio tracks in beat.json are kept and not played."},
+      "e2e": {"mac": [], "windows": [], "mac_reason": "Live audio recording requires a microphone; covered by app-tests and manual audio checks."}
     },
     {
       "id": "onboarding",
@@ -309,7 +363,8 @@
         "windows": ["windows/WinUI/Views/SpotlightOverlay.cs", "windows/WinUI/Views/Dialogs/FirstLaunchLanguageDialog.cs", "windows/WinUI/Core/OnboardingLogic.cs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Shell/SpotlightOnboardingOverlay.swift#SpotlightOnboardingOverlay", "app/Sources/AfterTake/UI/Sheets/FirstLaunchLanguageSheet.swift#FirstLaunchLanguageSheet"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SpotlightOverlay.cs#MainWindow", "windows/WinUI/Views/Dialogs/FirstLaunchLanguageDialog.cs#FirstLaunchLanguageDialog"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SpotlightOverlay.cs#MainWindow", "windows/WinUI/Views/Dialogs/FirstLaunchLanguageDialog.cs#FirstLaunchLanguageDialog"]},
+      "e2e": {"mac": [], "windows": [], "reason": "Onboarding tours are suppressed in smoke runs (AFTERTAKE_SKIP_ONBOARDING=1) and covered by unit tests."}
     },
     {
       "id": "languages",
@@ -320,28 +375,32 @@
         "windows": ["windows/WinUI/Core/UiLogic.cs"]
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppLanguage.swift#AppLanguage"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Core/UiLogic.cs#AppLanguages"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Core/UiLogic.cs#AppLanguages"]},
+      "e2e": {"mac": ["M.settings"], "windows": ["I18N.locales"]}
     },
     {
       "id": "theme",
       "title": "Light and dark, following the system or set by hand",
       "claims": [],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Theme.swift#Theme"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/ShellSettings.cs#ApplyTheme"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/ShellSettings.cs#ApplyTheme"]},
+      "e2e": {"mac": [], "windows": ["W4.theme"], "mac_reason": "Mac theme colors are verified via check_theme in tier0 and AppKit rendering tests."}
     },
     {
       "id": "updates",
       "title": "Tell the user about a newer version",
       "claims": [],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppUpdater.swift#AppUpdater", "app/Sources/AfterTake/UI/Sheets/ReleaseNotesSheet.swift#ReleaseNotesSheet"], "note": "Sparkle: downloads and installs after asking."},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Core/UpdateChecker.cs#UpdateChecker", "windows/WinUI/Core/UpdateInstaller.cs#UpdateInstaller", "windows/WinUI/Views/Dialogs/UpdateDialog.cs#UpdateDialog", "windows/WinUI/MainWindow.cs#InstallVerifiedUpdateAsync"], "note": "In-app installation requires consent and a valid ECDSA signature under the embedded P-256 key. Authenticode-signed apps also require the same trusted publisher. AfterTake waits for Setup readiness before closing. Portable and unkeyed builds open the release page."}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Core/UpdateChecker.cs#UpdateChecker", "windows/WinUI/Core/UpdateInstaller.cs#UpdateInstaller", "windows/WinUI/Views/Dialogs/UpdateDialog.cs#UpdateDialog", "windows/WinUI/MainWindow.cs#InstallVerifiedUpdateAsync"], "note": "In-app installation requires consent and a valid ECDSA signature under the embedded P-256 key. Authenticode-signed apps also require the same trusted publisher. AfterTake waits for Setup readiness before closing. Portable and unkeyed builds open the release page."},
+      "e2e": {"mac": [], "windows": [], "reason": "Auto-update checks are disabled in smoke runs (AFTERTAKE_DISABLE_UPDATES=1) and covered by unit tests."}
     },
     {
       "id": "phone-link",
       "title": "Listen and mark from a phone",
       "claims": [],
       "mac": {"status": "off", "anchors": ["app/Sources/AfterTake/Model/AppModel.swift#phoneLinkAvailable"]},
-      "windows": {"status": "off", "anchors": ["windows/WinUI/MainWindow.cs#PhoneLinkAvailable"]}
+      "windows": {"status": "off", "anchors": ["windows/WinUI/MainWindow.cs#PhoneLinkAvailable"]},
+      "e2e": {"mac": [], "windows": []}
     }
   ],
   "parity": {

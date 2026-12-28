@@ -197,6 +197,52 @@ enum DebugScript {
         case "newbeat":
             model.newBeat(title: rest.isEmpty ? "새 비트" : rest, template: .boomBap, showVibePicker: true)
             log("newbeat \(rest)")
+        case "pane":
+            switch rest {
+            case "master": model.openTool(.master); log("pane master")
+            case "checkup": model.openTool(.checkup); log("pane checkup")
+            case "marks", "close": model.closeTool(); log("pane \(rest)")
+            default: log("FAILED: pane \(rest)")
+            }
+        case "attachlyrics":
+            model.attachLyrics(URL(fileURLWithPath: rest))
+            log("attachlyrics \(rest)")
+        case "exportarchive":
+            model.exportProjectArchive(to: URL(fileURLWithPath: rest))
+            log("exportarchive \(rest)")
+        case "importslug":
+            let split = rest.split(separator: " ", maxSplits: 1).map(String.init)
+            guard split.count == 2 else { return log("bad: \(line)") }
+            model.importSong(URL(fileURLWithPath: split[1]), slug: split[0])
+            log("importslug \(split[0]) \(split[1])")
+        case "listenmaster":
+            guard let t = Double(rest), t.isFinite else { return log("bad: \(line)") }
+            model.listenMaster(around: t)
+            log("listenmaster \(t)")
+        case "listencodec":
+            let parts = rest.split(separator: " ").map(String.init)
+            guard parts.count >= 2, parts.count <= 3,
+                  let start = Double(parts[1]), start.isFinite,
+                  let v = model.codec?.versions.first(where: { $0.preset == parts[0] }) else {
+                return log("FAILED: listencodec \(rest)")
+            }
+            let end: Double
+            if parts.count == 3 {
+                guard let parsedEnd = Double(parts[2]), parsedEnd.isFinite else {
+                    return log("FAILED: listencodec \(rest)")
+                }
+                end = parsedEnd
+            } else {
+                end = start
+            }
+            model.listenCodec(v, around: [start, end])
+            log("listencodec \(parts[0]) \(start)")
+        case "lowerceiling":
+            guard let s = model.codec?.suggested_ceiling, s.isFinite, s < model.masterSettings.ceiling - 0.05 else {
+                return log("FAILED: lowerceiling no suggestion")
+            }
+            model.setMaster { $0.ceiling = s }
+            log("lowerceiling \(s)")
         case "log":
             log(rest)
         case "quit":
@@ -439,7 +485,21 @@ enum DebugScript {
             "checked": model.checkup != nil && !model.checkingUp,
             "findings": model.shownFindings.map { ["check": $0.check, "start": $0.start ?? -1, "fixable": AppModel.easyFixable($0)] as [String: Any] },
             "rendering": model.renderingMarkID ?? "",
+            "lyrics_count": model.lines.count,
+            "lyrics_source": model.files?.read(LyricsFile.self, "lyrics.json")?.source ?? "",
+            "busy": !model.activeJobs.isEmpty || model.isImportingOrCreating,
+            "master_loaded": model.loadedSlots.contains(Player.masterSlot),
+            "codec_loaded": model.codec != nil && Player.codecSlots.contains { model.loadedSlots.contains($0) },
+            "master_ceiling": model.masterSettings.ceiling,
+            "master_gr_peaks": model.master?.loudness.gr_peaks?.map(\.at) ?? [],
+            "codec_youtube_overs": model.codec?.versions.first(where: { $0.preset == "youtube" })?.overs.places.compactMap(\.first) ?? [],
+            "codec_prev_summary": model.codec.flatMap { CodecBlock.previousSummaryLine($0, currentCeiling: model.master?.loudness.ceiling ?? model.masterSettings.ceiling) } ?? "",
+            "loop_start": model.loopRange?.lowerBound ?? -1.0,
+            "loop_end": model.loopRange?.upperBound ?? -1.0,
         ]
+        if let sc = model.codec?.suggested_ceiling, sc.isFinite {
+            d["codec_suggested_ceiling"] = sc
+        }
         if let b = model.beat {
             d["beat"] = ["playing": b.playing, "looping": b.looping, "detailed": b.detailedMode,
                          "section": b.selectedSectionID, "sections": b.doc.sections.map { "\($0.name) \($0.bars)" },

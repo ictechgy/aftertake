@@ -62,6 +62,7 @@
       "rule": "A run that crashed, logged a crash, failed a row, skipped or could not start is never reported as a pass.",
       "fixed_in": "the commit that added this file",
       "ui_smoke": ["END.quiet"],
+      "mac_ui_smoke": ["M.quiet"],
       "tests": [
         "windows/WinUI/Core.Tests/LiveQa.ps1#Get-QaVerdict",
         "windows/WinUI/Core.Tests/SmokeTests.cs#WhatAResultMeans",
@@ -116,6 +117,30 @@
         "scripts/tests/test_completion.py#test_a_mac_release_needs_updated_and_freshly_acked_release_notes",
         "engine/tests/test_mac_packaging.py#test_packaging_and_appcast_refuse_missing_release_notes"
       ]
+    },
+    {
+      "id": "E2E-LYRICS",
+      "platform": "all",
+      "rule": "Attaching a standalone lyrics file onto an open song persists lyrics.json and updates the live timeline/state on both Mac and Windows.",
+      "ui_smoke": ["W5.lyrics"],
+      "mac_ui_smoke": ["M.lyrics"],
+      "tests": ["engine/tests/test_lyrics_archive.py#test_attach_lyrics_formats_cli_and_errors"]
+    },
+    {
+      "id": "E2E-ARCHIVE",
+      "platform": "all",
+      "rule": "Exporting an open song as .aftertake and importing it back restores the project metadata, marker, stems, and attached lyrics on both Mac and Windows.",
+      "ui_smoke": ["W5.archive"],
+      "mac_ui_smoke": ["M.archive"],
+      "tests": ["engine/tests/test_lyrics_archive.py#test_archive_song_and_beat_round_trip"]
+    },
+    {
+      "id": "E2E-MASTER-PEAKS",
+      "platform": "all",
+      "rule": "The Master pane displays clickable limiter/codec peak jump buttons and previous-comparison summary, jumping to the matching slot/time and persisting the suggested ceiling on both Mac and Windows.",
+      "ui_smoke": ["W5.master"],
+      "mac_ui_smoke": ["M.master"],
+      "tests": ["engine/tests/test_master.py#test_limiter_peak_moments_and_previous_codec_summary"]
     }
   ]
 }

@@ -11,6 +11,7 @@
 // reads the result.
 
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -37,7 +38,7 @@ internal static class UiSmoke
     internal const int AlreadyAChild = unchecked((int)0x800F1000);
 
     private static readonly SmokeReport Report = new(
-        ["W1.window", "W1.controls", "W2.cycle", "W2.panes", "W2.lanes", "P1.playback", "W3.close_once", "W3.guard", "W4.theme", "I18N.locales", "END.quiet"]);
+        ["W1.window", "W1.controls", "W2.cycle", "W2.panes", "W2.lanes", "P1.playback", "W5.master", "W4.theme", "I18N.locales", "W3.close_once", "W3.guard", "W5.lyrics", "W5.archive", "END.quiet"]);
     private static readonly JsonObject Facts = new();
     private static readonly Stopwatch Clock = new();
     private static string? _out, _root;
@@ -46,6 +47,7 @@ internal static class UiSmoke
     private static string _at = "start";
 
     internal static int ReparentingErrors => Volatile.Read(ref _alreadyAChild);
+    internal static string RunRoot => _root!;
 
     public static bool Asked(string[] args) => args.Contains(Flag, StringComparer.Ordinal) || args.Contains(ProbeFlag, StringComparer.Ordinal);
 
@@ -242,6 +244,7 @@ internal static class UiSmoke
         string sha = WriteTones(Path.Combine(one, "audio.wav"), FirstSeconds, 220, 330);
         WriteSong(one, FirstSong, FirstSeconds, sha, 1.0, 2.5);
         WriteLanes(one);
+        WriteMasterAndCodec(one, FirstSeconds, sha);
 
         string two = Directory.CreateDirectory(Path.Combine(projects, "smoke-song-two")).FullName;
         Directory.CreateDirectory(Path.Combine(two, "stems"));
@@ -322,6 +325,82 @@ internal static class UiSmoke
                     ["melody"] = new JsonObject { ["kept"] = false, ["similarity"] = 0.8, ["differs"] = new JsonArray(new JsonArray(1.2, 1.6)), ["removed"] = new JsonArray(new JsonArray(1.8, 2.2)) },
                 },
                 new JsonObject { ["id"] = "smoke-b", ["number"] = 2, ["label"] = "smoke b", ["file"] = "candidates/smoke-b.wav", ["mark_id"] = "m1" }),
+        });
+    }
+
+    private static void WriteMasterAndCodec(string folder, double seconds, string audioSha)
+    {
+        const int rate = 48000;
+        int frames = (int)(rate * seconds);
+        File.Copy(Path.Combine(folder, "audio.wav"), Path.Combine(folder, "master-smoke.wav"), overwrite: true);
+        float[] pcm = new float[frames * 2];
+        for (int i = 0; i < frames; i++)
+        {
+            float sample = (float)(0.2 * Math.Sin(2 * Math.PI * 220.0 * i / rate));
+            pcm[i * 2] = sample;
+            pcm[i * 2 + 1] = sample;
+        }
+        byte[] raw = new byte[pcm.Length * 4];
+        Buffer.BlockCopy(pcm, 0, raw, 0, raw.Length);
+        File.WriteAllBytes(Path.Combine(folder, "codec-youtube-smoke.f32"), raw);
+
+        JsonObject settings = new()
+        {
+            ["denoise"] = false, ["soften"] = false, ["polish"] = false,
+            ["loudness"] = true, ["target"] = -14.0, ["ceiling"] = -1.0,
+            ["loudness_mode"] = "true_peak_limit", ["lra"] = 9.5,
+        };
+        WriteJson(Path.Combine(folder, "app.json"), new JsonObject { ["schema_version"] = 1, ["lyrics_offset"] = 0.0, ["master"] = (JsonObject)settings.DeepClone() });
+        WriteJson(Path.Combine(folder, "master.json"), new JsonObject
+        {
+            ["schema_version"] = 1, ["created"] = "2026-12-22T00:00:00Z", ["file"] = "master-smoke.wav",
+            ["sample_rate"] = rate, ["channels"] = 2, ["duration"] = seconds,
+            ["inputs"] = new JsonObject { ["fixes"] = new JsonArray(), ["bases"] = new JsonArray(), ["settings"] = settings, ["audio_sha256"] = audioSha },
+            ["fixes"] = new JsonArray(), ["members"] = new JsonArray(), ["changed"] = new JsonArray(), ["warnings"] = new JsonArray(),
+            ["loudness"] = new JsonObject
+            {
+                ["on"] = true, ["target"] = -14.0, ["ceiling"] = -1.0,
+                ["before"] = new JsonObject { ["i"] = -20.7, ["tp"] = -3.5, ["lra"] = 6.2 },
+                ["gain_db"] = 2.4,
+                ["after"] = new JsonObject { ["i"] = -14.0, ["tp"] = -1.0, ["lra"] = 6.1 },
+                ["stopped_by_peak"] = false, ["mode"] = "true_peak_limit", ["effective_mode"] = "true_peak_limit",
+                ["target_met"] = true, ["lra_before"] = 6.2, ["lra_after"] = 6.1,
+                ["max_gr_db"] = 2.4, ["max_gr_time_s"] = 3.0,
+                ["gr_peaks"] = new JsonArray(new JsonObject { ["at"] = 3.0, ["db"] = 2.4 }),
+            },
+            ["diagnostics"] = new JsonObject
+            {
+                ["true_peak_4x_db"] = -1.0, ["peak_time_s"] = 3.0, ["crest_db"] = 14.0,
+                ["plr_db"] = 13.0, ["low_corr"] = 0.94, ["clip_runs"] = 0, ["dc_offset_db"] = -78.2,
+            },
+        });
+        WriteJson(Path.Combine(folder, "codec.json"), new JsonObject
+        {
+            ["schema_version"] = 1, ["recipe"] = 3, ["created"] = "2026-12-22T00:01:00Z",
+            ["master_file"] = "master-smoke.wav", ["master_tp"] = -1.0,
+            ["sample_rate"] = rate, ["channels"] = 2, ["frames"] = frames, ["format"] = "f32le",
+            ["versions"] = new JsonArray(new JsonObject
+            {
+                ["preset"] = "youtube", ["service"] = "YouTube", ["codec"] = "Opus", ["kbps"] = 128, ["encoder"] = "libopus",
+                ["rate"] = rate, ["stream"] = new JsonObject { ["rate"] = rate, ["channels"] = 2 },
+                ["delay_measured"] = 0, ["delay_applied"] = 0, ["tail_trimmed"] = 0,
+                ["size_bytes"] = raw.Length, ["file"] = "codec-youtube-smoke.f32",
+                ["peak_db"] = 0.12, ["tp"] = 0.31, ["i"] = -14.0,
+                ["overs"] = new JsonObject
+                {
+                    ["samples"] = 8, ["count"] = 1,
+                    ["places"] = new JsonArray(new JsonArray(4.0, 4.01)),
+                },
+                ["peak_margin"] = -1.31, ["peak_time_s"] = 4.0,
+                ["tp_peaks"] = new JsonArray(new JsonObject { ["at"] = 4.0, ["tp"] = 0.31 }),
+            }),
+            ["skipped"] = new JsonArray(),
+            ["suggested_ceiling"] = -1.5,
+            ["previous_summary"] = new JsonObject
+            {
+                ["master_file"] = "master-old.wav", ["ceiling"] = -0.5, ["master_i"] = -14.0, ["master_tp"] = -0.5,
+                ["worst_tp"] = 0.85, ["over_ceiling_count"] = 3, ["overs_samples"] = 24,
+            },
         });
     }
 
@@ -623,6 +702,46 @@ public sealed partial class MainWindow
             return "played and paused with the play button";
         }, SmokeTrouble);
 
+        await UiSmoke.CheckAsync("W5.master", async () =>
+        {
+            Press(Find<Button>("Pane.Master"));
+            await SmokeUntil(() =>
+                _state?["master"]?["loaded"]?.GetValue<bool>() == true
+                && (_state?["codec"] as JsonArray)?.Any(c => c?["preset"]?.GetValue<string>() == "youtube" && c["ready"]?.GetValue<bool>() == true) == true
+                && Found<Button>("Master.GrPeak.0") && Found<Button>("Codec.Peak.youtube_0")
+                && Found<TextBlock>("Codec.PreviousSummary") && Found<Button>("Codec.LowerCeiling"),
+                "master/codec peak controls did not appear");
+            await SmokeSettle();
+
+            Press(Find<Button>("Master.GrPeak.0"));
+            await SmokeUntil(() => _state?["audio"]?["active_slot"]?.GetValue<int>() == 11
+                && _core.TrySnapshot(out var now) && now.Time >= 1.5 && now.Time <= 4.5,
+                "GR peak button did not jump master around 3.0 s");
+
+            Press(Find<Button>("Codec.Peak.youtube_0"));
+            await SmokeUntil(() => _state?["audio"]?["active_slot"]?.GetValue<int>() == 13
+                && _core.TrySnapshot(out var now) && now.Time >= 2.5 && now.Time <= 5.5,
+                "codec peak button did not jump youtube around 4.0 s");
+
+            Press(Find<Button>("Codec.LowerCeiling"));
+            await SmokeUntil(() => Math.Abs((_state?["master_settings"]?["ceiling"]?.GetValue<double>() ?? 0.0) - (-1.5)) < 0.01,
+                "lower ceiling button did not persist -1.5 dBTP");
+            string appJsonPath = Path.Combine(_projectDir!, "app.json");
+            Must(File.Exists(appJsonPath), "app.json missing after lower ceiling");
+            double? diskCeil = JsonNode.Parse(File.ReadAllText(appJsonPath))?["master"]?["ceiling"]?.GetValue<double>();
+            Must(diskCeil is double dc && Math.Abs(dc - (-1.5)) < 0.01,
+                $"on-disk app.json master.ceiling did not persist -1.5: {diskCeil}");
+
+            await Safe(() => ChangeSong(() =>
+            {
+                if (_core.TrySnapshot(out var now) && now.IsPlaying) _core.SongTogglePlay();
+                _core.PressDigit(0);
+            }));
+            Press(Find<Button>("Pane.Marks"));
+            await SmokeSettle();
+            return "GR peak, codec peak, previous summary, and lower ceiling verified";
+        }, SmokeTrouble);
+
         await UiSmoke.CheckAsync("W4.theme", async () =>
         {
             var measured = new JsonObject();
@@ -720,6 +839,74 @@ public sealed partial class MainWindow
             Must(!_dialogs.Busy, "the dialog is still there");
             await SmokeBack();
             return "a take: asked, stayed, asked, closed";
+        }, SmokeTrouble);
+
+        await UiSmoke.CheckAsync("W5.lyrics", async () =>
+        {
+            await SmokeOpen(UiSmoke.SecondSong);
+            string srtPath = Path.Combine(UiSmoke.RunRoot, "smoke-attach.srt");
+            File.WriteAllText(srtPath, "1\n00:00:00,500 --> 00:00:02,000\n첫째 줄\n\n2\n00:00:02,500 --> 00:00:04,500\n둘째 줄\n", new UTF8Encoding(false));
+            await AttachLyricsFileAsync(srtPath, _projectDir!, _projectVersion);
+            Must(_lyricsAttachJob is not null, "attach-lyrics job did not start");
+            await SmokeUntil(() => _lyricsAttachJob is null && !_jobs.Busy && File.Exists(Path.Combine(_projectDir!, "lyrics.json")),
+                "attached SRT lyrics did not finish", 60000);
+            await SmokeSettle();
+            string lyrFile = Path.Combine(_projectDir!, "lyrics.json");
+            Must(File.Exists(lyrFile), "lyrics.json was not written");
+            var lyrDoc = JsonNode.Parse(File.ReadAllText(lyrFile))!.AsObject();
+            Must(lyrDoc["source"]?.GetValue<string>() == "srt" && lyrDoc["lines"]?.AsArray().Count == 2,
+                $"unexpected lyrics.json after attach: {lyrDoc["source"]}, {lyrDoc["lines"]?.AsArray().Count}");
+            JsonNode? coreLyr = _core.ReadJson("lyrics.json");
+            Must(coreLyr?["source"]?.GetValue<string>() == "srt" && coreLyr?["lines"]?.AsArray().Count == 2,
+                $"core lyrics.json mismatch after attach: {coreLyr?["source"]}, {coreLyr?["lines"]?.AsArray().Count}");
+            Must(_state?["folds"]?["has_lyrics"]?.GetValue<bool>() == true,
+                "state folds.has_lyrics did not become true after attach");
+            return "attached 2-line SRT onto smoke song two";
+        }, SmokeTrouble);
+
+        await UiSmoke.CheckAsync("W5.archive", async () =>
+        {
+            string archivePath = Path.Combine(UiSmoke.RunRoot, "smoke-exported.aftertake");
+            string songDir = _projectDir!;
+            await ExportProjectArchiveToPathAsync(archivePath, songDir, _projectVersion);
+            Must(_archiveExportJob is not null, "export-project job did not start");
+            await SmokeUntil(() => _archiveExportJob is null && !_jobs.Busy && File.Exists(archivePath),
+                "project archive export did not finish", 60000);
+            using (var zip = ZipFile.OpenRead(archivePath))
+            {
+                Must(zip.GetEntry("aftertake-archive.json") is not null,
+                    "exported .aftertake is missing aftertake-archive.json");
+            }
+            await SmokeBack();
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    Directory.Delete(songDir, recursive: true);
+                    break;
+                }
+                catch (Exception ex) when (attempt < 10 && ex is IOException or UnauthorizedAccessException)
+                {
+                    await Task.Delay(100);
+                }
+            }
+            RefreshLibrary();
+            await SmokeSettle();
+            Must(ProjectRow(UiSmoke.SecondSong) is null, "deleted song still appears in library");
+            await TakeInAsync([(archivePath, false)], allowCloseCurrent: true);
+            Must(_importJob is not null, "archive import job did not start");
+            await SmokeUntil(() => _importJob is null && !_jobs.Busy && !_opening && _viewKind == WorkbenchView.Song
+                && _projectDir is not null
+                && _state?["project"]?["title"]?.GetValue<string>() == UiSmoke.SecondSong
+                && Marks().Count() == 1,
+                "re-imported .aftertake did not restore song and marker", 60000);
+            await SmokeSettle();
+            JsonNode? restoredCoreLyr = _core.ReadJson("lyrics.json");
+            Must(restoredCoreLyr?["source"]?.GetValue<string>() == "srt" && restoredCoreLyr?["lines"]?.AsArray().Count == 2,
+                $"restored core lyrics.json mismatch: {restoredCoreLyr?["source"]}, {restoredCoreLyr?["lines"]?.AsArray().Count}");
+            Must(File.Exists(Path.Combine(_projectDir!, "stems", "vocals.wav")), "restored stems/vocals.wav missing");
+            await SmokeBack();
+            return "exported, removed, and re-imported .aftertake with marker, stems, and SRT lyrics";
         }, SmokeTrouble);
 
         await UiSmoke.CheckAsync("END.quiet", async () =>

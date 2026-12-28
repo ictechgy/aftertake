@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 import zlib
 from pathlib import Path
 from unittest import mock
@@ -444,6 +445,58 @@ enum ReleaseNotesCatalog {
         for f in features["features"]:
             self.assertIn(f["title"], table)
         self.assertIn("**no**", table)
+        self.assertIn("| E2E |", table)
+
+    def test_e2e_coverage_and_plan_hints(self):
+        real_features = h.load(h.ROOT, "features")
+        real_invariants = h.load(h.ROOT, "invariants")
+        self.assertEqual(h.check_e2e_coverage(h.ROOT, real_features, real_invariants), [])
+        self.assertIn("M.master", h.mac_smoke_checks(h.ROOT))
+        self.assertIn("M.lyrics", h.mac_smoke_checks(h.ROOT))
+        self.assertIn("M.archive", h.mac_smoke_checks(h.ROOT))
+
+        self.put("scripts/mac-ui-smoke.py", 'CHECKS = ("M.launch", "M.orphan")\n')
+        self.put("windows/WinUI/UiSmoke.cs", 'new(\n ["W1.window"]);')
+        base_f = {
+            "features": [
+                {
+                    "id": "demo",
+                    "mac": {"status": "shipped", "anchors": ["app/Demo.swift#Demo"]},
+                    "windows": {"status": "shipped", "anchors": ["windows/Demo.cs#Demo"]},
+                    "e2e": {"mac": ["M.launch"], "windows": ["W1.window"]},
+                }
+            ]
+        }
+        base_i = {"invariants": [{"id": "INV1", "mac_ui_smoke": ["M.orphan"]}]}
+        self.assertEqual(h.check_e2e_coverage(self.root, base_f, base_i), [])
+        self.assertFinds(h.check_e2e_coverage(self.root, base_f, {"invariants": []}), "M.orphan")
+        self.assertFinds(
+            h.check_e2e_coverage(self.root, {"features": [{k: v for k, v in base_f["features"][0].items() if k != "e2e"}]}, base_i),
+            "has no e2e mapping",
+        )
+        unknown = copy.deepcopy(base_f)
+        unknown["features"][0]["e2e"]["mac"] = ["M.missing"]
+        self.assertFinds(h.check_e2e_coverage(self.root, unknown, base_i), "unknown check 'M.missing'")
+        no_reason = copy.deepcopy(base_f)
+        no_reason["features"][0]["e2e"]["windows"] = []
+        self.assertFinds(h.check_e2e_coverage(self.root, no_reason, base_i), "add e2e.windows_reason or e2e.reason")
+        gap_claim = copy.deepcopy(base_f)
+        gap_claim["features"][0]["windows"]["status"] = "gap"
+        self.assertFinds(h.check_e2e_coverage(self.root, gap_claim, base_i), "must be empty")
+        self.assertFinds(
+            h.check_e2e_coverage(self.root, base_f, {"invariants": [{"id": "INV1", "mac_ui_smoke": ["M.ghost"]}]}),
+            "does not run",
+        )
+        self.assertFinds(
+            h.check_e2e_coverage(self.root, base_f, {"invariants": [{"id": "INV1", "mac_ui_smoke": "M.orphan"}]}),
+            "must be a list of non-empty check IDs",
+        )
+        dup_feature = copy.deepcopy(base_f)
+        dup_feature["features"][0]["e2e"]["mac"] = ["M.launch", "M.launch"]
+        self.assertFinds(h.check_e2e_coverage(self.root, dup_feature, base_i), "duplicate check IDs")
+        hints = h.e2e_hints(["app/Demo.swift"], base_f)
+        self.assertTrue(any("E2E (demo)" in line and "M.launch" in line and "scripts/mac-ui-smoke.py" in line for line in hints), hints)
+        self.assertFalse(any("scripts/mac-ui-smoke.py" in line for line in h.e2e_hints(["app/Demo.swift", "scripts/mac-ui-smoke.py"], base_f)))
 
 
 class Files(Folder):
@@ -1013,8 +1066,25 @@ class MacSmoke(Folder):
     """What scripts/mac-ui-smoke.py makes of a run (the run itself needs a Mac)."""
 
     def good(self) -> str:
-        self.pictures = {name: (name.encode(), 40) for name in ("launch", "panel", "settings", "beat")}
+        self.pictures = {name: (name.encode(), 40) for name in ("launch", "panel", "master", "settings", "beat")}
         self.put("launch.json", json.dumps({"project": "one"}))
+        self.put("master.json", json.dumps({
+            "master_loaded": True,
+            "codec_loaded": True,
+            "master_gr_peaks": [3.0],
+            "codec_youtube_overs": [4.0],
+            "codec_prev_summary": "Previous: Ceiling -0.5 dBTP → -1.0 dBTP",
+            "codec_suggested_ceiling": -1.5,
+        }))
+        self.put("master-gr.json", json.dumps({"active_slot": 11, "loop_start": 2.0, "loop_end": 4.0}))
+        self.put("master-codec.json", json.dumps({"active_slot": 13, "loop_start": 3.5, "loop_end": 4.5}))
+        self.put("master-ceiling.json", json.dumps({"master_ceiling": -1.5}))
+        self.put("projects/one/app.json", json.dumps({"master": {"ceiling": -1.5}}))
+        self.put("lyrics.json", json.dumps({"lyrics_count": 2, "lyrics_source": "srt"}))
+        self.put("projects/two/lyrics.json", json.dumps({"source": "srt", "lines": [{"text": "a"}, {"text": "b"}]}))
+        with zipfile.ZipFile(self.root / "exported-song.aftertake", "w") as zf:
+            zf.writestr("aftertake-archive.json", "{}")
+        self.put("archive.json", json.dumps({"project": "smoke-song-two-copy", "marks": [{"id": "m1"}], "lyrics_count": 2, "lyrics_source": "srt"}))
         self.put("settings.json", json.dumps({"windows": ["a", "b"]}))
         self.put("beat.json", json.dumps({"beat": {"sections": ["A 4"]}}))
         self.put("again.json", json.dumps({"marks": [{"id": "m1"}]}))
@@ -1030,7 +1100,10 @@ class MacSmoke(Folder):
         self.assertEqual(self.failed(log), set())
         self.assertEqual(self.failed(log.replace("== M.marker\n", "== M.marker\nFAILED: until marks=2 (1) after 60 s\n")), {"M.marker"})
         self.assertEqual(self.failed(log.replace("== M.panel\n", "== M.panel\nunknown step: kye down\n")), {"M.panel"})
-        self.assertEqual(self.failed(log.split("== M.projects")[0]), {"M.projects", "M.settings", "M.quiet"})
+        self.put("projects/one/app.json", json.dumps({"master": {"ceiling": -1.0}}))
+        self.assertEqual(self.failed(log), {"M.master"})
+        self.put("projects/one/app.json", json.dumps({"master": {"ceiling": -1.5}}))
+        self.assertEqual(self.failed(log.split("== M.projects")[0]), {"M.projects", "M.lyrics", "M.archive", "M.settings", "M.quiet"})
         self.assertEqual(self.failed(log, code=None), {"M.quiet"})
         self.assertEqual(self.failed(log, code=-6), {"M.quiet"})
         self.assertEqual(self.failed(log, said="*** Terminating app due to uncaught exception 'NSInternal…'"), {"M.quiet"})
@@ -1051,7 +1124,7 @@ class MacSmoke(Folder):
         self.assertEqual(mac.picture(self.root / "none.png"), (b"", 0))
 
     def test_the_walk_has_every_check(self):
-        text = mac.walk(self.root, Path("one"), Path("two"), Path("beat"), 5)
+        text = mac.walk(self.root, Path("one"), Path("two"), Path("beat"), Path("smoke.srt"), Path("exported-song.aftertake"), 5)
         self.assertEqual(tuple(line[len("log == "):] for line in text.splitlines() if line.startswith("log == ")), mac.CHECKS)
         self.assertTrue(text.endswith("quit\n"))
 

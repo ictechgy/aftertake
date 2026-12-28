@@ -773,6 +773,7 @@ public sealed partial class MainWindow
                 if (loud["peak_time_s"]?.GetValue<double>() is double pt && SafeTime(pt))
                 {
                     var jump = QuietButton(Ui.Time(pt), () => _ = Safe(() => ChangeSong(() => _core.ListenMaster(Math.Max(0, pt - 1.0), pt + 1.0))));
+                    AutomationProperties.SetAutomationId(jump, "Master.PlainPeak");
                     ToolTipService.SetToolTip(jump, T("이곳을 완성본으로 반복해 들어요"));
                     hero.Children.Add(Row(6, Caption(T("가장 높은 곳")), jump));
                 }
@@ -789,10 +790,12 @@ public sealed partial class MainWindow
                 if (grTimes.Length > 0)
                 {
                     var row = Row(6, Caption(T("가장 많이 눌린 곳")));
+                    int grIdx = 0;
                     foreach (double at in grTimes)
                     {
                         double capturedAt = at;
                         var jump = QuietButton(Ui.Time(capturedAt), () => _ = Safe(() => ChangeSong(() => _core.ListenMaster(Math.Max(0, capturedAt - 1.0), capturedAt + 1.0))));
+                        AutomationProperties.SetAutomationId(jump, "Master.GrPeak." + grIdx++);
                         ToolTipService.SetToolTip(jump, T("이곳을 완성본으로 반복해 들어요"));
                         row.Children.Add(jump);
                     }
@@ -941,6 +944,7 @@ public sealed partial class MainWindow
             }
 
             int overCount = codec["overs"]?["count"]?.GetValue<int>() ?? 0;
+            int peakIdx = 0;
             if (overCount > 0)
             {
                 var places = (codec["overs"]?["places"] as JsonArray)?.OfType<JsonArray>()
@@ -954,6 +958,8 @@ public sealed partial class MainWindow
                     double pEnd = p.Count > 1 && p[1]?.GetValue<double>() is double pe && SafeTime(pe) ? pe : pStart;
                     string capturedPreset = preset;
                     var jump = QuietButton(Ui.Time(pStart), () => _ = Safe(() => ChangeSong(() => _core.ListenCodec(capturedPreset, pStart, pEnd))));
+                    string peakKey = $"{preset}_{peakIdx++}";
+                    AutomationProperties.SetAutomationId(jump, "Codec.Peak." + peakKey);
                     ToolTipService.SetToolTip(jump, T("이곳을 이 압축본으로 반복해 들어요"));
                     overRow.Children.Add(jump);
                 }
@@ -974,6 +980,8 @@ public sealed partial class MainWindow
                         double capturedAt = at;
                         string capturedPreset = preset;
                         var jump = QuietButton(Ui.Time(capturedAt), () => _ = Safe(() => ChangeSong(() => _core.ListenCodec(capturedPreset, capturedAt, capturedAt))));
+                        string peakKey = $"{preset}_{peakIdx++}";
+                        AutomationProperties.SetAutomationId(jump, "Codec.Peak." + peakKey);
                         ToolTipService.SetToolTip(jump, T("이곳을 이 압축본으로 반복해 들어요"));
                         tpRow.Children.Add(jump);
                     }
@@ -991,7 +999,11 @@ public sealed partial class MainWindow
             if (prev["worst_tp"]?.GetValue<double>() is double oldWorst && double.IsFinite(oldWorst) && nowWorst is double curWorst)
                 parts.Add(T("코덱 최고 %@ → %@", Peak(oldWorst), Peak(curWorst)));
             if (parts.Count > 0)
-                body.Children.Add(Caption(T("이전 비교: %@", string.Join(" · ", parts))));
+            {
+                var prevCaption = Caption(T("이전 비교: %@", string.Join(" · ", parts)));
+                AutomationProperties.SetAutomationId(prevCaption, "Codec.PreviousSummary");
+                body.Children.Add(prevCaption);
+            }
         }
 
         if (summary?["suggested_ceiling"]?.GetValue<double>() is double suggested
@@ -1024,6 +1036,7 @@ public sealed partial class MainWindow
                 }
             }));
             lower.IsEnabled = !busy && !making;
+            AutomationProperties.SetAutomationId(lower, "Codec.LowerCeiling");
             ToolTipService.SetToolTip(lower, T("완성본 음량의 최대치를 낮춰 압축본에서 0 dBFS를 넘지 않게 해요. 바꾼 뒤 완성본을 다시 만들어요"));
             body.Children.Add(Column(4, lower, Caption(T("압축본의 피크가 목표 최대치를 넘어요."))));
         }

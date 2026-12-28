@@ -987,15 +987,13 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         return Task.CompletedTask;
     }
 
-    private async Task ExportProjectArchiveAsync()
+    private async Task<bool> FlushBeforeArchiveExportAsync(string projectDir, int version)
     {
-        if (_projectDir is null || _importJob != null || _opening || _jobs.Busy) return;
-        string projectDir = _projectDir;
-        int version = _projectVersion;
         CommitNoteDraft();
         try
         {
             await _core.CommandAsync(new { type = "FlushProject" });
+            return !_disposed && version == _projectVersion && _projectDir == projectDir;
         }
         catch (CoreException ex)
         {
@@ -1008,18 +1006,17 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                         : ex.Message;
                 Notify(detail, Strings.T("프로젝트 파일을 저장하지 못했어요"));
             }
-            return;
+            return false;
         }
-        if (_disposed || version != _projectVersion || _projectDir != projectDir) return;
-        var picker = new FileSavePicker();
-        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
-        picker.FileTypeChoices.Add("AfterTake Project", [DropPlan.ArchiveExtension]);
-        picker.SuggestedFileName = Path.GetFileName(projectDir.TrimEnd('/', '\\'));
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        var file = await picker.PickSaveFileAsync();
-        if (file is null || _disposed || version != _projectVersion || _projectDir != projectDir || _jobs.Busy) return;
-        string outPath = DropPlan.IsArchiveFile(file.Path) ? file.Path : file.Path + DropPlan.ArchiveExtension;
-        var job = _core.Command(new { type = "RunEngine", args = new[] { "export-project", projectDir, outPath, "--json" } });
+    }
+
+    private void StartExportProjectArchive(string outPath, string expectedProjectDir, int expectedVersion)
+    {
+        if (_disposed || expectedVersion != _projectVersion || _projectDir != expectedProjectDir
+            || _importJob != null || _opening || _jobs.Busy || string.IsNullOrEmpty(outPath))
+            return;
+        string normalizedOut = DropPlan.IsArchiveFile(outPath) ? outPath : outPath + DropPlan.ArchiveExtension;
+        var job = _core.Command(new { type = "RunEngine", args = new[] { "export-project", expectedProjectDir, normalizedOut, "--json" } });
         long? jobId = EngineJobs.JobOf(job);
         if (jobId is null)
         {
@@ -1027,11 +1024,36 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             return;
         }
         _archiveExportJob = jobId;
-        _archiveExportProjectVersion = version;
-        _archiveExportOutPath = outPath;
+        _archiveExportProjectVersion = expectedVersion;
+        _archiveExportOutPath = normalizedOut;
         _jobs.Begin(Strings.T("프로젝트 파일 저장 중…"));
         _jobs.Track(_archiveExportJob);
         UpdateFooter();
+    }
+
+    private async Task ExportProjectArchiveToPathAsync(string outPath, string expectedProjectDir, int expectedVersion)
+    {
+        if (_projectDir != expectedProjectDir || _projectVersion != expectedVersion
+            || _importJob != null || _opening || _jobs.Busy || string.IsNullOrEmpty(outPath))
+            return;
+        if (!await FlushBeforeArchiveExportAsync(expectedProjectDir, expectedVersion)) return;
+        StartExportProjectArchive(outPath, expectedProjectDir, expectedVersion);
+    }
+
+    private async Task ExportProjectArchiveAsync()
+    {
+        if (_projectDir is null || _importJob != null || _opening || _jobs.Busy) return;
+        string projectDir = _projectDir;
+        int version = _projectVersion;
+        if (!await FlushBeforeArchiveExportAsync(projectDir, version)) return;
+        var picker = new FileSavePicker();
+        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
+        picker.FileTypeChoices.Add("AfterTake Project", [DropPlan.ArchiveExtension]);
+        picker.SuggestedFileName = Path.GetFileName(projectDir.TrimEnd('/', '\\'));
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSaveFileAsync();
+        if (file is null || _disposed || version != _projectVersion || _projectDir != projectDir || _jobs.Busy) return;
+        StartExportProjectArchive(file.Path, projectDir, version);
     }
 
     private async Task ImportFolderAsync()

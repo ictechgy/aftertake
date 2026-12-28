@@ -18,6 +18,7 @@ Exit code: 0 passed, 1 failed. Python 3.9+, standard library only.
 from __future__ import annotations
 
 import argparse
+import array
 import hashlib
 import json
 import math
@@ -31,6 +32,7 @@ import sys
 import tempfile
 import time
 import wave
+import zipfile
 from pathlib import Path
 from typing import Optional
 
@@ -39,7 +41,7 @@ import harness  # noqa: E402  (the folder and the environment of a test run)
 
 ROOT = harness.ROOT
 BUNDLE_ID = "com.coden.AfterTake.uismoke.dev"
-CHECKS = ("M.launch", "M.marker", "M.panel", "M.projects", "M.settings", "M.quiet")
+CHECKS = ("M.launch", "M.marker", "M.panel", "M.master", "M.projects", "M.lyrics", "M.archive", "M.settings", "M.quiet")
 # In DebugScript's log: a step that did not do what it says.
 FAILURES = re.compile(r"^(FAILED:|bad:|unknown step:|clicktext: no\b)")
 CRASHES = re.compile(r"Terminating app due to uncaught exception|Fatal error:|EXC_[A-Z]+|Assertion failed|precondition failed", re.I)
@@ -74,6 +76,77 @@ def write_song(projects: Path, slug: str, title: str, tone: float, mark: tuple) 
     return folder
 
 
+def write_master_and_codec(folder: Path, seconds: int) -> None:
+    """Attach a synthetic master + codec preview matching contract/fixtures/{master,codec}.json."""
+    audio = folder / "audio.wav"
+    master_wav = folder / "master-smoke.wav"
+    shutil.copy2(audio, master_wav)
+    frames = RATE * seconds
+    pcm = array.array("f", (0.2 * math.sin(2 * math.pi * 220.0 * (i // 2) / RATE) for i in range(frames * 2)))
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    (folder / "codec-youtube-smoke.f32").write_bytes(pcm.tobytes())
+    sha = hashlib.sha256(audio.read_bytes()).hexdigest()
+    fixtures = ROOT / "contract" / "fixtures"
+    settings = {
+        "denoise": False, "soften": False, "polish": False,
+        "loudness": True, "target": -14.0, "ceiling": -1.0,
+        "loudness_mode": "true_peak_limit", "lra": 9.5,
+    }
+    write_json(folder / "app.json", {"schema_version": 1, "lyrics_offset": 0.0, "master": settings})
+    master = json.loads((fixtures / "master.json").read_text(encoding="utf-8"))
+    master["file"] = master_wav.name
+    master["sample_rate"] = RATE
+    master["channels"] = 2
+    master["duration"] = float(seconds)
+    master["inputs"] = {"fixes": [], "bases": [], "settings": settings, "audio_sha256": sha}
+    master["fixes"] = []
+    master["members"] = []
+    master["changed"] = []
+    master["warnings"] = []
+    master.pop("previous_codec_summary", None)
+    master["loudness"] = {
+        **master["loudness"],
+        "on": True, "target": -14.0, "ceiling": -1.0,
+        "mode": "true_peak_limit", "effective_mode": "true_peak_limit",
+        "stopped_by_peak": False, "target_met": True,
+        "max_gr_db": 2.4, "max_gr_time_s": 3.0,
+        "gr_peaks": [{"at": 3.0, "db": 2.4}],
+    }
+    master["diagnostics"] = {**master["diagnostics"], "peak_time_s": 3.0}
+    write_json(folder / "master.json", master)
+
+    codec = json.loads((fixtures / "codec.json").read_text(encoding="utf-8"))
+    yt = dict(next(v for v in codec["versions"] if v["preset"] == "youtube"))
+    yt["file"] = "codec-youtube-smoke.f32"
+    yt["size_bytes"] = frames * 8
+    yt["tp"] = 0.31
+    yt["peak_margin"] = -1.31
+    yt["peak_time_s"] = 4.0
+    yt["overs"] = {"samples": 8, "count": 1, "places": [[4.0, 4.01]]}
+    yt["tp_peaks"] = [{"at": 4.0, "tp": 0.31}]
+    codec["recipe"] = 3
+    codec["master_file"] = master_wav.name
+    codec["master_tp"] = -1.0
+    codec["sample_rate"] = RATE
+    codec["channels"] = 2
+    codec["frames"] = frames
+    codec["format"] = "f32le"
+    codec["versions"] = [yt]
+    codec["skipped"] = []
+    codec["suggested_ceiling"] = -1.5
+    codec["previous_summary"] = {
+        "master_file": "master-old.wav",
+        "ceiling": -0.5,
+        "master_i": -14.0,
+        "master_tp": -0.5,
+        "worst_tp": 0.85,
+        "over_ceiling_count": 3,
+        "overs_samples": 24,
+    }
+    write_json(folder / "codec.json", codec)
+
+
 def write_beat(projects: Path) -> Path:
     """The contract's made-up beat, without the recordings it names: this one has drums and notes only."""
     folder = projects / "smoke-beat"
@@ -90,7 +163,7 @@ def write_beat(projects: Path) -> Path:
 
 # -- the walk ------------------------------------------------------------------------------------------------------
 
-def walk(folder: Path, one: Path, two: Path, beat: Path, patience: int) -> str:
+def walk(folder: Path, one: Path, two: Path, beat: Path, srt: Path, archive: Path, patience: int) -> str:
     """DebugScript's lines. `log == name` starts the part of a check."""
     shots = folder / "shots"
     shots.mkdir()
@@ -99,7 +172,7 @@ log == M.launch
 until project={one.name} {patience}
 until marks=1 {patience}
 until duration={SECONDS} {patience}
-window 1280 820
+window 1280 940
 state {folder}/launch.json
 shot {shots}/launch.png
 log == M.marker
@@ -116,6 +189,24 @@ key down
 until selected_mark=m1 {patience}
 shot {shots}/panel.png
 key esc
+log == M.master
+pane master
+until master_loaded=true {patience}
+until codec_loaded=true {patience}
+wait 0.4
+state {folder}/master.json
+shot {shots}/master.png
+listenmaster 3.0
+until active_slot=11 {patience}
+state {folder}/master-gr.json
+listencodec youtube 4.0 4.01
+until active_slot=13 {patience}
+state {folder}/master-codec.json
+lowerceiling
+until master_ceiling=-1.5 {patience}
+state {folder}/master-ceiling.json
+key 0
+pane close
 log == M.projects
 open {two}
 until project={two.name} {patience}
@@ -129,6 +220,25 @@ open {one}
 until project={one.name} {patience}
 until marks=1 {patience}
 state {folder}/again.json
+log == M.lyrics
+open {two}
+until project={two.name} {patience}
+attachlyrics {srt}
+until lyrics_count=2 {patience}
+until lyrics_source=srt {patience}
+until busy=false {patience}
+state {folder}/lyrics.json
+log == M.archive
+exportarchive {archive}
+until busy=false {patience}
+wait 0.5
+importslug smoke-song-two-copy {archive}
+until project=smoke-song-two-copy {patience}
+until marks=1 {patience}
+until lyrics_count=2 {patience}
+until lyrics_source=srt {patience}
+until busy=false {patience}
+state {folder}/archive.json
 log == M.settings
 settings
 wait 1
@@ -180,11 +290,59 @@ def judge(folder: Path, log: str, said: str, code: Optional[int], names: tuple, 
     launch = json_of(folder / "launch.json")
     found["M.launch"].need(launch.get("project") == one, f"the open project is {launch.get('project')!r}")
     seen = {}
-    for shot, check in (("launch", "M.launch"), ("panel", "M.panel"), ("settings", "M.settings"), ("beat", "M.projects")):
+    for shot, check in (("launch", "M.launch"), ("panel", "M.panel"), ("master", "M.master"), ("settings", "M.settings"), ("beat", "M.projects")):
         seen[shot], colours = picture(folder / "shots" / f"{shot}.png")
         found[check].need(colours >= 16, f"{shot}.png: {colours} colours, nothing is drawn")
-    for shot, check in (("panel", "M.panel"), ("beat", "M.projects")):
+    for shot, check in (("panel", "M.panel"), ("master", "M.master"), ("beat", "M.projects")):
         found[check].need(seen[shot] != seen["launch"], f"{shot}.png is the picture of the song before it")
+    master_st = json_of(folder / "master.json")
+    found["M.master"].need(master_st.get("master_loaded") is True and master_st.get("codec_loaded") is True,
+                           f"master/codec did not load: {master_st.get('master_loaded')!r}, {master_st.get('codec_loaded')!r}")
+    found["M.master"].need(any(abs(float(x) - 3.0) < 0.01 for x in master_st.get("master_gr_peaks") or []),
+                           f"master_gr_peaks missing 3.0: {master_st.get('master_gr_peaks')!r}")
+    found["M.master"].need(any(abs(float(x) - 4.0) < 0.01 for x in master_st.get("codec_youtube_overs") or []),
+                           f"codec_youtube_overs missing 4.0: {master_st.get('codec_youtube_overs')!r}")
+    found["M.master"].need("Previous:" in str(master_st.get("codec_prev_summary") or ""),
+                           f"codec_prev_summary missing Previous:: {master_st.get('codec_prev_summary')!r}")
+    sc = master_st.get("codec_suggested_ceiling")
+    found["M.master"].need(isinstance(sc, (int, float)) and abs(float(sc) - (-1.5)) < 0.01,
+                           f"codec_suggested_ceiling mismatch: {sc!r}")
+    gr = json_of(folder / "master-gr.json")
+    found["M.master"].need(gr.get("active_slot") == 11 and gr.get("loop_start", 99) <= 3.0 <= gr.get("loop_end", -1),
+                           f"GR peak jump did not select master around 3.0 s: {gr.get('active_slot')}, {gr.get('loop_start')}..{gr.get('loop_end')}")
+    codec_st = json_of(folder / "master-codec.json")
+    found["M.master"].need(codec_st.get("active_slot") == 13 and codec_st.get("loop_start", 99) <= 4.0 <= codec_st.get("loop_end", -1),
+                           f"codec peak jump did not select youtube around 4.0 s: {codec_st.get('active_slot')}, {codec_st.get('loop_start')}..{codec_st.get('loop_end')}")
+    ceil_st = json_of(folder / "master-ceiling.json")
+    found["M.master"].need(abs(float(ceil_st.get("master_ceiling", 0.0)) - (-1.5)) < 0.01,
+                           f"lower ceiling did not set -1.5: {ceil_st.get('master_ceiling')!r}")
+    app_doc = json_of(folder / "projects" / one / "app.json")
+    disk_ceil = (app_doc.get("master") or {}).get("ceiling")
+    found["M.master"].need(isinstance(disk_ceil, (int, float)) and abs(float(disk_ceil) - (-1.5)) < 0.01,
+                           f"on-disk app.json master.ceiling did not persist -1.5: {disk_ceil!r}")
+    lyr_state = json_of(folder / "lyrics.json")
+    found["M.lyrics"].need(lyr_state.get("lyrics_count") == 2 and lyr_state.get("lyrics_source") == "srt",
+                           f"attached lyrics state mismatch: {lyr_state.get('lyrics_count')!r}, {lyr_state.get('lyrics_source')!r}")
+    disk_lyr = json_of(folder / "projects" / two / "lyrics.json")
+    found["M.lyrics"].need(disk_lyr.get("source") == "srt" and len(disk_lyr.get("lines") or []) == 2,
+                           "on-disk lyrics.json did not persist 2 SRT lines")
+    arc_path = folder / "exported-song.aftertake"
+    arc_ok = False
+    if arc_path.is_file():
+        try:
+            with zipfile.ZipFile(arc_path, "r") as zf:
+                arc_ok = "aftertake-archive.json" in zf.namelist()
+        except (zipfile.BadZipFile, OSError):
+            arc_ok = False
+    found["M.archive"].need(arc_ok, "exported-song.aftertake is missing or invalid")
+    arc_state = json_of(folder / "archive.json")
+    found["M.archive"].need(
+        arc_state.get("project") == "smoke-song-two-copy"
+        and len(arc_state.get("marks") or []) == 1
+        and arc_state.get("lyrics_count") == 2
+        and arc_state.get("lyrics_source") == "srt",
+        f"re-imported archive state mismatch: {arc_state.get('project')!r}, marks={len(arc_state.get('marks') or [])}, lyrics={arc_state.get('lyrics_count')!r}/{arc_state.get('lyrics_source')!r}",
+    )
     found["M.settings"].need(len(json_of(folder / "settings.json").get("windows", [])) >= 2, "설정 did not open a window of its own")
     now = json_of(folder / "beat.json")
     found["M.projects"].need((now.get("beat") or {}).get("sections"), "the beat has no sections")
@@ -274,17 +432,24 @@ def main() -> int:
         run_dir = folder / "run"
         projects = run_dir / "projects"
         one = write_song(projects, "smoke-song-one", "Smoke Song One", 220.0, (1.0, 2.5))
+        write_master_and_codec(one, SECONDS)
         two = write_song(projects, "smoke-song-two", "Smoke Song Two", 247.0, (1.5, 4.0))
         beat = write_beat(projects)
+        srt = run_dir / "smoke.srt"
+        srt.write_text("1\n00:00:00,500 --> 00:00:02,000\n첫째 줄\n\n2\n00:00:02,500 --> 00:00:04,500\n둘째 줄\n", encoding="utf-8")
+        arc = run_dir / "exported-song.aftertake"
         script, log = run_dir / "walk.txt", run_dir / "walk.log"
-        script.write_text(walk(run_dir, one, two, beat, args.patience), encoding="utf-8")
+        script.write_text(walk(run_dir, one, two, beat, srt, arc, args.patience), encoding="utf-8")
         env = harness.sandbox_env(run_dir)
         env.update({
             "AFTERTAKE_OPEN": str(one), "AFTERTAKE_SCRIPT": str(script), "AFTERTAKE_SCRIPT_LOG": str(log),
             "AFTERTAKE_SCRIPT_BACKGROUND": "1", "AFTERTAKE_SILENT": "1", "AFTERTAKE_APPEARANCE": "light",
+            "AFTERTAKE_ENGINE_DIR": str(ROOT / "engine"),
             # Set, it keeps the app away from saved settings (AppModel.debugRun). The picture itself comes far too late to matter.
             "AFTERTAKE_SNAPSHOT": str(run_dir / "never.png"), "AFTERTAKE_SNAPSHOT_DELAY": "86400",
         })
+        if uv_path := shutil.which("uv"):
+            env["AFTERTAKE_UV"] = uv_path
         began, clock = time.time(), time.monotonic()
         forget_settings()
         # The language is for this start only: an argument is not saved.

@@ -223,7 +223,14 @@ enum Paths {
         return nil
     }
 
-    static var engineDir: URL { repoRoot.appendingPathComponent("engine") }
+    static var engineDir: URL {
+        if !isBundledRelease,
+           let env = ProcessInfo.processInfo.environment["AFTERTAKE_ENGINE_DIR"],
+           !env.isEmpty {
+            return URL(fileURLWithPath: (env as NSString).expandingTildeInPath)
+        }
+        return repoRoot.appendingPathComponent("engine")
+    }
 
     /// Look in the app or test bundle first, then the source tree for SwiftPM runs.
     static func resourceFileURL(_ relativePath: String) -> URL? {

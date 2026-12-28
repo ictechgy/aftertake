@@ -912,6 +912,15 @@ def weaker_product(name: str, old: dict, new: dict) -> list[str]:
             if now_f:
                 now_claims = set(now_f.get("claims") or [])
                 found += [f"{fid}: claim {cl} 빠짐" for cl in feature.get("claims") or [] if cl not in now_claims]
+                old_e2e = feature.get("e2e")
+                if isinstance(old_e2e, dict):
+                    now_e2e = now_f.get("e2e")
+                    if not isinstance(now_e2e, dict):
+                        found.append(f"{fid}: e2e 매핑 없어짐")
+                    else:
+                        for side in ("mac", "windows"):
+                            now_ids = set(now_e2e.get(side) or [])
+                            found += [f"{fid} ({side}) e2e {cid} 빠짐" for cid in old_e2e.get(side) or [] if cid not in now_ids]
         old_parity, new_parity = old.get("parity") or {}, new.get("parity") or {}
         old_shell, new_shell = old_parity.get("shell_surfaces") or {}, new_parity.get("shell_surfaces") or {}
         for sid, old_entry in old_shell.items():
@@ -962,7 +971,7 @@ def weaker_product(name: str, old: dict, new: dict) -> list[str]:
             if mine is None:
                 found.append(f"{rule['id']} 없어짐")
                 continue
-            for part in ("tests", "ui_smoke", "lint"):
+            for part in ("tests", "ui_smoke", "mac_ui_smoke", "lint"):
                 found += [f"{rule['id']}에서 {x} 빠짐" for x in rule.get(part, []) if x not in mine.get(part, [])]
             if mine.get("rule") != rule.get("rule"):
                 found.append(f"{rule['id']}의 글이 바뀜")

@@ -1891,6 +1891,21 @@ class HarnessHardening(Repository):
             msgs = c.weaker_product("features", old_f, new_f)
             self.assertTrue(any(expected in m for m in msgs), (expected, msgs))
 
+        old_e2e = copy.deepcopy(old_f)
+        old_e2e["features"][0]["e2e"] = {"mac": ["M.launch"], "windows": ["W1.window"]}
+        drop_map = copy.deepcopy(old_e2e)
+        drop_map["features"][0].pop("e2e")
+        self.assertTrue(any("e2e 매핑 없어짐" in m for m in c.weaker_product("features", old_e2e, drop_map)))
+        drop_mac = copy.deepcopy(old_e2e)
+        drop_mac["features"][0]["e2e"]["mac"] = []
+        self.assertTrue(any("e2e M.launch 빠짐" in m for m in c.weaker_product("features", old_e2e, drop_mac)))
+        add_check = copy.deepcopy(old_e2e)
+        add_check["features"][0]["e2e"]["windows"].append("W5.master")
+        self.assertEqual(c.weaker_product("features", old_e2e, add_check), [])
+        old_inv = {"invariants": [{"id": "E2E-1", "rule": "r", "tests": ["t.py#test_a"], "ui_smoke": ["W5.master"], "mac_ui_smoke": ["M.master"]}]}
+        new_inv = {"invariants": [{"id": "E2E-1", "rule": "r", "tests": ["t.py#test_a"], "ui_smoke": ["W5.master"], "mac_ui_smoke": []}]}
+        self.assertTrue(any("M.master 빠짐" in m for m in c.weaker_product("invariants", old_inv, new_inv)))
+
     def test_live_qa_steps_from_gates_json_fail_closed_and_proof_revalidation(self):
         base_gates = json.loads((self.root / "contract/product/gates.json").read_text(encoding="utf-8"))
         gates_3 = {**base_gates, "live_qa": {"required_steps": ["1", "2", "3"]}}

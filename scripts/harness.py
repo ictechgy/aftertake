@@ -40,6 +40,7 @@ completion-status and previous-release go online, through gh.
 from __future__ import annotations
 
 import argparse
+import ast
 import codecs
 import contextlib
 import datetime
@@ -604,6 +605,7 @@ NAMED_ID = re.compile(r"\b(?:Named|MenuItem)\((?=[^;]*?,\s*\"([A-Z][\w.]*)\"(\s*
 LITERAL = re.compile(r"\"((?:[^\"\\]|\\.)*)\"(\s*\+)?")
 SMOKE_ID = re.compile(r"\b(?:Find|Found)<\w+>\(\s*\"([^\"]+)\"(\s*\+)?")
 UI_SMOKE = "windows/WinUI/UiSmoke.cs"
+MAC_UI_SMOKE = "scripts/mac-ui-smoke.py"
 
 
 def ids_in(text: str) -> set[str]:
@@ -661,6 +663,132 @@ def smoke_checks(root: Path) -> list[str]:
     text = read(root, UI_SMOKE)
     made = re.search(r"new\(\s*\[((?:\s*\"[\w.]+\",?)+)\s*\]\)", text)
     return re.findall(r"\"([\w.]+)\"", made.group(1)) if made else []
+
+
+def mac_smoke_checks(root: Path) -> list[str]:
+    path = root / MAC_UI_SMOKE
+    if not path.is_file():
+        return []
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    for node in tree.body:
+        target = None
+        value = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            target, value = node.targets[0].id, node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target, value = node.target.id, node.value
+        if target == "CHECKS" and isinstance(value, (ast.Tuple, ast.List)):
+            if all(isinstance(el, ast.Constant) and isinstance(el.value, str) for el in value.elts):
+                return [el.value for el in value.elts]
+    return []
+
+
+def check_e2e_coverage(root: Path, features_spec: dict, invariants_spec: dict) -> Problems:
+    """Ensure every feature declares real Mac/Win smoke check IDs (or an explicit reason) and no smoke check is orphaned."""
+    found = Problems()
+    mac_present = (root / MAC_UI_SMOKE).is_file()
+    win_present = (root / UI_SMOKE).is_file()
+    mac_checks = mac_smoke_checks(root)
+    win_checks = smoke_checks(root) if win_present else []
+    if mac_present:
+        found.need(bool(mac_checks), f"{MAC_UI_SMOKE}: CHECKS tuple cannot be read")
+        found.need(len(set(mac_checks)) == len(mac_checks), f"{MAC_UI_SMOKE}: CHECKS has duplicate check IDs")
+    if win_present:
+        found.need(bool(win_checks), f"{UI_SMOKE}: its list of checks cannot be read")
+    mac_set, win_set = set(mac_checks), set(win_checks)
+    claimed_mac: set[str] = set()
+    claimed_inv_mac: dict[str, str] = {}
+
+    for inv in invariants_spec.get("invariants") or []:
+        iid = inv.get("id", "?")
+        inv_mac = inv.get("mac_ui_smoke")
+        if inv_mac is None:
+            continue
+        if not found.need(isinstance(inv_mac, list) and all(isinstance(c, str) and bool(c.strip()) for c in inv_mac),
+                          f"e2e: {iid}.mac_ui_smoke must be a list of non-empty check IDs"):
+            continue
+        for check in inv_mac:
+            found.need(check not in claimed_inv_mac, f"e2e: {check} is in both {claimed_inv_mac.get(check)} and {iid}")
+            claimed_inv_mac[check] = iid
+            claimed_mac.add(check)
+            if mac_present and mac_set:
+                found.need(check in mac_set, f"e2e: {iid} names {check} which {MAC_UI_SMOKE} does not run")
+
+    for feature in features_spec.get("features") or []:
+        fid = feature.get("id", "?")
+        e2e = feature.get("e2e")
+        if not found.need(isinstance(e2e, dict), f"e2e: {fid} has no e2e mapping in features.json"):
+            continue
+        for side, known in (("mac", mac_set), ("windows", win_set)):
+            status = (feature.get(side) or {}).get("status")
+            checks = e2e.get(side)
+            if not found.need(isinstance(checks, list) and all(isinstance(c, str) and c for c in checks),
+                              f"e2e: {fid}.e2e.{side} must be a list of check IDs"):
+                continue
+            found.need(len(set(checks)) == len(checks), f"e2e: {fid}.e2e.{side} has duplicate check IDs")
+            if status in ("gap", "n/a", "off"):
+                found.need(not checks, f"e2e: {fid} ({side}) is {status}, so e2e.{side} must be empty")
+                continue
+            for check in checks:
+                if known:
+                    found.need(check in known, f"e2e: {fid}.e2e.{side} names unknown check {check!r}")
+                if side == "mac":
+                    claimed_mac.add(check)
+            if not checks:
+                reason = e2e.get(f"{side}_reason") or e2e.get("reason")
+                found.need(isinstance(reason, str) and bool(reason.strip()),
+                           f"e2e: {fid} ({side}) is {status} with no E2E check; add e2e.{side}_reason or e2e.reason")
+
+    if mac_present and mac_set:
+        for orphan in sorted(mac_set - claimed_mac):
+            found.append(f"e2e: {orphan} ({MAC_UI_SMOKE}) is claimed by no feature or invariant")
+    return found
+
+
+def e2e_hints(paths: list[str], features_spec: dict) -> list[str]:
+    """Advisory reminder listing mapped E2E checks (or reasons) for features touched by `paths`."""
+    if not paths:
+        return []
+    mac_smoke_touched = MAC_UI_SMOKE in paths
+    win_smoke_touched = UI_SMOKE in paths
+    hints: list[str] = []
+    for feature in features_spec.get("features") or []:
+        fid = str(feature.get("id") or "?")
+        e2e = feature.get("e2e")
+        if not isinstance(e2e, dict):
+            continue
+        files = feature.get("files") or {}
+        anchor_files = {a.split("#", 1)[0] for side in ("mac", "windows") for a in ((feature.get(side) or {}).get("anchors") or [])}
+        touched_mac = (
+            any(completion.glob(p).match(f) for p in (files.get("mac") or []) for f in paths)
+            or any(f in anchor_files and f.startswith("app/") for f in paths)
+        )
+        touched_win = (
+            any(completion.glob(p).match(f) for p in (files.get("windows") or []) for f in paths)
+            or any(f in anchor_files and f.startswith("windows/") for f in paths)
+        )
+        if not (touched_mac or touched_win):
+            continue
+        parts: list[str] = []
+        if touched_mac:
+            mac_ids = e2e.get("mac") or []
+            if mac_ids:
+                parts.append(f"Mac={','.join(mac_ids)}")
+            elif r := (e2e.get("mac_reason") or e2e.get("reason")):
+                parts.append(f"Mac=exempt ({r})")
+            if not mac_smoke_touched:
+                parts.append(f"update {MAC_UI_SMOKE} if behavior changed")
+        if touched_win:
+            win_ids = e2e.get("windows") or []
+            if win_ids:
+                parts.append(f"Win={','.join(win_ids)}")
+            elif r := (e2e.get("windows_reason") or e2e.get("reason")):
+                parts.append(f"Win=exempt ({r})")
+            if not win_smoke_touched:
+                parts.append(f"update {UI_SMOKE} if behavior changed")
+        if parts:
+            hints.append(f"E2E ({fid}): " + "; ".join(parts))
+    return hints
 
 
 def check_invariants(root: Path, spec: dict) -> Problems:
@@ -1174,12 +1302,15 @@ def product_step(root: Path = ROOT) -> Outcome:
     parity_cfg = specs["features"].get("parity") or {}
     found += check_timeline_layout_constants(root, parity_cfg)
     found += check_sheets_and_dialogs(root, parity_cfg)
+    found += check_e2e_coverage(root, specs["features"], specs["invariants"])
     found += check_theme(root)
     found += check_release_notes(root)
     ids = sum(len(v) for v in specs["ui-ids"]["windows"].values())
     n_consts = len((parity_cfg.get("timeline_layout") or {}).get("constants") or [])
     n_pairs = len((parity_cfg.get("sheets_and_dialogs") or {}).get("pairs") or [])
-    return found.outcome(f"{len(specs['features']['features'])} features, {ids} AutomationIds, {len(specs['invariants']['invariants'])} invariants, {n_consts} layout consts, {n_pairs} sheet/dialog pairs")
+    n_mac_e2e = len(mac_smoke_checks(root))
+    n_win_e2e = len(smoke_checks(root)) if (root / UI_SMOKE).is_file() else 0
+    return found.outcome(f"{len(specs['features']['features'])} features, {ids} AutomationIds, {len(specs['invariants']['invariants'])} invariants, {n_consts} layout consts, {n_pairs} sheet/dialog pairs, E2E {n_mac_e2e} Mac / {n_win_e2e} Win")
 
 
 # -- the other tier 0 checks --------------------------------------------------------------------------------------
@@ -1869,10 +2000,17 @@ def cmd_ui_smoke(args: argparse.Namespace) -> int:
 
 def parity_table(spec: dict) -> str:
     words = {"shipped": "yes", "beta": "beta", "gap": "**no**", "off": "off", "n/a": "–"}
-    rows = ["| Feature | Mac | Windows | |", "|---|---|---|---|"]
+    rows = ["| Feature | Mac | Windows | E2E | |", "|---|---|---|---|---|"]
     for f in spec["features"]:
         notes = [f"{side}: {f[key]['note']}" for key, side in (("mac", "Mac"), ("windows", "Windows")) if f[key].get("note")]
-        rows.append(f"| {f['title']} | {words[f['mac']['status']]} | {words[f['windows']['status']]} | {' '.join(notes)} |".replace("|  |", "| |"))
+        e2e = f.get("e2e") or {}
+        e2e_parts = []
+        if e2e.get("mac"):
+            e2e_parts.append("Mac: " + ", ".join(e2e["mac"]))
+        if e2e.get("windows"):
+            e2e_parts.append("Win: " + ", ".join(e2e["windows"]))
+        e2e_cell = " · ".join(e2e_parts) if e2e_parts else "—"
+        rows.append(f"| {f['title']} | {words[f['mac']['status']]} | {words[f['windows']['status']]} | {e2e_cell} | {' '.join(notes)} |".replace("|  |", "| |"))
     gaps = {side: sum(1 for f in spec["features"] if f[side]["status"] == "gap") for side in ("mac", "windows")}
     return "\n".join(rows) + f"\n\n{len(spec['features'])} features. Missing on the Mac: {gaps['mac']}. Missing on Windows: {gaps['windows']}."
 
@@ -1948,6 +2086,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
     print(f"  CI 작업: {', '.join(sorted(jobs))}")
     for sid, _mac_hit, win_globs in change.parity_drift(paths)["mac_only_surfaces"]:
         print(f"  Windows 대응 ({sid}): {', '.join(win_globs)}")
+    for hint in e2e_hints(paths, change.features_spec):
+        print(f"  {hint}")
     if args.github_output and os.environ.get("GITHUB_OUTPUT"):
         every = completion.jobs(change.rules.gates(), change.rules) - {"plan"}
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as f:
