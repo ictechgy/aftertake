@@ -158,9 +158,14 @@ final class BeatModel: ObservableObject {
     private var gesture: Int?
     private var gestureCounter = 0
     private var closed = false
+    private let closeFlag = CancelFlag()
     private var playWhenReady = false
     private var playSectionWhenReady: String?
     private var hashGeneration = 0
+
+    deinit {
+        closeFlag.set()
+    }
 
     init(root: URL, title: String, showVibePicker: Bool = false, soundBank: BeatSoundBank = .shared,
          sampleLoader: BeatSampleLoader = .shared) {
@@ -328,6 +333,8 @@ final class BeatModel: ObservableObject {
         auWindow.close()
         stopMIDIHardware()
         closed = true
+        pendingBuild = nil
+        closeFlag.set()
         let root = root
         buildQueue.async { BeatAudioClipLoader.shared.prune(in: root, keeping: []) }
         timer?.invalidate()
@@ -1508,7 +1515,9 @@ final class BeatModel: ObservableObject {
         }
 
         let soundBank = soundBank
+        let closeFlag = closeFlag
         buildQueue.async { [weak self] in
+            guard !closeFlag.isSet else { return }
             let renderKeys = soundBank.makeRenderer(soundBank.resolve(d.keys.sound), for: .keys)
             let renderBass = soundBank.makeRenderer(soundBank.resolve(d.bass.sound), for: .bass)
             let notes = c.voicing.map { renderKeys($0, held, 0.85) }
@@ -1532,7 +1541,9 @@ final class BeatModel: ObservableObject {
         }
         let sampleLoader = sampleLoader
         let projectRoot = root
+        let closeFlag = closeFlag
         buildQueue.async { [weak self] in
+            guard !closeFlag.isSet else { return }
             let voice: VoiceBuffer
             var warning: String?
             if let samplePath = track.sample {
@@ -1604,6 +1615,7 @@ final class BeatModel: ObservableObject {
     }
 
     private func rebuild() {
+        guard !closed, !closeFlag.isSet else { return }
         pendingBuild = activeDoc
         guard !building else { return }
         building = true
@@ -1611,11 +1623,13 @@ final class BeatModel: ObservableObject {
     }
 
     private func nextBuild() {
-        guard let d = pendingBuild else { building = false; return }
+        guard !closed, !closeFlag.isSet, let d = pendingBuild else { building = false; return }
         pendingBuild = nil
         let scheduler = scheduler
+        let closeFlag = closeFlag
         buildQueue.async { [weak self] in
-            let snap = scheduler.build(d)
+            guard !closeFlag.isSet,
+                  let snap = scheduler.buildCancellable(d, isCancelled: { closeFlag.isSet }) else { return }
             DispatchQueue.main.async {
                 guard let self else { return }
                 guard !self.closed else { return }
@@ -1869,7 +1883,9 @@ final class BeatModel: ObservableObject {
                 let bank = soundBank
                 let loader = sampleLoader
                 let projectRoot = root
+                let closeFlag = closeFlag
                 buildQueue.async { [weak self] in
+                    guard !closeFlag.isSet else { return }
                     let computed = Self.hash(d, soundBank: bank, sampleLoader: loader, projectRoot: projectRoot)
                     DispatchQueue.main.async {
                         guard let self, !self.closed, self.hashGeneration == gen else { return }

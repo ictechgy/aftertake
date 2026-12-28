@@ -392,6 +392,12 @@ final class BeatScheduler: @unchecked Sendable {
     static func stepFrames(tempo: Double) -> Double { sampleRate * 60 / tempo / 4 }
 
     func build(_ document: BeatDocument, instruments: Instruments? = nil, offline: Bool = false) -> BeatSnapshot {
+        buildCancellable(document, instruments: instruments, offline: offline, isCancelled: nil)!
+    }
+
+    func buildCancellable(_ document: BeatDocument, instruments: Instruments? = nil, offline: Bool = false,
+                          isCancelled: (() -> Bool)? = nil) -> BeatSnapshot? {
+        if isCancelled?() == true { return nil }
         var doc = document
         doc.sanitizeAudio()
         doc.sanitizeMixer()
@@ -402,6 +408,7 @@ final class BeatScheduler: @unchecked Sendable {
         var bassRenderer: BeatSoundBank.Renderer?
         var instRenderers: [String: (sel: BeatSoundBank.Selection, render: BeatSoundBank.Renderer)] = [:]
         for inst in doc.effectiveInstruments {
+            if isCancelled?() == true { return nil }
             if instRenderers[inst.sound] == nil {
                 let sel = soundBank.resolve(inst.sound)
                 instRenderers[inst.sound] = (sel, soundBank.makeRenderer(sel, for: .instrument))
@@ -535,19 +542,22 @@ final class BeatScheduler: @unchecked Sendable {
         var bar = 0
         var held: Chord?
         for section in doc.sections {
+            if isCancelled?() == true { return nil }
             sectionStart = Int((Double(bar * 16) * sf).rounded())
             starts.append(sectionStart)
             let muted = Set(section.mute)
             let fills = section.effectiveFills
             for j in 0..<section.bars {
+                if isCancelled?() == true { return nil }
                 barSectionStart.append(sectionStart)
                 barMuted.append(muted)
                 let pBar = j % max(1, section.pattern.bars)
                 let replaceFill = fills.last { $0.replace && j >= $0.start_bar && j < $0.start_bar + $0.bars }
                 let layerFills = fills.filter { !$0.replace && j >= $0.start_bar && j < $0.start_bar + $0.bars }
 
-                func emitDrumHits(from hitMap: [String: [StepHit]], localBar: Int, subBase: Int) {
+                func emitDrumHits(from hitMap: [String: [StepHit]], localBar: Int, subBase: Int) -> Bool {
                     for (ti, track) in doc.tracks.enumerated() where !muted.contains(track.id) {
+                        if isCancelled?() == true { return false }
                         guard let row = hitMap[track.id] else { continue }
                         let (pl, pr) = pan(track.pan)
                         let sourceGain = BeatVoices.drumGain(track.sound)
@@ -556,6 +566,7 @@ final class BeatScheduler: @unchecked Sendable {
                         let pocket = (doc.humanize && doc.tempo <= 105 && (track.sound == "snare" || track.sound == "clap"))
                             ? Int((0.004 * Self.sampleRate).rounded()) : 0
                         for h in row where h.step / 16 == localBar {
+                            if isCancelled?() == true { return false }
                             let s = h.step % 16
                             if let p = h.prob, p < 0.999 {
                                 var prng = SplitMix.hash(doc.seed &+ 91, bar, s, salt &+ subBase)
@@ -595,15 +606,16 @@ final class BeatScheduler: @unchecked Sendable {
                             }
                         }
                     }
+                    return true
                 }
 
                 if let rf = replaceFill {
-                    emitDrumHits(from: rf.hits, localBar: j - rf.start_bar, subBase: 0)
+                    guard emitDrumHits(from: rf.hits, localBar: j - rf.start_bar, subBase: 0) else { return nil }
                 } else {
-                    emitDrumHits(from: section.pattern.hits, localBar: pBar, subBase: 0)
+                    guard emitDrumHits(from: section.pattern.hits, localBar: pBar, subBase: 0) else { return nil }
                 }
                 for (li, lf) in layerFills.enumerated() {
-                    emitDrumHits(from: lf.hits, localBar: j - lf.start_bar, subBase: min(240, 32 + li * 16))
+                    guard emitDrumHits(from: lf.hits, localBar: j - lf.start_bar, subBase: min(240, 32 + li * 16)) else { return nil }
                 }
 
                 // the chord of this bar
@@ -618,9 +630,11 @@ final class BeatScheduler: @unchecked Sendable {
                     if !muted.contains("keys"), !keysClipBars.contains(bar) {
                         let gain = BeatVoices.keysGain * db(doc.keys.gain_db)
                         for strike in Self.keysRhythm(doc.keys.rhythm) {
+                            if isCancelled?() == true { return nil }
                             let heldFrames = max(1, Int((Double(strike.len) * sf - 0.02 * Self.sampleRate).rounded()))
                             let velQ = (strike.vel * 16).rounded() / 16
                             for (k, m) in c.voicing.enumerated() {
+                                if isCancelled?() == true { return nil }
                                 let v = note("keys:\(doc.keys.sound):\(keys.fingerprint):\(m):\(heldFrames):\(velQ)") {
                                     let render = keysRenderer ?? soundBank.makeRenderer(keys, for: .keys)
                                     keysRenderer = render
@@ -638,6 +652,7 @@ final class BeatScheduler: @unchecked Sendable {
                         let gain = BeatVoices.bassGain * db(doc.bass.gain_db)
                         let kickSteps = (kickTrackID.flatMap { section.pattern.hits[$0] } ?? []).filter { $0.step / 16 == pBar }.map { $0.step % 16 }
                         for nt in Self.bassRhythm(doc.bass.rhythm, kicks: kickSteps) {
+                            if isCancelled?() == true { return nil }
                             let heldFrames = max(1, Int((Double(nt.len) * sf - 0.01 * Self.sampleRate).rounded()))
                             let m = c.bassNote
                             let velQ = (nt.vel * 16).rounded() / 16
@@ -660,6 +675,7 @@ final class BeatScheduler: @unchecked Sendable {
         if !doc.effectiveClips.isEmpty && totalSongBars > 0 {
             var stepNoteSubIndex: [Int64: Int] = [:]
             for clip in doc.effectiveClips where clip.muted != true && clip.start_bar >= 0 && clip.start_bar < totalSongBars {
+                if isCancelled?() == true { return nil }
                 let targetRow: Int16
                 let soundID: String
                 let partKind: BeatSoundBank.Part
@@ -708,6 +724,7 @@ final class BeatScheduler: @unchecked Sendable {
                     var midi: [BeatAUClipEvent] = []
                     let clipEndFrame = Int((clipEndStep * sf).rounded())
                     for rep in 0..<reps {
+                        if isCancelled?() == true { return nil }
                         for nt in clip.notes where nt.step < loopSteps && nt.step.isFinite
                             && nt.len.isFinite && nt.len > 0 && nt.vel.isFinite {
                             let step = Double((clip.start_bar + rep * loopBars) * 16) + nt.step
@@ -734,6 +751,7 @@ final class BeatScheduler: @unchecked Sendable {
                         if let cached = nextAUClips[key] ?? auClips[key] {
                             buffer = cached
                         } else {
+                            if isCancelled?() == true { return nil }
                             let renderer = try auRenderer(descriptor)
                             buffer = try BeatAUHost.renderClip(key.events, startFrame: first, stepFrames: sf,
                                                               maxFrames: auBytes / (2 * MemoryLayout<Float>.stride),
@@ -753,8 +771,10 @@ final class BeatScheduler: @unchecked Sendable {
                 }
 
                 for rep in 0..<reps {
+                    if isCancelled?() == true { return nil }
                     let repOffsetBars = clip.start_bar + rep * loopBars
                     for nt in clip.notes where nt.step < loopSteps {
+                        if isCancelled?() == true { return nil }
                         let globalStep = Double(repOffsetBars * 16) + nt.step
                         guard globalStep >= 0, globalStep < clipEndStep else { continue }
                         let noteBar = min(totalSongBars - 1, max(0, Int((globalStep / 16.0).rounded(.down))))
@@ -772,6 +792,7 @@ final class BeatScheduler: @unchecked Sendable {
                         let midi = min(108, max(21, nt.pitch + octaveShift))
                         let velQ = (nt.vel * 16).rounded() / 16
                         let cacheKey = "\(partKind):\(soundID):\(sel.fingerprint):\(midi):\(heldFrames):\(velQ)"
+                        if isCancelled?() == true { return nil }
                         let v = note(cacheKey) {
                             switch partKind {
                             case .keys:
@@ -809,8 +830,10 @@ final class BeatScheduler: @unchecked Sendable {
         starts.append(sectionEnd)
         let length = max(sectionEnd, Int((doc.arrangementEndBar * 16 * sf).rounded()))
         events.sort { $0.frame < $1.frame }
+        if isCancelled?() == true { return nil }
         // Earlier snapshots keep their own buffers. Retry failed instruments on the next build.
-        notes = notes.filter { usedNotes.contains($0.key) && $0.value.warning == nil }
+        let clips = doc.effectiveAudioClips
+        if isCancelled?() == true { return nil }
         let drumRoom = doc.tracks.map { Float(min(1, max(0, $0.room_send ?? $0.defaultRoomSend))) }
         let instRoom: [Float] = extraInsts.map { Float(min(1, max(0, $0.room_send))) }
         let audioRoom = doc.effectiveAudioTracks.map { Float($0.room_send ?? 0) }
@@ -825,10 +848,11 @@ final class BeatScheduler: @unchecked Sendable {
         func audible(_ clip: AudioClip) -> Bool {
             clip.muted != true && doc.audioTrack(clip.track_id)?.muted != true && doc.mixer?[clip.track_id]?.mute != true
         }
-        let clips = doc.effectiveAudioClips
+        if isCancelled?() == true { return nil }
         if let projectRoot { BeatAudioClipLoader.shared.prune(in: projectRoot, keeping: Set(clips.map(\.id))) }
         // Fit audible tracks before clips used only for a waveform or a muted sidechain.
         for clip in clips.filter(audible) + clips.filter({ !audible($0) }) {
+            if isCancelled?() == true { return nil }
             do {
                 guard let root = projectRoot, let row = audioRows[clip.track_id], row < BeatMixer.maxRows else {
                     throw BeatAudioError.unreadable
@@ -855,15 +879,17 @@ final class BeatScheduler: @unchecked Sendable {
                 auBytes -= bytes
             }
         }
-        auClips = nextAUClips
+        if isCancelled?() == true { return nil }
         if offline {
             // An insert or instrument may be configured on a muted or empty row. Validate it on export as well.
             for descriptor in doc.effectiveInstruments.compactMap(\.au_instrument) where descriptor.bypass != true
                 && !unavailableAUInstruments.contains(descriptor) {
+                if isCancelled?() == true { return nil }
                 do { _ = try auRenderer(descriptor) }
                 catch { warnAUInstrument(descriptor, error: error) }
             }
         }
+        if isCancelled?() == true { return nil }
         var nextEffects: [String: BeatAUEffectChain] = [:]
         func chain(_ row: String, _ descriptors: [AUPluginDescriptor]?) -> BeatAUEffectGraph.Channel? {
             guard let descriptors, !descriptors.isEmpty else { return nil }
@@ -878,6 +904,10 @@ final class BeatScheduler: @unchecked Sendable {
         let rowEffects = rowIDs.prefix(BeatMixer.maxRows).map { chain($0, doc.mixer?[$0]?.au_inserts) }
         let effects = BeatAUEffectGraph(rows: rowEffects, master: chain("master", doc.master?.au_inserts),
                                        offline: offline, stepFrames: sf)
+        if isCancelled?() == true { return nil }
+        // Commit long-lived scheduler state only after cancellation can no longer abort this build.
+        notes = notes.filter { usedNotes.contains($0.key) && $0.value.warning == nil }
+        auClips = nextAUClips
         if !offline { effectChains = nextEffects }
         let snap = BeatSnapshot(id: nextID, events: events, voices: voices, lengthFrames: length, stepFrames: sf,
                                 sectionStarts: starts, rowCount: rowIDs.count, rowIDs: rowIDs,

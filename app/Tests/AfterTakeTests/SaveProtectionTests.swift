@@ -1268,4 +1268,40 @@ final class SaveProtectionTests: ProjectTestCase {
         }
         XCTAssertTrue(cleanBeat.close(force: true))
     }
+
+    /// Closing a BeatModel cancels queued and in-flight BeatScheduler builds; a refused close keeps the beat open.
+    func testClosedBeatCancelsBackgroundBuildWork() throws {
+        let doc = BeatDocument.template(.boomBap)
+        let scheduler = BeatScheduler()
+        XCTAssertNil(scheduler.buildCancellable(doc, isCancelled: { true }))
+
+        var checks = 0
+        let cancelledMidBuild = scheduler.buildCancellable(doc, isCancelled: {
+            checks += 1
+            return checks > 3
+        })
+        XCTAssertNil(cancelledMidBuild)
+        XCTAssertEqual(checks, 4)
+
+        let dQuick = try makeBeatFolder("beat-cancel-close")
+        let quick = openBeat(dQuick)
+        XCTAssertTrue(quick.close())
+        quick.buildQueue.sync {}
+        XCTAssertTrue(quick.isClosed)
+
+        let dRefused = try makeBeatFolder("beat-cancel-refused")
+        let refused = openBeat(dRefused)
+        refused.setTempo(118)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dRefused.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dRefused.path) }
+        XCTAssertFalse(refused.close())
+        XCTAssertFalse(refused.isClosed)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dRefused.path)
+        refused.setTempo(120)
+        XCTAssertTrue(refused.flush())
+        XCTAssertTrue(refused.close())
+        refused.buildQueue.sync {}
+        XCTAssertTrue(refused.isClosed)
+        XCTAssertEqual(try savedTempo(dRefused), 120)
+    }
 }
