@@ -1773,8 +1773,17 @@ def test_cuda_switch_rollback_preserves_venv_receipts_and_user_edits(
         "inst.install_managed_runner('audio-separator', accept_terms=True)"
     )
     fake_uv = tmp_path / "bin" / "uv"
-    proc = subprocess.run([sys.executable, "-c", child_code, str(fake_uv)], env=dict(os.environ))
-    assert proc.returncode == 77
+    child_env = dict(os.environ)
+    child_env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.run(
+        [sys.executable, "-c", child_code, str(fake_uv)],
+        env=child_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert proc.returncode == 77, proc.stderr
     assert not sep_exe.exists()
     assert installer._switch_journal_path("audio-separator").is_file()
     listed_after = {r["id"]: r for r in installer.list_managed_runners()}
@@ -1907,7 +1916,16 @@ def _run_killpoint_child(tmp_path: Path, snippet: str) -> subprocess.CompletedPr
         "inst._run_streaming = _default_fake_run\n"
         + snippet
     )
-    return subprocess.run([sys.executable, "-c", child_code, str(fake_uv)], env=dict(os.environ), capture_output=True, text=True)
+    child_env = dict(os.environ)
+    child_env["PYTHONIOENCODING"] = "utf-8"
+    return subprocess.run(
+        [sys.executable, "-c", child_code, str(fake_uv)],
+        env=child_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
 
 
 def test_switch_journal_c1_killpoints_recover_idempotently(
