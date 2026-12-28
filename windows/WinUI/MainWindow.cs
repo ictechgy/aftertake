@@ -483,7 +483,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     }
                     if (!cancelled) Notify(EngineJobs.Says(ev), Strings.T("가사를 불러오지 못했어요"));
                 }
-                return Task.FromResult(false);
+                return Task.FromResult(true);
             }
             if (job is not null && job == _archiveExportJob)
             {
@@ -499,7 +499,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     }
                     else if (!cancelled) Notify(EngineJobs.Says(ev), Strings.T("프로젝트 파일을 저장하지 못했어요"));
                 }
-                return Task.FromResult(false);
+                return Task.FromResult(true);
             }
             if (job is not null && job == _previewMasterJob)
             {
@@ -1078,7 +1078,11 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         try
         {
-            return JsonNode.Parse(ev["stdout"]?.GetValue<string>() ?? "")?[key]?.GetValue<int>();
+            string? stdout = ev["stdout"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(stdout)) return null;
+            string? line = stdout.Split('\n').Select(s => s.TrimEnd('\r')).LastOrDefault(s => s.StartsWith('{'));
+            if (line is null) return null;
+            return JsonNode.Parse(line)?[key]?.GetValue<int>();
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
     }

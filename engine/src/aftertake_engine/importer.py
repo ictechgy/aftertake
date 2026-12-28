@@ -399,7 +399,7 @@ def export_project_archive(project: Project, out_path: str | Path, *, log=print)
             raise ProjectError(tr("beat.json이 아직 없어요: {slug}", slug=root.name))
     else:
         audio_name = _is_single_portable_filename(meta.get("audio"))
-        if audio_name is None:
+        if audio_name is None or Path(audio_name).suffix.casefold() not in AUDIO_EXTENSIONS:
             raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=proj_path))
         audio_file = safe_project_path(root, audio_name)
         if _os.probe_path(audio_file) != "file":
@@ -425,7 +425,7 @@ def export_project_archive(project: Project, out_path: str | Path, *, log=print)
         master_doc = _read_bounded_json(root / "master.json", MAX_ARCHIVE_JSON_BYTES)
         if master_doc is not None:
             mf = _is_single_portable_filename(master_doc.get("file"))
-            if mf and _os.probe_path(root / mf) == "file":
+            if mf and Path(mf).suffix.casefold() in AUDIO_EXTENSIONS and _os.probe_path(root / mf) == "file":
                 master_wav = mf
 
     seen_rel: set[str] = {"project.json", ARCHIVE_MANIFEST}
@@ -591,12 +591,13 @@ def import_project_archive(archive_path: str | Path, *, slug: str | None = None,
                     raise ProjectError(tr("AfterTake 프로젝트 파일(.aftertake)에 beat.json이 없어요: {path}", path=archive))
             else:
                 audio_name = _is_single_portable_filename(meta.get("audio"))
-                if audio_name is None or audio_name not in file_infos:
+                if (audio_name is None or Path(audio_name).suffix.casefold() not in AUDIO_EXTENSIONS
+                        or audio_name not in file_infos):
                     raise ProjectError(tr("프로젝트 파일에 원곡 오디오가 없어요: {path}", path=archive))
                 if "master.json" in file_infos:
                     master_doc = _read_archive_json(zf, file_infos["master.json"], max_bytes=4 * 1024 * 1024)
                     mf = _is_single_portable_filename(master_doc.get("file"))
-                    if mf:
+                    if mf and Path(mf).suffix.casefold() in AUDIO_EXTENSIONS:
                         master_name = mf
 
             # Allowlist check across every non-directory entry BEFORE writing any byte.
@@ -675,12 +676,18 @@ def import_project_archive(archive_path: str | Path, *, slug: str | None = None,
                     if dst.exists():
                         if not force:
                             raise ProjectError(tr("이미 있는 프로젝트예요: {path} (다시 가져오려면 --force. 마커와 수정본은 남겨요)", path=dst))
+                        old_meta = _read_bounded_json(dst / "project.json", MAX_ARCHIVE_JSON_BYTES)
+                        if old_meta is None:
+                            raise ProjectError(tr("프로젝트가 아니에요: {path}", path=dst))
+                        old_kind = "beat" if old_meta.get("kind") == "beat" else "song"
+                        if old_kind != kind:
+                            raise ProjectError(tr("기존 프로젝트와 종류가 달라 덮어쓸 수 없어요: {path}", path=dst))
                         bak = root / f".archive-bak-{os.urandom(8).hex()}"
                         _os.rename(dst, bak)
                         try:
                             _os.rename(stage, dst)
                         except BaseException:
-                            with contextlib.suppress(OSError):
+                            with suppress(OSError):
                                 _os.rename(bak, dst)
                             raise
                         _os.remove_tree(bak)
@@ -688,7 +695,7 @@ def import_project_archive(archive_path: str | Path, *, slug: str | None = None,
                         _os.rename(stage, dst)
             except BaseException:
                 if stage.exists():
-                    with contextlib.suppress(OSError):
+                    with suppress(OSError):
                         _os.remove_tree(stage)
                 raise
     except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as exc:

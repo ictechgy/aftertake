@@ -509,6 +509,41 @@ def test_archive_security_and_negative_cases(tmp_path, monkeypatch):
     with pytest.raises(ProjectError, match="심볼릭 링크"):
         importer.import_project_archive(sym_arc, slug="sym-in", log=lambda *_: None)
 
+    # Non-audio extensions in project.json "audio" or master.json "file" must be rejected by the allowlist
+    exe_proj = json.dumps({"schema_version": SCHEMA_VERSION, "title": "t", "slug": "s", "audio": "evil.exe"}).encode()
+    with pytest.raises(ProjectError, match="오디오"):
+        importer.import_project_archive(
+            _build_custom(tmp_path / "exe-audio.aftertake", [(importer.ARCHIVE_MANIFEST, base_manifest), ("project.json", exe_proj), ("evil.exe", b"MZ")]),
+            slug="exe-audio",
+            log=lambda *_: None,
+        )
+    evil_master = json.dumps({"schema_version": SCHEMA_VERSION, "file": "evil.sh"}).encode()
+    with pytest.raises(ProjectError, match="허용되지 않은"):
+        importer.import_project_archive(
+            _build_custom(tmp_path / "evil-master.aftertake", base + [("master.json", evil_master), ("evil.sh", b"echo pwn")]),
+            slug="evil-master",
+            log=lambda *_: None,
+        )
+
+    # Force-replace rollback restores original project cleanly without NameError or leftover temp dirs
+    orig_meta = read_json(song.root / "project.json")
+    real_rename = importer._os.rename
+    calls = {"n": 0}
+
+    def fail_second_rename(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("simulated rename failure")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(importer._os, "rename", fail_second_rename)
+    with pytest.raises(ProjectError, match="ZIP 파일을 읽지 못했어요"):
+        importer.import_project_archive(valid_arc, slug="sec-song", force=True, log=lambda *_: None)
+    assert calls["n"] == 3
+    assert read_json(song.root / "project.json") == orig_meta
+    assert not list(song.root.parent.glob(".archive-stage-*"))
+    assert not list(song.root.parent.glob(".archive-bak-*"))
+
 
 def test_messages_table_covers_lyrics_and_importer_tr_calls():
     engine_dir = Path(importer.__file__).parent

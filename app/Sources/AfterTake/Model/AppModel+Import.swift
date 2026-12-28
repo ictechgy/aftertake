@@ -152,6 +152,8 @@ extension AppModel {
     private struct SongImportResult: Decodable {
         let folder: String
         let attached: Bool
+        let kind: String?
+        let title: String?
         let stems: [String]
         let midi: [String]
         let skipped: [String]
@@ -298,7 +300,11 @@ extension AppModel {
                 self.projectList = Paths.listProjects()
                 guard self.navigationGeneration == gen else {
                     let meta = ProjectFiles(root: dest).read(ProjectMeta.self, "project.json")
-                    self.enqueueIncomingProject(IncomingProject(url: dest, title: meta?.title ?? dest.lastPathComponent, isBeat: false))
+                    self.enqueueIncomingProject(IncomingProject(
+                        url: dest,
+                        title: result.title ?? meta?.title ?? dest.lastPathComponent,
+                        isBeat: result.kind == "beat"
+                    ))
                     return
                 }
                 self.open(dest)
