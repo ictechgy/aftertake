@@ -712,6 +712,47 @@ def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
                             or not _is_finite_num(note.get("len"))):
                         _fail()
                     _check_nonnull_num(note, "vel")
+    pending = doc.get("pending_midi_recordings")
+    if pending is not None:
+        if not isinstance(pending, list):
+            _fail()
+        for entry in pending:
+            if not isinstance(entry, dict) or entry.get("mode") not in ("overdub", "replace"):
+                _fail()
+            clip = entry.get("clip")
+            if not isinstance(clip, dict) or not isinstance(clip.get("track_id"), str):
+                _fail()
+            _check_opt_str(clip, "id")
+            _check_opt_str(clip, "name")
+            _check_opt_bool(clip, "muted")
+            start_bar = 0 if clip.get("start_bar") is None else json_int(clip["start_bar"], 0, 2304)
+            bars = 4 if clip.get("bars") is None else json_int(clip["bars"], 1, 64)
+            if start_bar is None or bars is None:
+                _fail()
+            if clip.get("loop_bars") is None:
+                eff_loop = bars
+            else:
+                lb = json_int(clip["loop_bars"], -(2**63), 2**63 - 1)
+                if lb is None:
+                    _fail()
+                eff_loop = min(bars, max(1, lb))
+            notes = clip.get("notes")
+            if not isinstance(notes, list) or not notes:
+                _fail()
+            max_note_step = float(eff_loop * 16)
+            usable_notes = 0
+            for note in notes:
+                if (not isinstance(note, dict)
+                        or json_int(note.get("pitch"), -(2**63), 2**63 - 1) is None
+                        or not _is_finite_num(note.get("step"))
+                        or not _is_finite_num(note.get("len"))):
+                    _fail()
+                _check_opt_str(note, "id")
+                _check_opt_num(note, "vel")
+                if max(0.0, float(note["step"])) < max_note_step:
+                    usable_notes += 1
+            if usable_notes == 0:
+                _fail()
 
 
 def _archive_replace_journal(root: Path, dir_name: str) -> Path:
@@ -826,7 +867,10 @@ def _snapshot_archive_meta_stamps(root: Path, names: tuple[str, ...]) -> dict[st
 
 def attach_lyrics(project: Project, lyrics_path: str | Path, *, log=print, report: dict | None = None) -> dict:
     """Attach or replace a song project's `lyrics.json` (and sync `suno-alignment.json`)."""
-    if project.meta.get("kind") == "beat":
+    pre_meta = project.meta
+    if not isinstance(pre_meta, dict):
+        raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=project.root / "project.json"))
+    if pre_meta.get("kind") == "beat":
         raise ProjectError(tr("비트 프로젝트에는 가사를 넣을 수 없어요: {slug}", slug=project.root.name))
     src = Path(lyrics_path).expanduser().absolute()
     if _os.is_link(src):

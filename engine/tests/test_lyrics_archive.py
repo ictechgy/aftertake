@@ -1282,14 +1282,22 @@ def test_r4_regressions_beat_swift_fields_bom_attach_duration_project_limit_and_
     # H2: compact project.json under 4 MiB stays bounded on slug update & re-exports cleanly
     h2_song = _make_song_project(tmp_path, monkeypatch, slug="h2-song", seconds=2.0)
     h2_meta = read_json(h2_song.root / "project.json")
-    h2_meta["ext"] = [{"a": 1}] * 130_000
+    h2_meta["ext"] = [{"a": 1, "b": 2}] * 120_000
     h2_compact = (json.dumps(h2_meta, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     assert len(h2_compact) < importer.ARCHIVE_CORE_JSON_LIMIT
+    h2_after_slug = json.loads(json.dumps(h2_meta))
+    h2_after_slug["slug"] = "h2-restored-longer-slug"
+    if isinstance(h2_after_slug.get("source"), dict) and "song_dir" in h2_after_slug["source"]:
+        h2_after_slug["source"]["song_dir"] = "aftertake-archive"
+    h2_compact_after = (json.dumps(h2_after_slug, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    h2_pretty_after = (json.dumps(h2_after_slug, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    assert len(h2_compact_after) <= importer.ARCHIVE_CORE_JSON_LIMIT < len(h2_pretty_after)
     (h2_song.root / "project.json").write_bytes(h2_compact)
     h2_arc = tmp_path / "h2-compact.aftertake"
     importer.export_project_archive(Project(h2_song.root), h2_arc, log=lambda *_: None)
     h2_dst = importer.import_project_archive(h2_arc, slug="h2-restored-longer-slug", log=lambda *_: None)
-    assert (h2_dst / "project.json").stat().st_size <= importer.ARCHIVE_CORE_JSON_LIMIT
+    assert (h2_dst / "project.json").stat().st_size == len(h2_compact_after) <= importer.ARCHIVE_CORE_JSON_LIMIT
+    assert read_json(h2_dst / "project.json")["ext"] == h2_meta["ext"]
     h2_reexport = tmp_path / "h2-reexport.aftertake"
     importer.export_project_archive(Project(h2_dst), h2_reexport, log=lambda *_: None)
     assert h2_reexport.is_file()
@@ -1331,6 +1339,73 @@ def test_r4_regressions_beat_swift_fields_bom_attach_duration_project_limit_and_
     bad_fm.write_text("---\ntitle: Broken\n", encoding="utf-8")
     with pytest.raises(L.LyricsError):
         L.parse_lyrics_file(bad_fm, 4.0)
+
+
+def test_r5_regressions_pending_midi_recovery_and_null_project_meta(tmp_path, monkeypatch, capsys):
+    # I1: valid pending_midi_recordings round-trips identically
+    beat_proj = _make_beat_project(tmp_path, monkeypatch, "R5 Valid Beat")
+    fixture_path = Path(__file__).resolve().parents[2] / "contract" / "fixtures" / "beat.json"
+    valid_beat = json.loads(fixture_path.read_text(encoding="utf-8"))
+    valid_beat_bytes = (beat_proj.root / "beat.json").read_bytes()
+    pending_ok = [
+        {"mode": "overdub", "clip": valid_beat["clips"][0]},
+        {"mode": "replace", "clip": {"track_id": "keys", "notes": [{"pitch": 60, "step": 0, "len": 1}]}},
+    ]
+    ok_proj = _make_beat_project(tmp_path, monkeypatch, "R5 Pending OK")
+    ok_doc = json.loads(json.dumps(valid_beat))
+    ok_doc["pending_midi_recordings"] = pending_ok
+    write_json(ok_proj.root / "beat.json", ok_doc)
+    ok_arc = tmp_path / "r5-pending-ok.aftertake"
+    importer.export_project_archive(Project(ok_proj.root), ok_arc, log=lambda *_: None)
+    ok_dst = importer.import_project_archive(ok_arc, slug="r5-pending-ok-restored", log=lambda *_: None)
+    assert read_json(ok_dst / "beat.json")["pending_midi_recordings"] == pending_ok
+
+    # I1: invalid pending_midi_recordings variants rejected on both export and replace_existing=True import
+    i1_cases = (
+        ("missing-mode", [{"clip": valid_beat["clips"][0]}]),
+        ("invalid-mode", [{"mode": "append", "clip": valid_beat["clips"][0]}]),
+        ("missing-track-id", [{"mode": "replace", "clip": {"id": "c1", "notes": [{"pitch": 60, "step": 0, "len": 1}]}}]),
+        ("empty-notes", [{"mode": "replace", "clip": {"id": "c1", "track_id": "keys", "notes": []}}]),
+        ("start-bar-overflow", [{"mode": "replace", "clip": {"id": "c1", "track_id": "keys", "start_bar": 2305, "notes": [{"pitch": 60, "step": 0, "len": 1}]}}]),
+        ("bars-overflow", [{"mode": "replace", "clip": {"id": "c1", "track_id": "keys", "bars": 65, "notes": [{"pitch": 60, "step": 0, "len": 1}]}}]),
+        ("all-notes-past-loop", [{"mode": "replace", "clip": {"id": "c1", "track_id": "keys", "bars": 1, "notes": [{"pitch": 60, "step": 16, "len": 1}]}}]),
+        ("non-list-pending", "bad"),
+    )
+    for label, pending_val in i1_cases:
+        broken = json.loads(json.dumps(valid_beat))
+        broken["pending_midi_recordings"] = pending_val
+        bad_proj = _make_beat_project(tmp_path, monkeypatch, f"R5 Bad {label}")
+        write_json(bad_proj.root / "beat.json", broken)
+        bad_out = tmp_path / f"i1-export-{label}.aftertake"
+        bad_out.write_bytes(b"keep-i1")
+        with pytest.raises(ProjectError, match="beat.json"):
+            importer.export_project_archive(Project(bad_proj.root), bad_out, log=lambda *_: None)
+        assert bad_out.read_bytes() == b"keep-i1"
+
+        bad_arc = tmp_path / f"i1-{label}.aftertake"
+        with zipfile.ZipFile(bad_arc, "w") as zf:
+            zf.writestr(importer.ARCHIVE_MANIFEST, json.dumps({"schema_version": SCHEMA_VERSION, "format": importer.ARCHIVE_FORMAT, "kind": "beat", "title": "Bad", "slug": beat_proj.root.name}))
+            zf.writestr("project.json", json.dumps({"schema_version": SCHEMA_VERSION, "kind": "beat", "title": "Bad", "slug": beat_proj.root.name}))
+            zf.writestr("beat.json", json.dumps(broken))
+        with pytest.raises(ProjectError, match="beat.json"):
+            importer.import_project_archive(bad_arc, slug=beat_proj.root.name, replace_existing=True, log=lambda *_: None)
+        assert (beat_proj.root / "beat.json").read_bytes() == valid_beat_bytes
+
+    # J1: null project.json raises ProjectError (and CLI returns 1) instead of AttributeError
+    song = _make_song_project(tmp_path, monkeypatch, slug="r5-null-meta", seconds=2.0)
+    existing_lyr = json.dumps({"schema_version": SCHEMA_VERSION, "source": "custom", "lines": [{"text": "유지", "start": 0.0, "end": 1.0}]}).encode("utf-8")
+    (song.root / "lyrics.json").write_bytes(existing_lyr)
+    (song.root / "project.json").write_text("null\n", encoding="utf-8")
+    txt = tmp_path / "j1.txt"
+    txt.write_text("새 가사\n", encoding="utf-8")
+    with pytest.raises(ProjectError, match="project.json"):
+        importer.attach_lyrics(Project(song.root), txt, log=lambda *_: None)
+    assert (song.root / "lyrics.json").read_bytes() == existing_lyr
+    capsys.readouterr()
+    rc = cli.main(["attach-lyrics", str(song.root), str(txt)])
+    captured = capsys.readouterr()
+    assert rc == 1 and "project.json" in captured.err
+    assert (song.root / "lyrics.json").read_bytes() == existing_lyr
 
 
 def test_messages_table_covers_lyrics_and_importer_tr_calls():
