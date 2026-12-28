@@ -175,11 +175,12 @@ _MANAGED_RUNNER_IDS_BY_GROUP: dict[str, frozenset[str]] = {
 }
 _SWITCH_BLOCKED_MSG = "이전 러너 전환 복구가 끝나지 않았어요 ({group}). 실행 중인 작업이나 디스크 공간을 확인한 뒤 다시 시도해 주세요."
 _SWITCH_CLEANUP_PENDING_MSG = "설치는 저장됐지만 이전 가상환경 정리가 끝나지 않았어요 ({group}). 실행 중인 작업이나 폴더 점유를 확인한 뒤 다시 시도해 주세요."
-_SWITCH_JOURNAL_SCHEMA = 2
+_SWITCH_JOURNAL_SCHEMA = 3
 _SWITCH_JOURNAL_KEYS = frozenset({
     "schema_version", "venv_group", "tx_id", "pid",
-    "committed", "backup_name", "receipts", "registry",
+    "committed", "backup_name", "receipts", "registry_mode", "registry",
 })
+_SWITCH_REGISTRY_MODES = frozenset({"none", "insert", "update"})
 _SWITCH_RECEIPT_KEYS = frozenset({"runner_id", "existed", "pre_name", "pre_sha256"})
 _SWITCH_REGISTRY_KEYS = frozenset({"expected", "previous"})
 _TX_ID_RE = re.compile(r"[0-9a-f]{32}")
@@ -328,6 +329,38 @@ def _read_receipt(runner_id: str) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return _owned_receipt(runner_id, data)
+
+
+def _read_owned_receipt_strict(runner_id: str, *, group: str) -> dict[str, Any] | None:
+    """Strict receipt read for install/switch: return None only when genuinely missing, corrupt JSON,
+    or clearly owned by another runner; raise ProjectError on link or filesystem probe/read errors."""
+    path = _receipt_path(runner_id)
+    kind = _os.probe_path(path)
+    if kind == "missing":
+        return None
+    if kind == "link":
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=path))
+    if kind != "file":
+        raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
+    try:
+        data = read_json(path)
+    except ValueError:
+        return None
+    except OSError as exc:
+        raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group)) from exc
+    return _owned_receipt(runner_id, data)
+
+
+def _group_accelerators_strict(group: str) -> set[str]:
+    """Return normalized installed accelerators recorded by readable receipts sharing ``group``;
+    raise ProjectError if any managed receipt in ``group`` is a link or cannot be probed/read."""
+    accels: set[str] = set()
+    for mrid in sorted(_MANAGED_RUNNER_IDS_BY_GROUP[group]):
+        data = _read_owned_receipt_strict(mrid, group=group)
+        if data is not None:
+            raw = str(data.get("accelerator") or "").strip().lower()
+            accels.add(raw or "cpu")
+    return accels
 
 
 def _path_inside(path: Path, root: Path) -> bool:
@@ -1355,13 +1388,19 @@ def _parse_switch_journal(group: str, data: Any) -> dict[str, Any] | None:
             "pre_name": pre_name,
             "pre_sha256": pre_sha,
         })
+    reg_mode = data.get("registry_mode")
+    if not isinstance(reg_mode, str) or reg_mode not in _SWITCH_REGISTRY_MODES:
+        return None
     raw_registry = data.get("registry")
-    if committed and (raw_registry is not None or len(parsed_receipts) < 1):
+    if committed and (reg_mode != "none" or raw_registry is not None or len(parsed_receipts) < 1):
         return None
-    if not committed and not parsed_receipts and (raw_registry is not None or backup_name is None):
+    if not committed and not parsed_receipts and (reg_mode != "none" or raw_registry is not None or backup_name is None):
         return None
-    if not committed and len(parsed_receipts) >= 1 and not parsed_receipts[0]["existed"] and raw_registry is None:
-        return None
+    if not committed and len(parsed_receipts) >= 1:
+        if reg_mode == "none" and (raw_registry is not None or not parsed_receipts[0]["existed"]):
+            return None
+        if reg_mode in ("insert", "update") and raw_registry is None:
+            return None
     parsed_registry: dict[str, Any] | None = None
     if raw_registry is not None:
         if not isinstance(raw_registry, dict) or set(raw_registry.keys()) != _SWITCH_REGISTRY_KEYS:
@@ -1390,7 +1429,9 @@ def _parse_switch_journal(group: str, data: Any) -> dict[str, Any] | None:
                 or expected_clean == prev_clean
             ):
                 return None
-        if not parsed_receipts[0]["existed"] and prev_clean is not None:
+        if reg_mode == "insert" and prev_clean is not None:
+            return None
+        if reg_mode == "update" and (prev_clean is None or not parsed_receipts[0]["existed"]):
             return None
         parsed_registry = {"expected": expected_clean, "previous": prev_clean}
     return {
@@ -1401,6 +1442,7 @@ def _parse_switch_journal(group: str, data: Any) -> dict[str, Any] | None:
         "committed": committed,
         "backup_name": backup_name,
         "receipts": parsed_receipts,
+        "registry_mode": reg_mode,
         "registry": parsed_registry,
     }
 
@@ -1484,16 +1526,13 @@ def _recover_interrupted_switch_locked(group: str) -> str:
                         return "blocked"
 
     reg = parsed["registry"]
-    if reg is not None:
+    reg_mode = parsed["registry_mode"]
+    if not parsed["committed"] and receipts:
         assert rdir is not None
         primary_rcpt = receipts[0]
         primary_rid = primary_rcpt["runner_id"]
         primary_spec = _RUNNERS_BY_ID[primary_rid]
-        reg_expected = reg["expected"]
-        reg_prev = reg["previous"]
         want_exe = str(_venv_entrypoint(vdir / group, primary_spec["entrypoint"]))
-        if str(reg_expected.get("executable") or "").strip() != want_exe:
-            return "blocked"
         prior_rec: dict[str, Any] | None = None
         if primary_rcpt["existed"]:
             pre_primary = rdir / primary_rcpt["pre_name"]
@@ -1503,20 +1542,35 @@ def _recover_interrupted_switch_locked(group: str) -> str:
             except (OSError, ValueError):
                 loaded = None
             prior_rec = _owned_receipt(primary_rid, loaded)
-        if reg_prev is not None:
-            if not primary_rcpt["existed"] or prior_rec is None:
+        if reg_mode == "none":
+            if (
+                not primary_rcpt["existed"]
+                or prior_rec is None
+                or str(prior_rec.get("executable") or "").strip() != want_exe
+            ):
                 return "blocked"
+        elif reg_mode == "update":
+            if reg is None or reg["previous"] is None or not primary_rcpt["existed"] or prior_rec is None:
+                return "blocked"
+            reg_expected = reg["expected"]
+            reg_prev = reg["previous"]
             prior_reg_id = str(prior_rec.get("registered_id") or primary_rid).strip().lower()
             prior_exe = str(prior_rec.get("executable") or "").strip()
             if (
                 not prior_exe
+                or prior_exe == want_exe
                 or reg_prev["id"] != prior_reg_id
                 or reg_expected["id"] != prior_reg_id
                 or str(reg_prev.get("executable") or "").strip() != prior_exe
                 or {**reg_prev, "executable": want_exe} != reg_expected
             ):
                 return "blocked"
-        else:
+        elif reg_mode == "insert":
+            if reg is None or reg["previous"] is not None:
+                return "blocked"
+            reg_expected = reg["expected"]
+            if str(reg_expected.get("executable") or "").strip() != want_exe:
+                return "blocked"
             if reg_expected["id"] not in _candidate_registered_ids(primary_rid, prior_rec):
                 return "blocked"
             want_ckpt: Path | None = None
@@ -1535,6 +1589,8 @@ def _recover_interrupted_switch_locked(group: str) -> str:
                 or reg_expected.get("timeout_seconds") != int(primary_spec.get("default_timeout_seconds", stems_custom.DEFAULT_TIMEOUT))
             ):
                 return "blocked"
+        else:
+            return "blocked"
 
     if parsed["committed"]:
         if rdir is not None:
@@ -2055,18 +2111,23 @@ def install_managed_runner(
         uv = ensure_uv(log=log, cancel_check=cancel_check)
         env = _clean_installer_env()
         venv_dir = _venvs_dir() / spec["venv_group"]
-        _ensure_no_symlink(venv_dir)
+        venv_dir_kind = _os.probe_path(venv_dir)
+        if venv_dir_kind == "link":
+            raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=venv_dir))
+        if venv_dir_kind not in ("dir", "missing"):
+            raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=spec["venv_group"]))
         venv_py = _venv_python(venv_dir)
         exe_path = _venv_entrypoint(venv_dir, spec["entrypoint"])
         _ensure_no_symlink(exe_path)
         exclude = ["--exclude-newer", PYPI_EXCLUDE_NEWER]
 
-        prior = _read_receipt(rid)
-        prior_accels = _group_accelerators(spec["venv_group"])
+        prior = _read_owned_receipt_strict(rid, group=spec["venv_group"])
+        prior_accels = _group_accelerators_strict(spec["venv_group"])
         target_accel = accel["accelerator"]
         want_cuda_tag = str(accel.get("cuda_tag") or PYTORCH_CUDA_TAG).lower() if target_accel == "cuda" else None
-        actual_accel = _detect_venv_torch_accel(uv, venv_py, env) if (venv_dir.is_dir() and venv_py.is_file()) else None
-        if venv_dir.is_dir() and venv_py.is_file():
+        venv_py_present = venv_dir_kind == "dir" and venv_py.is_file()
+        actual_accel = _detect_venv_torch_accel(uv, venv_py, env) if venv_py_present else None
+        if venv_py_present:
             if actual_accel is not None:
                 if want_cuda_tag is not None:
                     needs_venv_rebuild = actual_accel != f"cuda:{want_cuda_tag}"
@@ -2079,7 +2140,7 @@ def install_managed_runner(
                 )
         else:
             needs_venv_rebuild = False
-        venv_recreated = (not venv_py.is_file()) or needs_venv_rebuild
+        venv_recreated = (not venv_py_present) or needs_venv_rebuild
 
         journal_p = _switch_journal_path(spec["venv_group"])
         tx_id = os.urandom(16).hex()
@@ -2095,8 +2156,10 @@ def install_managed_runner(
             if venv_recreated:
                 log(tr("격리 가상환경 만드는 중… ({group})", group=spec["venv_group"]))
                 venv_dir.parent.mkdir(parents=True, exist_ok=True)
-                if venv_dir.exists() or _os.is_link(venv_dir):
-                    _ensure_no_symlink(venv_dir)
+                cur_venv_kind = _os.probe_path(venv_dir)
+                if cur_venv_kind == "link":
+                    raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=venv_dir))
+                if cur_venv_kind == "dir":
                     backup_name = f".{spec['venv_group']}.bak-{tx_pid}-{tx_id}"
                     candidate_bak = venv_dir.with_name(backup_name)
                     if _os.probe_path(candidate_bak) != "missing":
@@ -2109,11 +2172,16 @@ def install_managed_runner(
                         "committed": False,
                         "backup_name": backup_name,
                         "receipts": [],
+                        "registry_mode": "none",
                         "registry": None,
                     })
                     journal_written = True
                     _os.rename(venv_dir, candidate_bak)
                     backup_venv = candidate_bak
+                    if _os.probe_path(venv_dir) != "missing":
+                        raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=spec["venv_group"]))
+                elif cur_venv_kind != "missing":
+                    raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=spec["venv_group"]))
                 _run_streaming(
                     [str(uv), "venv", "--clear", "--python", RUNNER_PYTHON, "--python-preference", "only-managed",
                      str(venv_dir)],
@@ -2245,18 +2313,13 @@ def install_managed_runner(
                     "pre_sha256": None,
                 })
             sibling_plan: list[tuple[Path, Path]] = []
-            if venv_recreated and rdir.is_dir():
+            if venv_recreated and _os.probe_path(rdir) == "dir":
                 for sib_rid in sorted(_MANAGED_RUNNER_IDS_BY_GROUP[spec["venv_group"]]):
                     if sib_rid == rid:
                         continue
-                    sib = _receipt_path(sib_rid)
-                    if _os.probe_path(sib) != "file":
-                        continue
-                    try:
-                        sib_data = read_json(sib)
-                    except (OSError, ValueError):
-                        continue
-                    if _owned_receipt(sib_rid, sib_data) is not None:
+                    sib_data = _read_owned_receipt_strict(sib_rid, group=spec["venv_group"])
+                    if sib_data is not None:
+                        sib = _receipt_path(sib_rid)
                         pre_sib = sib.with_name(f".{sib_rid}.json.pre-{tx_pid}-{tx_id}.tmp")
                         if _os.probe_path(pre_sib) != "missing":
                             raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=spec["venv_group"]))
@@ -2270,7 +2333,7 @@ def install_managed_runner(
                             "pre_sha256": _sha256_file(pre_sib),
                         })
 
-            def _record_publish_journal(clean: dict[str, Any], previous: dict[str, Any] | None, mutated: bool) -> None:
+            def _record_publish_journal(clean: dict[str, Any], previous: dict[str, Any] | None, mode: str) -> None:
                 nonlocal journal_written, pre_files_recorded_in_journal
                 journal_p.parent.mkdir(parents=True, exist_ok=True)
                 write_json(journal_p, {
@@ -2281,7 +2344,8 @@ def install_managed_runner(
                     "committed": False,
                     "backup_name": backup_venv.name if backup_venv is not None else None,
                     "receipts": receipt_entries,
-                    "registry": {"expected": clean, "previous": previous} if mutated else None,
+                    "registry_mode": mode,
+                    "registry": {"expected": clean, "previous": previous} if mode != "none" else None,
                 })
                 journal_written = True
                 pre_files_recorded_in_journal = True
@@ -2341,6 +2405,7 @@ def install_managed_runner(
                         "committed": True,
                         "backup_name": backup_venv.name if backup_venv is not None else None,
                         "receipts": receipt_entries,
+                        "registry_mode": "none",
                         "registry": None,
                     })
                 succeeded = True

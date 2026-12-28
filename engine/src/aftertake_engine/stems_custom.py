@@ -641,9 +641,13 @@ def validate_runner(raw: dict, *, existing_ids: set[str] | None = None) -> dict:
 
 def load_runners() -> list[dict]:
     path = runners_path()
-    _ensure_no_symlink(path)
-    if not path.exists():
+    kind = _os.probe_path(path)
+    if kind == "link":
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=path))
+    if kind == "missing":
         return []
+    if kind != "file":
+        raise ProjectError(tr("커스텀 스템 러너 설정을 읽지 못했어요: {error}", error=path))
     try:
         doc = read_json(path)
     except (ValueError, OSError) as exc:
@@ -713,14 +717,15 @@ def upsert_managed_runner(
     prior_id: str | None,
     prior_executable: str | None,
     candidate_ids: list[str],
-    before_commit: Callable[[dict, dict | None, bool], None] | None = None,
+    before_commit: Callable[[dict, dict | None, str], None] | None = None,
 ) -> tuple[dict, dict | None]:
     """Atomically register or refresh a managed runner while preserving user edits when still owned.
 
     Returns ``(runner, previous_entry)``: ``previous_entry`` is the prior dict when an existing owned entry
     was updated (so rollback can restore exact previous fields/executable), or ``None`` when newly inserted.
     When ``before_commit`` is supplied, it runs under ``.stem_runners.lock`` with
-    ``(clean, previous_entry, mutated)`` before writing ``stem_runners.json``.
+    ``(clean, previous_entry, mode)`` where ``mode`` is ``"none"``, ``"update"``, or ``"insert"``,
+    before writing ``stem_runners.json``.
     """
     path = runners_path()
     _ensure_no_symlink(path)
@@ -739,8 +744,9 @@ def upsert_managed_runner(
             merged["executable"] = default_raw["executable"]
             clean = validate_runner(merged, existing_ids=set(by_id))
             mutated = clean != previous
+            mode = "update" if mutated else "none"
             if before_commit is not None:
-                before_commit(clean, previous, mutated)
+                before_commit(clean, previous, mode)
             if mutated:
                 updated = [clean if item["id"] == clean["id"] else item for item in current]
                 write_json(path, {"schema_version": SCHEMA_VERSION, "runners": updated})
@@ -751,7 +757,7 @@ def upsert_managed_runner(
         payload = {**default_raw, "id": chosen_id}
         clean = validate_runner(payload, existing_ids=set(by_id))
         if before_commit is not None:
-            before_commit(clean, None, True)
+            before_commit(clean, None, "insert")
         updated = [*current, clean]
         write_json(path, {"schema_version": SCHEMA_VERSION, "runners": updated})
         return clean, None
@@ -768,9 +774,13 @@ def rollback_managed_runner(expected_current: dict, previous_entry: dict | None)
     if previous_entry is not None and previous_entry == expected_current:
         return True
     path = runners_path()
-    _ensure_no_symlink(path)
-    if not path.exists():
+    kind = _os.probe_path(path)
+    if kind == "link":
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=path))
+    if kind == "missing":
         return False
+    if kind != "file":
+        raise ProjectError(tr("커스텀 스템 러너 설정을 읽지 못했어요: {error}", error=path))
     lock_path = path.parent / ".stem_runners.lock"
     _ensure_no_symlink(lock_path)
     with file_lock(lock_path):
@@ -791,9 +801,13 @@ def remove_runner(runner_id: str) -> bool:
     if not rid:
         return False
     path = runners_path()
-    _ensure_no_symlink(path)
-    if not path.exists():
+    kind = _os.probe_path(path)
+    if kind == "link":
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=path))
+    if kind == "missing":
         return False
+    if kind != "file":
+        raise ProjectError(tr("커스텀 스템 러너 설정을 읽지 못했어요: {error}", error=path))
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.parent / ".stem_runners.lock"
     _ensure_no_symlink(lock_path)
@@ -816,9 +830,13 @@ def remove_runner_if_matches(runner_id: str, *, expected_executable: str) -> tup
     if not rid or not want_exe:
         return False, False
     path = runners_path()
-    _ensure_no_symlink(path)
-    if not path.exists():
+    kind = _os.probe_path(path)
+    if kind == "link":
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=path))
+    if kind == "missing":
         return False, False
+    if kind != "file":
+        raise ProjectError(tr("커스텀 스템 러너 설정을 읽지 못했어요: {error}", error=path))
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.parent / ".stem_runners.lock"
     _ensure_no_symlink(lock_path)

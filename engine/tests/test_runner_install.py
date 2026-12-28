@@ -2134,13 +2134,14 @@ def test_switch_journal_c2_recovery_failure_blocks_callers_and_pid_reuse(
     installer._venv_python(old_bak).write_text("#!/bin/sh\n# OLD-CPU-PY\n", encoding="utf-8")
     installer._venv_entrypoint(old_bak, "audio-separator").write_text("#!/bin/sh\n# OLD-CPU-EXE\n", encoding="utf-8")
     installer.write_json(installer._switch_journal_path("audio-separator"), {
-        "schema_version": 2,
+        "schema_version": 3,
         "venv_group": "audio-separator",
         "tx_id": tx_id,
         "pid": os.getpid(),
         "committed": False,
         "backup_name": old_bak.name,
         "receipts": [],
+        "registry_mode": "none",
         "registry": None,
     })
 
@@ -2198,12 +2199,13 @@ def test_switch_journal_c3_rejects_foreign_malformed_and_backup_collision(
     tx = "cd" * 16
     pid = os.getpid()
     bad_docs = [
-        {"schema_version": 2, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "backup_name": None, "receipts": [], "registry": None},  # missing committed
-        {"schema_version": 2, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "committed": "false", "backup_name": None, "receipts": [], "registry": None},  # non-bool
-        {"schema_version": 1, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "committed": False, "backup_name": None, "receipts": [], "registry": None},  # old schema
-        {"schema_version": 2, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "committed": False, "backup_name": f".audio-separator.bak-{pid + 1}-{tx}", "receipts": [], "registry": None},  # pid mismatch
-        {"schema_version": 2, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "committed": False, "backup_name": None, "receipts": [{"runner_id": "audio-separator", "existed": True, "pre_name": f".audio-separator.json.pre-{pid}-{tx}.tmp", "pre_sha256": "bad"}], "registry": None},  # invalid sha
-        {"schema_version": 2, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "committed": False, "backup_name": None, "receipts": [{"runner_id": "deformer-m", "existed": False, "pre_name": None, "pre_sha256": None}], "registry": None},  # wrong runner_id
+        {"schema_version": 3, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "backup_name": None, "receipts": [], "registry_mode": "none", "registry": None},  # missing committed
+        {"schema_version": 3, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "committed": "false", "backup_name": None, "receipts": [], "registry_mode": "none", "registry": None},  # non-bool
+        {"schema_version": 1, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "committed": False, "backup_name": None, "receipts": [], "registry_mode": "none", "registry": None},  # old schema v1
+        {"schema_version": 2, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "committed": False, "backup_name": None, "receipts": [], "registry_mode": "none", "registry": None},  # old schema v2
+        {"schema_version": 3, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "committed": False, "backup_name": f".audio-separator.bak-{pid + 1}-{tx}", "receipts": [], "registry_mode": "none", "registry": None},  # pid mismatch
+        {"schema_version": 3, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "committed": False, "backup_name": None, "receipts": [{"runner_id": "audio-separator", "existed": True, "pre_name": f".audio-separator.json.pre-{pid}-{tx}.tmp", "pre_sha256": "bad"}], "registry_mode": "none", "registry": None},  # invalid sha
+        {"schema_version": 3, "venv_group": "audio-separator", "tx_id": tx, "pid": pid, "committed": False, "backup_name": None, "receipts": [{"runner_id": "deformer-m", "existed": False, "pre_name": None, "pre_sha256": None}], "registry_mode": "insert", "registry": None},  # wrong runner_id
     ]
     sep_journal = installer._switch_journal_path("audio-separator")
     for doc in bad_docs:
@@ -2524,6 +2526,7 @@ def test_switch_journal_e3_strict_keys_ownership_and_committed_sha(
         "commercial_cleared": False, "timeout_seconds": int(installer._spec("audio-separator").get("default_timeout_seconds", stems_custom.DEFAULT_TIMEOUT)),
     }
     doc_bad_owner = json.loads(json.dumps(orig_doc))
+    doc_bad_owner["registry_mode"] = "insert"
     doc_bad_owner["registry"] = {"expected": manual_entry, "previous": None}
     jp.write_text(json.dumps(doc_bad_owner), encoding="utf-8")
     assert installer.recover_interrupted_runner_switches()["audio-separator"] == "blocked"
@@ -2536,6 +2539,7 @@ def test_switch_journal_e3_strict_keys_ownership_and_committed_sha(
     pre_p.write_bytes(b"corrupted-pre-backup")
     doc_committed = json.loads(json.dumps(orig_doc))
     doc_committed["committed"] = True
+    doc_committed["registry_mode"] = "none"
     doc_committed["registry"] = None
     jp.write_text(json.dumps(doc_committed), encoding="utf-8")
     assert installer.recover_interrupted_runner_switches()["audio-separator"] == "blocked"
@@ -2675,9 +2679,10 @@ def test_switch_journal_f3_overflow_timeout_isolated_and_rejected(
     tx = "12" * 16
     pid = os.getpid()
     bad_json = (
-        '{"schema_version":2,"venv_group":"audio-separator","tx_id":"' + tx + '",'
+        '{"schema_version":3,"venv_group":"audio-separator","tx_id":"' + tx + '",'
         f'"pid":{pid},"committed":false,"backup_name":null,'
         '"receipts":[{"runner_id":"audio-separator","existed":false,"pre_name":null,"pre_sha256":null}],'
+        '"registry_mode":"insert",'
         '"registry":{"expected":{"id":"audio-separator","name":"X","executable":"/tmp/x",'
         '"args":["{input}","{output_dir}"],"sample_locked":"auto","terms_url":null,'
         '"commercial_cleared":false,"timeout_seconds":1e400},"previous":null}}'
@@ -2692,17 +2697,14 @@ def test_switch_journal_f3_overflow_timeout_isolated_and_rejected(
 def test_switch_journal_g1_lstat_permission_error_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Direct _os.probe_path classification check.
+    # Direct _os.probe_path classification check (no symlink privilege required).
     plain_file = tmp_path / "f.txt"
     plain_file.write_text("ok", encoding="utf-8")
     plain_dir = tmp_path / "d"
     plain_dir.mkdir()
-    link_p = tmp_path / "lnk"
-    link_p.symlink_to(plain_file)
     assert installer._os.probe_path(tmp_path / "does-not-exist") == "missing"
     assert installer._os.probe_path(plain_file) == "file"
     assert installer._os.probe_path(plain_dir) == "dir"
-    assert installer._os.probe_path(link_p) == "link"
 
     _setup_isolated_env(tmp_path, monkeypatch)
     _fake_pypi_env(tmp_path, monkeypatch)
@@ -2965,7 +2967,7 @@ def test_switch_journal_h1_single_which_resolution_prevents_toctou(
 
     ext_dir = tmp_path / "ext-bin"
     ext_dir.mkdir(parents=True, exist_ok=True)
-    ext_exe = ext_dir / "audio-separator"
+    ext_exe = ext_dir / managed_exe.name
     ext_exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     ext_exe.chmod(0o755)
     stems_custom.upsert_runner({
@@ -2983,16 +2985,22 @@ def test_switch_journal_h1_single_which_resolution_prevents_toctou(
         calls.append(name)
         found = real_which(name, *a, **kw)
         if len(calls) == 1 and ext_exe.exists():
-            ext_exe.rename(ext_dir / "audio-separator.moved")
+            ext_exe.rename(ext_dir / (managed_exe.name + ".moved"))
         return found
 
+    seen: dict[str, Path] = {}
+
+    def _capture_prep(exe, *a, **kw):
+        seen["exe"] = Path(exe)
+        raise RuntimeError(f"prep:{exe}")
+
     monkeypatch.setattr(stems_custom.shutil, "which", _toctou_which)
-    monkeypatch.setattr(stems_custom, "_prepare_runner_argv_and_env", lambda exe, *a, **kw: (_ for _ in ()).throw(RuntimeError(f"prep:{exe}")))
+    monkeypatch.setattr(stems_custom, "_prepare_runner_argv_and_env", _capture_prep)
     proj = _make_minimal_project(tmp_path)
-    with pytest.raises(RuntimeError, match="prep:") as exc_info:
+    with pytest.raises(RuntimeError, match="prep:"):
         stems_custom.run_custom_stem_runner(proj, "bare-cmd")
     assert len(calls) == 1
-    assert str(ext_exe.resolve(strict=False)) in str(exc_info.value)
+    assert os.path.normcase(str(seen["exe"])) == os.path.normcase(str(ext_exe.resolve(strict=False)))
 
     # Now with ext_exe moved away, the single lookup resolves inside _venvs/audio-separator and is blocked.
     with pytest.raises(ProjectError, match="복구가 끝나지 않았어요"):
@@ -3009,11 +3017,11 @@ def test_switch_journal_h2_symlinked_receipt_does_not_block_unrelated_manual_run
         "uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": "2.11.0"},
     })
     installer.install_managed_runner("audio-separator", accept_terms=True)
-    dummy = tmp_path / "dummy.json"
-    dummy.write_text("{}", encoding="utf-8")
     rec_p = installer._receipt_path("audio-separator")
-    rec_p.unlink()
-    rec_p.symlink_to(dummy)
+    real_is_link = installer._os.is_link
+    real_probe = installer._os.probe_path
+    monkeypatch.setattr(installer._os, "is_link", lambda p: True if Path(p) == rec_p else real_is_link(p))
+    monkeypatch.setattr(installer._os, "probe_path", lambda p: "link" if Path(p) == rec_p else real_probe(p))
     installer._switch_journal_path("audio-separator").write_text("{bad", encoding="utf-8")
 
     ext_exe = tmp_path / "manual-bin" / "other-sep"
@@ -3033,3 +3041,356 @@ def test_switch_journal_h2_symlinked_receipt_does_not_block_unrelated_manual_run
     with pytest.raises(RuntimeError, match="reached:") as exc_info:
         stems_custom.run_custom_stem_runner(proj, "manual-elsewhere")
     assert str(ext_exe) in str(exc_info.value)
+
+
+def test_probe_path_classifies_symlink_and_windows_junction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    target = tmp_path / "junction-dir"
+    target.mkdir()
+    real_lstat = installer._os.os.lstat
+    fake_junction = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_file_attributes=0x410, st_reparse_tag=0xA0000003)
+    monkeypatch.setattr(
+        installer._os.os,
+        "lstat",
+        lambda p, *a, **kw: fake_junction if isinstance(p, (str, os.PathLike)) and Path(p) == target else real_lstat(p, *a, **kw),
+    )
+    assert installer._os.probe_path(target) == "link"
+
+
+def test_probe_path_real_symlink(tmp_path: Path) -> None:
+    from oshelp import symlink as make_symlink
+
+    plain = tmp_path / "plain.txt"
+    plain.write_text("ok", encoding="utf-8")
+    link_p = tmp_path / "real.link"
+    make_symlink(link_p, plain)
+    assert installer._os.probe_path(link_p) == "link"
+
+
+def test_switch_journal_h2_real_symlinked_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oshelp import symlink as make_symlink
+
+    _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {
+        "uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": "2.11.0"},
+    })
+    installer.install_managed_runner("audio-separator", accept_terms=True)
+    dummy = tmp_path / "dummy.json"
+    dummy.write_text("{}", encoding="utf-8")
+    rec_p = installer._receipt_path("audio-separator")
+    rec_p.unlink()
+    make_symlink(rec_p, dummy)
+    installer._switch_journal_path("audio-separator").write_text("{bad", encoding="utf-8")
+
+    ext_exe = tmp_path / "manual-bin" / "other-sep"
+    ext_exe.parent.mkdir(parents=True, exist_ok=True)
+    ext_exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    ext_exe.chmod(0o755)
+    stems_custom.upsert_runner({
+        "id": "manual-elsewhere", "name": "Other", "executable": str(ext_exe),
+        "args": ["--output_format", "WAV", "--output_dir", "{output_dir}", "{input}"],
+        "sample_locked": "auto", "timeout_seconds": 300,
+    })
+    proj = _make_minimal_project(tmp_path)
+    with pytest.raises(ProjectError, match="복구가 끝나지 않았어요"):
+        stems_custom.run_custom_stem_runner(proj, "audio-separator")
+    monkeypatch.setattr(stems_custom, "resolve_executable", lambda e: (_ for _ in ()).throw(RuntimeError(f"reached:{e}")))
+    with pytest.raises(RuntimeError, match="reached:") as exc_info:
+        stems_custom.run_custom_stem_runner(proj, "manual-elsewhere")
+    assert str(ext_exe) in str(exc_info.value)
+
+
+def test_switch_journal_i1_registry_lstat_error_preserves_manual_and_blocks_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+    stems_custom.upsert_runner({
+        "id": "my-other", "name": "Other", "executable": "ffmpeg",
+        "args": ["-i", "{input}", "{output_dir}/a.wav"],
+        "sample_locked": "auto", "timeout_seconds": 300,
+    })
+    reg_p = stems_custom.runners_path()
+    real_lstat = os.lstat
+    real_stat = os.stat
+    deny = {"on": False}
+
+    def _lstat(p, *a, **kw):
+        if deny["on"] and isinstance(p, (str, os.PathLike)) and Path(p) == reg_p:
+            raise PermissionError(errno.EACCES, "denied", str(p))
+        return real_lstat(p, *a, **kw)
+
+    def _stat(p, *a, **kw):
+        if deny["on"] and isinstance(p, (str, os.PathLike)) and Path(p) == reg_p:
+            raise PermissionError(errno.EACCES, "denied", str(p))
+        return real_stat(p, *a, **kw)
+
+    monkeypatch.setattr(installer._os.os, "lstat", _lstat)
+    monkeypatch.setattr(os, "stat", _stat)
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {
+        "uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": "2.11.0"},
+    })
+
+    # Installing while stem_runners.json stat/lstat fails MUST raise and preserve my-other.
+    deny["on"] = True
+    with pytest.raises(ProjectError):
+        installer.install_managed_runner("audio-separator", accept_terms=True)
+    deny["on"] = False
+    assert [r["id"] for r in stems_custom.load_runners()] == ["my-other"]
+
+    # Fresh install killed after primary receipt write; rollback under stat/lstat error MUST stay blocked.
+    proc = _run_killpoint_child(
+        tmp_path,
+        "inst.runner_accelerator_info = lambda: {'accelerator': 'cpu', 'cuda_tag': None, 'gpu_name': None}\n"
+        "inst._resolved_versions = lambda uv, py, env: {'uv_version': '0.12.1', 'python_version': '3.12.13', 'packages': {'torch': '2.11.0'}}\n"
+        "real_wj = inst.write_json\n"
+        "def _wj(p, d):\n"
+        "    real_wj(p, d)\n"
+        "    if pathlib.Path(p) == inst._receipt_path('audio-separator'):\n"
+        "        os._exit(77)\n"
+        "inst.write_json = _wj\n"
+        "inst.install_managed_runner('audio-separator', accept_terms=True)\n",
+    )
+    assert proc.returncode == 77, proc.stderr
+    jp = installer._switch_journal_path("audio-separator")
+    deny["on"] = True
+    assert installer.recover_interrupted_runner_switches()["audio-separator"] == "blocked"
+    assert jp.is_file()
+    deny["on"] = False
+    assert installer.recover_interrupted_runner_switches()["audio-separator"] == "recovered"
+    assert installer.recover_interrupted_runner_switches()["audio-separator"] == "none"
+    assert [r["id"] for r in stems_custom.load_runners()] == ["my-other"]
+
+    res = installer.install_managed_runner("audio-separator", accept_terms=True)
+    assert res["runner"]["id"] == "audio-separator"
+    assert sorted(r["id"] for r in stems_custom.load_runners()) == ["audio-separator", "my-other"]
+
+
+def test_switch_journal_i2_venv_lstat_error_never_runs_uv_clear_without_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {
+        "uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": "2.11.0"},
+    })
+    cpu_sep = installer.install_managed_runner("audio-separator", accept_terms=True)
+    sep_exe = Path(cpu_sep["receipt"]["executable"])
+    sep_exe.write_text("#!/bin/sh\n# CPU-I2\n", encoding="utf-8")
+    venv_dir = installer._venvs_dir() / "audio-separator"
+
+    real_lstat = os.lstat
+    real_stat = os.stat
+    deny = {"on": False}
+    uv_calls: list[list[str]] = []
+
+    def _lstat(p, *a, **kw):
+        if deny["on"] and isinstance(p, (str, os.PathLike)) and Path(p) == venv_dir:
+            raise PermissionError(errno.EACCES, "denied", str(p))
+        return real_lstat(p, *a, **kw)
+
+    def _stat(p, *a, **kw):
+        if deny["on"] and isinstance(p, (str, os.PathLike)) and Path(p) == venv_dir:
+            raise PermissionError(errno.EACCES, "denied", str(p))
+        return real_stat(p, *a, **kw)
+
+    def _flip_on_log(msg: str) -> None:
+        if "audio-separator" in msg and "가상환경" in msg:
+            deny["on"] = True
+
+    monkeypatch.setattr(installer._os.os, "lstat", _lstat)
+    monkeypatch.setattr(os, "stat", _stat)
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cuda", "cuda_tag": "cu128", "gpu_name": "RTX 4080"})
+    monkeypatch.setattr(installer, "_detect_venv_torch_accel", lambda uv, py, env: "cpu")
+    monkeypatch.setattr(installer, "_run_streaming", lambda argv, **kw: uv_calls.append(list(argv)))
+
+    with pytest.raises(ProjectError):
+        installer.install_managed_runner("audio-separator", accept_terms=True, log=_flip_on_log)
+    deny["on"] = False
+    assert uv_calls == []
+    assert "CPU-I2" in sep_exe.read_text(encoding="utf-8")
+
+
+def test_switch_journal_i3_path_migration_corruption_and_valid_reregister(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {
+        "uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": "2.11.0"},
+    })
+    installer.install_managed_runner("audio-separator", accept_terms=True)
+
+    # Keep DEFAULT name and args; change ONLY executable to old_exe.
+    old_exe = tmp_path / "old-sep" / "audio-separator"
+    old_exe.parent.mkdir(parents=True, exist_ok=True)
+    old_exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    rec_p = installer._receipt_path("audio-separator")
+    rec = installer._read_receipt("audio-separator")
+    rec["executable"] = str(old_exe)
+    installer.write_json(rec_p, rec)
+    cur = dict(stems_custom.get_runner("audio-separator"))
+    cur["executable"] = str(old_exe)
+    stems_custom.upsert_runner(cur)
+
+    proc = _run_killpoint_child(
+        tmp_path,
+        "inst.runner_accelerator_info = lambda: {'accelerator': 'cuda', 'cuda_tag': 'cu128', 'gpu_name': 'RTX 4080'}\n"
+        "inst._detect_venv_torch_accel = lambda uv, py, env: 'cpu'\n"
+        "inst._resolved_versions = lambda uv, py, env: {'uv_version': '0.12.1', 'python_version': '3.12.13', 'packages': {'torch': '2.11.0+cu128'}}\n"
+        "real_wj = inst.write_json\n"
+        "def _wj(p, d):\n"
+        "    real_wj(p, d)\n"
+        "    if pathlib.Path(p) == inst._receipt_path('audio-separator'):\n"
+        "        os._exit(77)\n"
+        "inst.write_json = _wj\n"
+        "inst.install_managed_runner('audio-separator', accept_terms=True)\n",
+    )
+    assert proc.returncode == 77, proc.stderr
+    jp = installer._switch_journal_path("audio-separator")
+    orig_doc = json.loads(jp.read_text(encoding="utf-8"))
+    assert orig_doc["schema_version"] == 3
+    assert orig_doc["registry_mode"] == "update"
+    assert orig_doc["registry"]["previous"] is not None
+
+    # (a) registry.previous set to None while keeping update mode MUST be blocked.
+    bad_a = json.loads(json.dumps(orig_doc))
+    bad_a["registry"]["previous"] = None
+    jp.write_text(json.dumps(bad_a), encoding="utf-8")
+    assert installer.recover_interrupted_runner_switches()["audio-separator"] == "blocked"
+    assert len(stems_custom.load_runners()) == 1
+
+    # (b) registry set to None under BOTH update and none modes MUST be blocked.
+    bad_b1 = json.loads(json.dumps(orig_doc))
+    bad_b1["registry"] = None
+    jp.write_text(json.dumps(bad_b1), encoding="utf-8")
+    assert installer.recover_interrupted_runner_switches()["audio-separator"] == "blocked"
+    bad_b2 = json.loads(json.dumps(orig_doc))
+    bad_b2["registry_mode"] = "none"
+    bad_b2["registry"] = None
+    jp.write_text(json.dumps(bad_b2), encoding="utf-8")
+    assert installer.recover_interrupted_runner_switches()["audio-separator"] == "blocked"
+    assert len(stems_custom.load_runners()) == 1 and jp.is_file()
+
+    # Valid original journal recovers cleanly twice and restores old_exe.
+    jp.write_text(json.dumps(orig_doc), encoding="utf-8")
+    assert installer.recover_interrupted_runner_switches()["audio-separator"] == "recovered"
+    assert installer.recover_interrupted_runner_switches()["audio-separator"] == "none"
+    assert stems_custom.get_runner("audio-separator")["executable"] == str(old_exe)
+
+    # (c) Prior receipt exists (old_exe), user deleted registry entry -> re-register uses mode="insert".
+    stems_custom.remove_runner("audio-separator")
+    proc_c = _run_killpoint_child(
+        tmp_path,
+        "inst.runner_accelerator_info = lambda: {'accelerator': 'cuda', 'cuda_tag': 'cu128', 'gpu_name': 'RTX 4080'}\n"
+        "inst._detect_venv_torch_accel = lambda uv, py, env: 'cpu'\n"
+        "inst._resolved_versions = lambda uv, py, env: {'uv_version': '0.12.1', 'python_version': '3.12.13', 'packages': {'torch': '2.11.0+cu128'}}\n"
+        "real_wj = inst.write_json\n"
+        "def _wj(p, d):\n"
+        "    real_wj(p, d)\n"
+        "    if pathlib.Path(p) == inst._receipt_path('audio-separator'):\n"
+        "        os._exit(77)\n"
+        "inst.write_json = _wj\n"
+        "inst.install_managed_runner('audio-separator', accept_terms=True)\n",
+    )
+    assert proc_c.returncode == 77, proc_c.stderr
+    ins_doc = json.loads(jp.read_text(encoding="utf-8"))
+    assert ins_doc["registry_mode"] == "insert" and ins_doc["registry"]["previous"] is None
+    assert installer.recover_interrupted_runner_switches()["audio-separator"] == "recovered"
+    assert installer.recover_interrupted_runner_switches()["audio-separator"] == "none"
+    assert stems_custom.load_runners() == []
+    assert installer._read_receipt("audio-separator")["executable"] == str(old_exe)
+
+
+def test_switch_journal_j1_receipt_probe_error_aborts_install_and_rolls_back_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(installer.urllib.request, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("unexpected network request")))
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {
+        "uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": "2.11.0"},
+    })
+    installer.install_managed_runner("audio-separator", accept_terms=True)
+    sep_rec_p = installer._receipt_path("audio-separator")
+
+    real_lstat = os.lstat
+    real_stat = os.stat
+    deny: dict[str, Path | None] = {"path": sep_rec_p}
+
+    def _lstat(p, *a, **kw):
+        if deny["path"] is not None and isinstance(p, (str, os.PathLike)) and Path(p) == deny["path"]:
+            raise PermissionError(errno.EACCES, "denied", str(p))
+        return real_lstat(p, *a, **kw)
+
+    def _stat(p, *a, **kw):
+        if deny["path"] is not None and isinstance(p, (str, os.PathLike)) and Path(p) == deny["path"]:
+            raise PermissionError(errno.EACCES, "denied", str(p))
+        return real_stat(p, *a, **kw)
+
+    monkeypatch.setattr(installer._os.os, "lstat", _lstat)
+    monkeypatch.setattr(os, "stat", _stat)
+    # (a) Primary receipt probe error MUST abort instead of adding managed-audio-separator.
+    with pytest.raises(ProjectError):
+        installer.install_managed_runner("audio-separator", accept_terms=True)
+    deny["path"] = None
+    assert [r["id"] for r in stems_custom.load_runners()] == ["audio-separator"]
+
+    # (b) Shared CPU deformer switch to CUDA with probe error on sibling deformer-m.json (at sibling-scan
+    # stage after venv rebuild) MUST raise and roll back deformer venv to CPU (no M=CPU / S=CUDA split).
+    def_venv = installer._venvs_dir() / "deformer"
+    installer._venv_bin_dir(def_venv).mkdir(parents=True, exist_ok=True)
+    def_exe = installer._venv_entrypoint(def_venv, "deformer-separate")
+    installer._venv_python(def_venv).write_text("#!/bin/sh\n# CPU-DEF\n", encoding="utf-8")
+    def_exe.write_text("#!/bin/sh\n# CPU-DEF-EXE\n", encoding="utf-8")
+    ckpt_dir = installer._checkpoints_dir()
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    (ckpt_dir / "deformer_m.pt").write_bytes(b"m")
+    (ckpt_dir / "deformer_s.pt").write_bytes(b"s")
+    (ckpt_dir / "DeFormer-LICENSE").write_text("CC-BY-NC-4.0\n", encoding="utf-8")
+    real_sha = installer._sha256_file
+    monkeypatch.setattr(
+        installer,
+        "_sha256_file",
+        lambda p, *a: installer.DEFORMER_M_SHA256 if Path(p).name == "deformer_m.pt" else installer.DEFORMER_S_SHA256 if Path(p).name == "deformer_s.pt" else real_sha(p, *a),
+    )
+    def_m_p = installer._receipt_path("deformer-m")
+    installer.write_json(def_m_p, {
+        "schema_version": 1, "id": "deformer-m", "registered_id": "deformer-m",
+        "venv_group": "deformer", "executable": str(def_exe),
+        "accelerator": "cpu", "cuda_tag": None, "gpu_name": None,
+    })
+
+    def _cuda_def_uv(argv, **kw):
+        if len(argv) > 1 and argv[1] == "venv":
+            t = Path(argv[-1])
+            installer._venv_bin_dir(t).mkdir(parents=True, exist_ok=True)
+            installer._venv_python(t).write_text("#!/bin/sh\n# CUDA-DEF\n", encoding="utf-8")
+            installer._venv_entrypoint(t, "deformer-separate").write_text("#!/bin/sh\n# CUDA-DEF-EXE\n", encoding="utf-8")
+            # Fail sibling read right after venv rebuild so rollback path is also exercised.
+            deny["path"] = def_m_p
+
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cuda", "cuda_tag": "cu128", "gpu_name": "RTX 4080"})
+    monkeypatch.setattr(installer, "_detect_venv_torch_accel", lambda uv, py, env: "cpu")
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {
+        "uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": "2.11.0+cu128"},
+    })
+    monkeypatch.setattr(installer, "_run_streaming", _cuda_def_uv)
+    with pytest.raises(ProjectError):
+        installer.install_managed_runner("deformer-s", accept_terms=True, accept_noncommercial=True)
+    deny["path"] = None
+    assert "CPU-DEF-EXE" in def_exe.read_text(encoding="utf-8")
+    assert installer._read_receipt("deformer-m")["accelerator"] == "cpu"
+    assert not installer._receipt_path("deformer-s").exists()
+    assert not installer._switch_journal_path("deformer").exists()
