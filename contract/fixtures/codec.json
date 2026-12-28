@@ -34,6 +34,8 @@
         "places": []
       },
       "peak_margin": -0.18,
+      "peak_time_s": 88.4,
+      "tp_peaks": [],
       "tried": [
         {
           "encoder": "afconvert",
@@ -74,7 +76,18 @@
           ]
         ]
       },
-      "peak_margin": -1.31
+      "peak_margin": -1.31,
+      "peak_time_s": 43.1,
+      "tp_peaks": [
+        {
+          "at": 43.1,
+          "tp": 0.31
+        },
+        {
+          "at": 121.6,
+          "tp": 0.14
+        }
+      ]
     }
   ],
   "skipped": [
@@ -83,5 +96,14 @@
       "why": "이 컴퓨터에 인코더가 없음"
     }
   ],
-  "suggested_ceiling": -2.2
+  "suggested_ceiling": -2.2,
+  "previous_summary": {
+    "master_file": "master-11223344.wav",
+    "ceiling": -1.0,
+    "master_i": -18.3,
+    "master_tp": -1.0,
+    "worst_tp": 0.72,
+    "over_ceiling_count": 2,
+    "overs_samples": 48
+  }
 }

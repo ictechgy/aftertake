@@ -79,6 +79,15 @@
     ],
     "used_in_master": true
   },
+  "previous_codec_summary": {
+    "master_file": "master-11223344.wav",
+    "ceiling": -1.0,
+    "master_i": -18.3,
+    "master_tp": -1.0,
+    "worst_tp": 0.31,
+    "over_ceiling_count": 1,
+    "overs_samples": 14
+  },
   "song_pass": {
     "filters": [
       "highshelf=f=7500:g=-4.5"
@@ -106,10 +115,18 @@
     "target_met": false,
     "lra_before": 6.2,
     "lra_after": 6.1,
-    "max_gr_db": 0.0
+    "max_gr_db": 0.0,
+    "max_gr_time_s": 43.12,
+    "gr_peaks": [
+      {
+        "at": 43.12,
+        "db": 1.4
+      }
+    ]
   },
   "diagnostics": {
     "true_peak_4x_db": -1.03,
+    "peak_time_s": 43.12,
     "crest_db": 17.96,
     "plr_db": 17.3,
     "low_corr": 0.94,
