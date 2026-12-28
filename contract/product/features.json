@@ -56,7 +56,7 @@
       "title": "Markers: drag a marker body or its start/end edges to adjust timing",
       "claims": [],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#mouseDragged"]},
-      "windows": {"status": "gap", "note": "MarkerDetail offers +-0.01s nudge buttons only; core drag/timing commands (BeginMarkDrag, MoveMark, EndMarkDrag, SetMarkTiming) are not wired in WinUI yet."}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#HitMarkDrag", "windows/WinUI/Core/UiLogic.cs#HitMarkEdge"]}
     },
     {
       "id": "timeline.original",
@@ -102,7 +102,7 @@
       "title": "Lyrics: nudge or reset sync offset in the UI",
       "claims": [],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppModel+Words.swift#nudgeLyrics", "app/Sources/AfterTake/AfterTakeApp.swift#nudgeLyrics"]},
-      "windows": {"status": "gap", "note": "Core commands and client wrappers (NudgeLyrics, ResetLyricsOffset) exist in AfterTakeCoreClient.Song.cs, with no WinUI menu or shortcut wired yet."}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/MainWindow.cs#NudgeLyricsAsync", "windows/WinUI/Input/Shortcuts.cs#ControlKey"]}
     },
     {
       "id": "timeline.sections",
@@ -120,7 +120,7 @@
       "title": "Tempo: run beat and bar analysis from the app",
       "claims": [],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppModel+Melody.swift#analyzeBeats"]},
-      "windows": {"status": "gap", "note": "Reads tempo.json created externally; WinUI and Rust core do not yet expose a UI action to run the engine 'beats' command."}
+      "windows": {"status": "shipped", "anchors": ["windows/core/src/ffi/song.rs#AnalyzeBeats", "windows/WinUI/MainWindow.cs#AnalyzeBeatsAsync"]}
     },
     {
       "id": "timeline.notes",
@@ -255,7 +255,7 @@
       "title": "Beat: rename, resize, duplicate and reorder sections",
       "claims": [],
       "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/Beat/BeatModel.swift#renameSection", "app/Sources/AfterTake/Beat/BeatModel.swift#setSectionBars", "app/Sources/AfterTake/Beat/BeatModel.swift#moveSection"]},
-      "windows": {"status": "gap", "note": "WinUI supports add, delete, and chord editing only; BeatSetSection name/bars/pattern_bars and section move/duplicate are not exposed in WinUI yet."}
+      "windows": {"status": "beta", "anchors": ["windows/WinUI/BeatWorkbenchView.cs#BuildBeatSections", "windows/core/src/beat/app.rs#move_section", "windows/core/src/beat/app.rs#duplicate_section"]}
     },
     {
       "id": "beat.export-song",

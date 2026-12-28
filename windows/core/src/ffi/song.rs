@@ -194,6 +194,10 @@ pub enum SongCommand {
 
     // 곡 점검
     RunCheckup,
+    AnalyzeBeats {
+        #[serde(default)]
+        force: bool,
+    },
     AcceptFinding {
         id: String,
         #[serde(default)]
@@ -620,6 +624,10 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
         }
         C::RunCheckup => {
             app.run_checkup();
+            json!({})
+        }
+        C::AnalyzeBeats { force } => {
+            app.analyze_beats(force);
             json!({})
         }
         C::AcceptFinding { id, note } => json!({"mark_id": app.accept_finding(&id, note.as_deref(), deck)}),

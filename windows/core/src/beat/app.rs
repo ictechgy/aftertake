@@ -1,6 +1,6 @@
 //! Beat project persistence and edit history. All file changes use the shared atomic project writer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use crate::audio::player::Chain;
 use crate::files::ProjectFiles;
 use crate::model::beat::{
     drum_preset_pattern, starter_beat, BeatDocument, BeatProjectMeta, BeatProposal,
-    BeatProposalsFile, InstrumentTrack, MidiClip, MidiNote, StepHit,
+    BeatProposalsFile, BeatSection, DrumPattern, InstrumentTrack, MidiClip, MidiNote, StepHit,
 };
 use crate::model::iso;
 use crate::model::{guard_schema_version, SCHEMA_VERSION};
@@ -366,16 +366,153 @@ impl BeatApp {
     pub fn remove_section(&mut self, id: &str) -> Result<()> {
         if !self.doc.sections.iter().any(|section| section.id == id) { return Err(invalid("unknown beat section")); }
         if self.doc.sections.len() <= 1 { return Err(invalid("a beat must keep at least one section")); }
-        self.apply_edit(None, true, |d| d.sections.retain(|s| s.id != id))
+        self.apply_edit(None, true, |d| {
+            let Some(idx) = d.sections.iter().position(|s| s.id == id) else { return };
+            let orig_start = section_start_bar(&d.sections, idx);
+            let orig_bars = d.sections[idx].bars.max(1);
+            let orig_end = orig_start + orig_bars;
+            d.sections.remove(idx);
+            if let Some(mut clips) = d.clips.take() {
+                clips.retain(|c| c.start_bar < orig_start || c.start_bar >= orig_end);
+                d.clips = (!clips.is_empty()).then_some(clips);
+            }
+            shift_clips(&mut d.clips, orig_end, -orig_bars, orig_start);
+        })
+    }
+
+    pub fn duplicate_section(&mut self, id: &str) -> Result<String> {
+        let Some(orig_idx) = self.doc.sections.iter().position(|section| section.id == id) else {
+            return Err(invalid("unknown beat section"));
+        };
+        if self.doc.sections.len() >= 32 {
+            return Err(invalid("a Beat supports at most 32 sections"));
+        }
+        let mut serial = 1;
+        while self.doc.sections.iter().any(|section| section.id == format!("section-{serial}")) { serial += 1; }
+        let new_id = format!("section-{serial}");
+        let mut copy = self.doc.sections[orig_idx].clone();
+        copy.id = new_id.clone();
+        let mut used_fills: BTreeSet<String> = self
+            .doc
+            .sections
+            .iter()
+            .flat_map(|s| s.fills.as_deref().unwrap_or_default())
+            .map(|f| f.id.clone())
+            .collect();
+        if let Some(fills) = &mut copy.fills {
+            let mut fill_serial = 1;
+            for fill in fills.iter_mut() {
+                while used_fills.contains(&format!("fill-{fill_serial}")) { fill_serial += 1; }
+                let fid = format!("fill-{fill_serial}");
+                used_fills.insert(fid.clone());
+                fill.id = fid;
+            }
+        }
+        self.apply_edit(None, true, |d| {
+            let Some(idx) = d.sections.iter().position(|s| s.id == id) else { return };
+            let orig_start = section_start_bar(&d.sections, idx);
+            let orig_bars = d.sections[idx].bars.max(1);
+            let orig_end = orig_start + orig_bars;
+            d.sections.insert(idx + 1, copy);
+            shift_clips(&mut d.clips, orig_end, orig_bars, orig_end);
+            if let Some(mut clips) = d.clips.take() {
+                let mut used_clips: BTreeSet<String> = clips.iter().map(|c| c.id.clone()).collect();
+                let mut used_notes: BTreeSet<String> = clips.iter().flat_map(|c| c.notes.iter().map(|n| n.id.clone())).collect();
+                let mut clip_serial = 1;
+                let mut note_serial = 1;
+                let cap = 128usize.saturating_sub(clips.len());
+                let clones: Vec<MidiClip> = clips
+                    .iter()
+                    .filter(|c| c.start_bar >= orig_start && c.start_bar < orig_end)
+                    .take(cap)
+                    .map(|c| {
+                        let mut dup = c.clone();
+                        while used_clips.contains(&format!("clip-{clip_serial}")) { clip_serial += 1; }
+                        let cid = format!("clip-{clip_serial}");
+                        used_clips.insert(cid.clone());
+                        dup.id = cid;
+                        dup.start_bar += orig_bars;
+                        for note in &mut dup.notes {
+                            while used_notes.contains(&format!("note-{note_serial}")) { note_serial += 1; }
+                            let nid = format!("note-{note_serial}");
+                            used_notes.insert(nid.clone());
+                            note.id = nid;
+                        }
+                        dup
+                    })
+                    .collect();
+                clips.extend(clones);
+                d.clips = Some(clips);
+            }
+        })?;
+        Ok(new_id)
+    }
+
+    pub fn move_section(&mut self, id: &str, delta: i64) -> Result<()> {
+        if delta != -1 && delta != 1 {
+            return Err(invalid("delta must be -1 or 1"));
+        }
+        let Some(idx) = self.doc.sections.iter().position(|section| section.id == id) else {
+            return Err(invalid("unknown beat section"));
+        };
+        let other_isize = idx as isize + delta as isize;
+        if other_isize < 0 || other_isize >= self.doc.sections.len() as isize {
+            return Ok(());
+        }
+        let other = other_isize as usize;
+        self.apply_edit(None, true, |d| {
+            let lo = idx.min(other);
+            let hi = idx.max(other);
+            let s_lo = section_start_bar(&d.sections, lo);
+            let b_lo = d.sections[lo].bars.max(1);
+            let s_hi = s_lo + b_lo;
+            let b_hi = d.sections[hi].bars.max(1);
+            let hi_end = s_hi + b_hi;
+            if let Some(clips) = d.clips.as_mut() {
+                for clip in clips.iter_mut() {
+                    if clip.start_bar >= s_lo && clip.start_bar < s_hi {
+                        clip.start_bar += b_hi;
+                    } else if clip.start_bar >= s_hi && clip.start_bar < hi_end {
+                        clip.start_bar -= b_lo;
+                    }
+                }
+            }
+            d.sections.swap(idx, other);
+        })
     }
 
     pub fn set_section(&mut self, id: &str, name: Option<String>, bars: Option<i64>, pattern_bars: Option<i64>, chords: Option<Vec<Option<String>>>) -> Result<()> {
         if !self.doc.sections.iter().any(|section| section.id == id) { return Err(invalid("unknown beat section")); }
-        self.apply_edit(None, true, |d| if let Some(s) = d.sections.iter_mut().find(|s| s.id == id) {
-            if let Some(v) = name { s.name = v; }
-            if let Some(v) = bars { s.bars = v.clamp(1, 64); }
-            if let Some(v) = pattern_bars { s.pattern.bars = v; }
-            if let Some(v) = chords { s.chords = v; }
+        let trimmed_name = match name {
+            Some(v) => {
+                let t = v.trim().to_string();
+                if t.is_empty() { return Err(invalid("section name cannot be empty")); }
+                Some(t)
+            }
+            None => None,
+        };
+        self.apply_edit(None, true, |d| {
+            let Some(idx) = d.sections.iter().position(|s| s.id == id) else { return };
+            if let Some(v) = trimmed_name {
+                d.sections[idx].name = v;
+            }
+            if let Some(v) = bars {
+                let clamped = v.clamp(1, 64);
+                let old_bars = d.sections[idx].bars.max(1);
+                let delta = clamped - old_bars;
+                if delta != 0 {
+                    let sec_start = section_start_bar(&d.sections, idx);
+                    let sec_end = sec_start + old_bars;
+                    d.sections[idx].bars = clamped;
+                    shift_clips(&mut d.clips, sec_end, delta, sec_start);
+                }
+            }
+            if let Some(pb) = pattern_bars {
+                resize_pattern(&mut d.sections[idx].pattern, pb);
+            }
+            if let Some(v) = chords {
+                d.sections[idx].chords = v;
+            }
         })
     }
 
@@ -518,6 +655,51 @@ impl BeatApp {
 }
 
 fn invalid(message: impl Into<String>) -> CoreError { CoreError::InvalidArgument { message: message.into() } }
+
+fn section_start_bar(sections: &[BeatSection], idx: usize) -> i64 {
+    sections.iter().take(idx).map(|s| s.bars.max(1)).sum()
+}
+
+fn shift_clips(clips: &mut Option<Vec<MidiClip>>, from_bar: i64, delta_bars: i64, min_bar: i64) {
+    if delta_bars == 0 {
+        return;
+    }
+    if let Some(list) = clips.as_mut() {
+        for clip in list.iter_mut() {
+            if clip.start_bar >= from_bar {
+                clip.start_bar = (clip.start_bar + delta_bars).max(min_bar);
+            }
+        }
+    }
+}
+
+fn resize_pattern(pattern: &mut DrumPattern, new_bars: i64) {
+    let n = [1, 2, 4].into_iter().min_by_key(|x| new_bars.abs_diff(*x)).unwrap_or(1);
+    let old = pattern.bars.clamp(1, 4) * 16;
+    let target = n * 16;
+    let reps = ((target + old - 1) / old).max(1);
+    let mut out: BTreeMap<String, Vec<StepHit>> = BTreeMap::new();
+    for (track, row) in &pattern.hits {
+        let mut hits = Vec::new();
+        for rep in 0..reps {
+            for hit in row {
+                let step = hit.step + rep * old;
+                if step >= 0 && step < target {
+                    let mut copy = hit.clone();
+                    copy.step = step;
+                    hits.push(copy);
+                }
+            }
+        }
+        if !hits.is_empty() {
+            hits.sort_by_key(|h| h.step);
+            hits.dedup_by_key(|h| h.step);
+            out.insert(track.clone(), hits);
+        }
+    }
+    pattern.bars = n;
+    pattern.hits = out;
+}
 
 fn conflict_stamp(now: SystemTime) -> String {
     let secs = now.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -853,5 +1035,122 @@ mod tests {
         assert_eq!(app.undo, before_undo);
         assert_eq!(app.redo, before_redo);
         assert_eq!(app.mixer.lock().unwrap().document(), &before);
+    }
+
+    #[test]
+    fn section_rename_resize_pattern_duplicate_move_and_remove_shift_clips() {
+        let temp = TestDir::new("beat-section-ops");
+        let dir = BeatApp::create("Section Ops", Some("boombap"), None, temp.path()).unwrap();
+        let mut app = BeatApp::open(&dir).unwrap();
+        let s0 = app.doc.sections[0].id.clone();
+        app.doc.sections.truncate(1);
+        app.doc.sections[0].bars = 2;
+        app.doc.sections[0].pattern = DrumPattern {
+            bars: 1,
+            hits: BTreeMap::from([(
+                "kick".to_string(),
+                vec![StepHit { step: 0, vel: 0.9, offset: None, ratchet: None, prob: None, extra: BTreeMap::new() }],
+            )]),
+            extra: BTreeMap::new(),
+        };
+        app.doc.sections[0].fills = Some(vec![crate::model::beat::DrumFill {
+            id: "fill-1".into(),
+            name: "Roll".into(),
+            start_bar: 1,
+            bars: 1,
+            hits: BTreeMap::new(),
+            replace: true,
+            extra: BTreeMap::new(),
+        }]);
+        app.persist().unwrap();
+
+        let s1 = app.add_section(Some("Verse".into()), Some(4), Some("lofi")).unwrap();
+        let inst = app.add_instrument("Lead".into(), None).unwrap();
+        let note = |id: &str| MidiNote { id: id.into(), pitch: 60, step: 0.0, len: 1.0, vel: 0.8, extra: BTreeMap::new() };
+        app.set_midi_note(Some("clip-1".into()), inst.clone(), note("note-1"), Some(0)).unwrap();
+        app.set_midi_note(Some("clip-2".into()), inst.clone(), note("note-2"), Some(2)).unwrap();
+
+        // Rename & empty-name refusal
+        assert!(app.set_section(&s0, Some("   ".into()), None, None, None).is_err());
+        app.set_section(&s0, Some("  Intro  ".into()), None, None, None).unwrap();
+        assert_eq!(app.doc.sections[0].name, "Intro");
+
+        // Resize bars 2 -> 4 shifts clip-2 from bar 2 to bar 4
+        app.set_section(&s0, None, Some(4), None, None).unwrap();
+        assert_eq!(app.doc.clips.as_ref().unwrap().iter().find(|c| c.id == "clip-2").unwrap().start_bar, 4);
+
+        // Resize pattern bars 1 -> 2 -> 4 repeats kick, 4 -> 1 truncates
+        app.set_section(&s0, None, None, Some(2), None).unwrap();
+        let steps_2: Vec<i64> = app.doc.sections[0].pattern.hits["kick"].iter().map(|h| h.step).collect();
+        assert_eq!((app.doc.sections[0].pattern.bars, steps_2), (2, vec![0, 16]));
+        app.set_section(&s0, None, None, Some(4), None).unwrap();
+        let steps_4: Vec<i64> = app.doc.sections[0].pattern.hits["kick"].iter().map(|h| h.step).collect();
+        assert_eq!((app.doc.sections[0].pattern.bars, steps_4), (4, vec![0, 16, 32, 48]));
+        app.set_section(&s0, None, None, Some(1), None).unwrap();
+        let steps_1: Vec<i64> = app.doc.sections[0].pattern.hits["kick"].iter().map(|h| h.step).collect();
+        assert_eq!((app.doc.sections[0].pattern.bars, steps_1), (1, vec![0]));
+
+        // Duplicate s0 -> unique section/fill/clip/note IDs and clip-2 shifts from 4 to 8
+        let dup_id = app.duplicate_section(&s0).unwrap();
+        assert_ne!(dup_id, s0);
+        assert_eq!(app.doc.sections[1].id, dup_id);
+        let fill_ids: BTreeSet<_> = app.doc.sections.iter().flat_map(|s| s.fills.as_deref().unwrap_or_default()).map(|f| f.id.as_str()).collect();
+        assert_eq!(fill_ids.len(), 2);
+        let clips = app.doc.clips.as_ref().unwrap();
+        assert_eq!(clips.len(), 3);
+        assert_eq!(clips.iter().find(|c| c.id == "clip-2").unwrap().start_bar, 8);
+        let dup_clip = clips.iter().find(|c| c.id != "clip-1" && c.id != "clip-2").unwrap();
+        assert_eq!(dup_clip.start_bar, 4);
+        assert_ne!(dup_clip.notes[0].id, "note-1");
+        let dup_clip_id = dup_clip.id.clone();
+
+        // Move section: invalid delta rejected, out-of-bounds is no-op without undo
+        assert!(app.move_section(&s0, 2).is_err());
+        let undo_len = app.undo.len();
+        app.move_section(&s0, -1).unwrap();
+        assert_eq!(app.undo.len(), undo_len);
+        // Move s1 (4 bars, starts at 8) up past dup_id (4 bars, starts at 4)
+        app.move_section(&s1, -1).unwrap();
+        assert_eq!(app.doc.sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec![s0.as_str(), s1.as_str(), dup_id.as_str()]);
+        assert_eq!(app.doc.clips.as_ref().unwrap().iter().find(|c| c.id == "clip-2").unwrap().start_bar, 4);
+        assert_eq!(app.doc.clips.as_ref().unwrap().iter().find(|c| c.id == dup_clip_id).unwrap().start_bar, 8);
+        assert!(app.undo_once().unwrap());
+        assert_eq!(app.doc.sections[1].id, dup_id);
+        assert!(app.redo_once().unwrap());
+        assert_eq!(app.doc.sections[1].id, s1);
+
+        // Remove middle section s1 removes clip-2 and shifts dup_clip back from 8 to 4
+        app.remove_section(&s1).unwrap();
+        let remaining = app.doc.clips.as_ref().unwrap();
+        assert!(remaining.iter().all(|c| c.id != "clip-2"));
+        assert_eq!(remaining.iter().find(|c| c.id == dup_clip_id).unwrap().start_bar, 4);
+
+        // 32-section cap on duplicate
+        while app.doc.sections.len() < 32 {
+            app.add_section(Some("Extra".into()), Some(1), None).unwrap();
+        }
+        assert!(app.duplicate_section(&s0).is_err());
+
+        // 128-clip cap on duplicate
+        let cap_temp = TestDir::new("beat-section-clip-cap");
+        let cap_dir = BeatApp::create("Cap Ops", Some("boombap"), None, cap_temp.path()).unwrap();
+        let mut temp2 = BeatApp::open(&cap_dir).unwrap();
+        let inst2 = temp2.add_instrument("Cap".into(), None).unwrap();
+        let sec0 = temp2.doc.sections[0].id.clone();
+        temp2.doc.sections[0].bars = 2;
+        temp2.doc.clips = Some((0..128).map(|i| MidiClip {
+            id: format!("fill-clip-{i}"),
+            track_id: inst2.clone(),
+            name: String::new(),
+            start_bar: 0,
+            bars: 1,
+            loop_bars: None,
+            notes: vec![],
+            muted: None,
+            extra: BTreeMap::new(),
+        }).collect());
+        temp2.persist().unwrap();
+        let _ = temp2.duplicate_section(&sec0).unwrap();
+        assert_eq!(temp2.doc.clips.as_ref().unwrap().len(), 128);
     }
 }

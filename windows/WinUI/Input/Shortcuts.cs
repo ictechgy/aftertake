@@ -48,7 +48,8 @@ internal sealed class Shortcuts
 
     private static bool Down(VirtualKey key) => InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
 
-    private bool Listening => !_host.OverlayOpen && !_host.IsClosed && !_host.IsBusy && _host.HasProject && _root.XamlRoot is not null;
+    private bool WindowListening => !_host.OverlayOpen && !_host.IsClosed && !_host.IsBusy && _root.XamlRoot is not null;
+    private bool Listening => WindowListening && _host.HasProject;
 
     /// <summary>Space plays after a click too: a button that was clicked keeps the focus, and would be pressed again.
     /// One reached by keyboard (with its focus ring) is still pressed by it.</summary>
@@ -64,34 +65,54 @@ internal sealed class Shortcuts
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
         bool space = e.Key == VirtualKey.Space;
-        if (e.Handled || !Listening || InEditor(e.OriginalSource as DependencyObject, space)
+        if (e.Handled || !WindowListening || InEditor(e.OriginalSource as DependencyObject, space)
             || InEditor(FocusManager.GetFocusedElement(_root.XamlRoot) as DependencyObject, space)) return;
         bool ctrl = Down(VirtualKey.Control), alt = Down(VirtualKey.Menu), shift = Down(VirtualKey.Shift);
-        Action? act = _host.IsBeatProject ? BeatKey(e.Key, ctrl, alt, shift)
-            : ctrl ? alt ? null : ControlKey(e.Key, shift)
-            : alt ? AltKey(e.Key) : PlainKey(e.Key);
+        Action? act = ctrl && !alt ? GlobalControlKey(e.Key, shift) : null;
+        if (act is null)
+        {
+            if (!_host.HasProject) return;
+            act = _host.IsBeatProject ? BeatKey(e.Key, ctrl, alt, shift)
+                : ctrl ? alt ? null : ControlKey(e.Key, shift)
+                : alt ? AltKey(e.Key) : PlainKey(e.Key);
+        }
         if (act is null) return;
         e.Handled = true;
         // A key held down goes on moving and zooming, but does not play and stop, or mark, over and over.
-        if (e.KeyStatus.WasKeyDown && e.Key is VirtualKey.Space or VirtualKey.M or VirtualKey.S or VirtualKey.L or VirtualKey.R or VirtualKey.B or VirtualKey.Escape or OemSlash or OemBacktick) return;
+        if (e.KeyStatus.WasKeyDown && e.Key is VirtualKey.Space or VirtualKey.M or VirtualKey.S or VirtualKey.L or VirtualKey.R or VirtualKey.B or VirtualKey.I or VirtualKey.N or VirtualKey.O or VirtualKey.Escape or OemSlash or OemBacktick) return;
         Run(act);
     }
 
     private const VirtualKey OemPlus = (VirtualKey)0xBB, OemMinus = (VirtualKey)0xBD, OemSlash = (VirtualKey)0xBF,
         OemBacktick = (VirtualKey)0xC0, OemOpen = (VirtualKey)0xDB, OemClose = (VirtualKey)0xDD;
 
+    private Action? GlobalControlKey(VirtualKey key, bool shift) => key switch
+    {
+        VirtualKey.I when !shift => () => _ = _host.Safe(_host.ImportFileAsync),
+        VirtualKey.N when !shift => () => _ = _host.Safe(_host.CreateBeatAsync),
+        VirtualKey.O when !shift => () => _ = _host.Safe(_host.PickProjectAsync),
+        OemSlash => () => _ = _host.Safe(() => ShortcutsDialog.ShowAsync(_host)),
+        _ => null,
+    };
+
     private Action? BeatKey(VirtualKey key, bool ctrl, bool alt, bool shift) => (key, ctrl, alt) switch
     {
         (VirtualKey.Space, false, false) => () => _core.BeatTogglePlay(),
+        (VirtualKey.Home, false, false) => Then(() => _core.BeatSeek(0)),
+        (VirtualKey.L, false, false) => () => _host.ToggleBeatLoop(),
         (VirtualKey.Z, true, false) => Then(() => { if (shift) _core.BeatRedo(); else _core.BeatUndo(); }),
+        (VirtualKey.Y, true, false) when !shift => Then(() => _core.BeatRedo()),
         _ => null,
     };
 
     private Action? ControlKey(VirtualKey key, bool shift) => key switch
     {
         VirtualKey.Z => Then(() => { if (shift) _core.Redo(); else _core.Undo(); }),
+        VirtualKey.Y when !shift => Then(() => _core.Redo()),
         VirtualKey.S when !shift => () => _ = _host.Safe(_host.SaveSongAsync),
         OemSlash => () => _ = _host.Safe(() => ShortcutsDialog.ShowAsync(_host)),
+        OemOpen when Folds("has_lyrics") => () => _ = _host.Safe(() => _host.NudgeLyricsAsync(shift ? -0.1 : -0.01)),
+        OemClose when Folds("has_lyrics") => () => _ = _host.Safe(() => _host.NudgeLyricsAsync(shift ? 0.1 : 0.01)),
         VirtualKey.Number0 => () => _ = _host.Safe(_host.ToggleDetailStageAsync),
         // The lanes that fold, by the Mac's numbers.
         VirtualKey.Number1 when Folds("can_fold_takes") => Then(_core.ToggleTakesFold),

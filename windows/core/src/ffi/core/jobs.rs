@@ -22,6 +22,7 @@ use super::{error_value, invalid, Core};
 pub(super) enum AppJob {
     Render { mark_id: String, archive_token: Option<String> },
     Checkup,
+    Beats,
     Similar { mark_id: String },
     Donors { mark_id: String },
     /// 로컬 스템 분리 (engine `stems-local`)
@@ -109,6 +110,7 @@ impl Core {
                     (args, AppJob::Render { mark_id, archive_token })
                 }
                 EngineRequest::Checkup { args } => (args, AppJob::Checkup),
+                EngineRequest::Beats { args } => (args, AppJob::Beats),
                 EngineRequest::Similar { mark_id, args } => (args, AppJob::Similar { mark_id }),
                 EngineRequest::Donors { mark_id, args } => (args, AppJob::Donors { mark_id }),
                 EngineRequest::Stems { args } => (args, AppJob::Stems),
@@ -323,6 +325,7 @@ impl Core {
         match job {
             AppJob::Render { mark_id, .. } => s.app.render_finished(mark_id, ok, output, &mut s.transport),
             AppJob::Checkup => s.app.checkup_finished(ok, cancelled, output, &mut s.transport),
+            AppJob::Beats => s.app.beats_finished(ok, cancelled, output, &mut s.transport),
             AppJob::Similar { mark_id } => s.app.similar_finished(mark_id, ok, cancelled, output),
             AppJob::Donors { mark_id } => s.app.donors_finished(mark_id, ok, cancelled, output),
             AppJob::Stems => s.app.stems_finished(ok, cancelled, output, &mut s.transport),
@@ -366,6 +369,9 @@ impl Core {
                 }
                 AppJob::Checkup => {
                     map.insert("app".into(), json!("checkup"));
+                }
+                AppJob::Beats => {
+                    map.insert("app".into(), json!("beats"));
                 }
                 AppJob::Similar { mark_id } => {
                     map.insert("app".into(), json!("similar"));

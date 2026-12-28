@@ -139,6 +139,75 @@ public static class TimelineMath
         .Where(m => m.Far <= slop)
         .OrderBy(m => m.Far > 0).ThenBy(m => m.Far).ThenBy(m => m.Length)
         .Select(m => m.Id).FirstOrDefault();
+
+    /// <summary>A marker and its flag's horizontal bounds in draw order (selected last).</summary>
+    public readonly record struct MarkHitBox(string Id, double Start, double End, double FlagLeft, double FlagRight);
+
+    /// <summary>Exact Mac <c>TimelineView.markHit</c> edge/body hit-test: returns edge -1 (start), 0 (body), or +1 (end).</summary>
+    public static (string Id, int Edge)? HitMarkEdge(
+        IReadOnlyList<MarkHitBox> drawOrder,
+        double x,
+        bool inMarkersLane,
+        bool inScrolledBody,
+        Func<double, double> xOf)
+    {
+        if (inMarkersLane)
+        {
+            for (int i = drawOrder.Count - 1; i >= 0; i--)
+            {
+                MarkHitBox m = drawOrder[i];
+                double a = xOf(m.Start), b = xOf(m.End);
+                bool isPoint = m.End - m.Start <= 1e-6;
+                if (isPoint)
+                {
+                    if (x >= a - 4 && x <= m.FlagRight + 2) return (m.Id, 0);
+                    continue;
+                }
+                if (x < a - 6 || x > Math.Max(b + 5, m.FlagRight + 2)) continue;
+                if (Math.Abs(x - b) <= 5 && (x > m.FlagRight || b - a > (m.FlagRight - m.FlagLeft) + 10)) return (m.Id, 1);
+                if (Math.Abs(x - a) <= 5) return (m.Id, -1);
+                return (m.Id, 0);
+            }
+            return null;
+        }
+        if (inScrolledBody)
+        {
+            for (int i = drawOrder.Count - 1; i >= 0; i--)
+            {
+                MarkHitBox m = drawOrder[i];
+                if (m.End - m.Start <= 1e-6 && Math.Abs(x - xOf(m.Start)) <= 3) return (m.Id, 0);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Computes clamped marker start/end during a body move (edge 0) or edge resize (-1 / +1).</summary>
+    public static (double Start, double End) ComputeMarkDrag(
+        double origStart,
+        double origEnd,
+        int edge,
+        double grabOffset,
+        double pointerTime,
+        double duration)
+    {
+        if (!double.IsFinite(pointerTime) || !double.IsFinite(origStart) || !double.IsFinite(origEnd) || !double.IsFinite(grabOffset))
+            return (origStart, origEnd);
+        if (edge == 0)
+        {
+            double len = Math.Max(0, origEnd - origStart);
+            double maxStart = duration > 0 && double.IsFinite(duration) ? Math.Max(0, duration - len) : double.PositiveInfinity;
+            double s = Math.Clamp(pointerTime - grabOffset, 0, maxStart);
+            return (s, s + len);
+        }
+        if (edge < 0)
+        {
+            double s = Math.Clamp(pointerTime, 0, Math.Max(0, origEnd));
+            return (s, Math.Max(s, origEnd));
+        }
+        double cap = duration > 0 && double.IsFinite(duration) ? Math.Max(origStart, duration) : double.PositiveInfinity;
+        double e = Math.Clamp(pointerTime, Math.Max(0, origStart), cap);
+        return (Math.Max(0, origStart), e);
+    }
 }
 
 public static class UiText

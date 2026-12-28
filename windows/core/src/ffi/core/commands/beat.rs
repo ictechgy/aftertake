@@ -36,6 +36,8 @@ pub enum BeatCommand {
         #[serde(default)] pan: Option<f64>, #[serde(default)] room_send: Option<f64>, #[serde(default)] muted: Option<bool> },
     BeatAddSection { #[serde(default)] name: Option<String>, #[serde(default)] bars: Option<i64>, #[serde(default)] preset: Option<String> },
     BeatRemoveSection { id: String },
+    BeatDuplicateSection { id: String },
+    BeatMoveSection { id: String, delta: i64 },
     BeatSetSection { id: String, #[serde(default)] name: Option<String>, #[serde(default)] bars: Option<i64>,
         #[serde(default)] pattern_bars: Option<i64>, #[serde(default)] chords: Option<Vec<Option<String>>> },
     BeatApplyDrumPreset { section_id: String, preset: String },
@@ -119,6 +121,12 @@ impl Core {
                 let id = b.add_section(name, bars, preset.as_deref())?; Ok(json!({"id": id, "beat": b.doc}))
             }),
             B::BeatRemoveSection { id } => self.with_beat(|b| { b.remove_section(&id)?; Ok(json!({"beat": b.doc})) }),
+            B::BeatDuplicateSection { id } => self.with_beat(|b| {
+                let id = b.duplicate_section(&id)?; Ok(json!({"id": id, "beat": b.doc}))
+            }),
+            B::BeatMoveSection { id, delta } => self.with_beat(|b| {
+                b.move_section(&id, delta)?; Ok(json!({"beat": b.doc}))
+            }),
             B::BeatSetSection { id, name, bars, pattern_bars, chords } => self.with_beat(|b| {
                 b.set_section(&id, name, bars, pattern_bars, chords)?; Ok(json!({"beat": b.doc}))
             }),

@@ -249,6 +249,9 @@ public sealed partial class AfterTakeCoreClient
     /// <summary>Starts the engine's checkup. Its end is an engine_done event with "app": "checkup".</summary>
     public JsonObject RunCheckup() => Command(new { type = "RunCheckup" });
 
+    /// <summary>Starts the engine's beat/bar analysis (<c>tempo.json</c>). Its end is an <c>engine_done</c> event with <c>"app": "beats"</c>.</summary>
+    public JsonObject AnalyzeBeats(bool force = false) => Command(new { type = "AnalyzeBeats", force });
+
     public string? AcceptFinding(string id, string? note = null) => MarkId(Command(new { type = "AcceptFinding", id, note }));
 
     public void DismissFinding(string id) => Command(new { type = "DismissFinding", id });

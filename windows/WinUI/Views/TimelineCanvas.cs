@@ -80,7 +80,7 @@ internal sealed class TimelineCanvas
             TrimmingSign = cut ? CanvasTrimmingSign.Ellipsis : CanvasTrimmingSign.None,
         };
 
-    private enum DragZone { None, Overview, OverviewPan, Ruler, Detail }
+    private enum DragZone { None, Overview, OverviewPan, Ruler, Detail, Mark }
 
     private sealed class Palette
     {
@@ -214,6 +214,7 @@ internal sealed class TimelineCanvas
     private double _pressedX, _releasedX;
     private double _dragStart;
     private double _dragEnd;
+    private (string Id, int Edge, double Grab, double OrigStart, double OrigEnd, double Start, double End, bool Active)? _dragMark;
     private double _overviewPanGrab;
     private float _dragY, _dragEndY;
     private double _minHz, _maxHz;
@@ -374,6 +375,7 @@ internal sealed class TimelineCanvas
     {
         _dragging = false;
         _dragZone = DragZone.None;
+        _dragMark = null;
         _pointer = null;
         _readState = null;
         _scene = Scene.None;
@@ -866,8 +868,9 @@ internal sealed class TimelineCanvas
             Edge(start, top, bottom, p.Caution, 1.5f);
         }
 
-        foreach (Marker mark in scene.Marks)
+        foreach (Marker rawMark in scene.Marks)
         {
+            Marker mark = Shown(rawMark);
             bool open = mark.Id == scene.Selected;
             if (pinned) Fill(mark.Start, mark.End, top, bottom, p.Wash(mark));
             else if (open && mark.End > mark.Start)
@@ -881,6 +884,7 @@ internal sealed class TimelineCanvas
                 }
             }
             if (pinned || mark.End <= mark.Start || !open) Edge(mark.Start, top, bottom, pinned ? p.Tone(mark) : Faded(p.Tone(mark), open ? (byte)230 : (byte)90), open ? 2 : pinned ? 1.1f : 1);
+            if (pinned && mark.End > mark.Start) Edge(mark.End, top, bottom, open ? p.Tone(mark) : Faded(p.Tone(mark), 160), open ? 2 : 1.1f);
             if (mark.High > 0) Band(mark.Start, mark.End, mark.Low, mark.High, p.Tone(mark), open ? 2.4f : 1.4f);
         }
 
@@ -903,18 +907,57 @@ internal sealed class TimelineCanvas
         ds.FillRectangle(box, Faded(p.WaveNow, 35));
     }
 
+    private Marker Shown(Marker mark) => _dragMark is { } d && d.Id == mark.Id ? mark with { Start = d.Start, End = d.End } : mark;
+
+    private (Rect Flag, double Digits, double NameWidth, bool Named) FlagRect(Marker[] marks, int i, float w, Lanes lanes)
+    {
+        Marker mark = Shown(marks[i]);
+        Rect flag = FlagAt(XAt(mark.Start, w), lanes, mark.Number);
+        double digits = flag.Width;
+        double next = marks.Skip(i + 1).Select(m => (double)XAt(Shown(m).Start, w)).DefaultIfEmpty(w).First();
+        double name = mark.Name.Length * 12 + 10;
+        bool named = mark.Name.Length > 0 && flag.X + digits + name < next - 4;
+        if (named) flag.Width += name;
+        return (flag, digits, name, named);
+    }
+
+    private TimelineMath.MarkHitBox[] BuildMarkHitBoxes(Marker[] marks, string? selected, float w, Lanes lanes)
+    {
+        var list = new List<TimelineMath.MarkHitBox>(marks.Length);
+        int front = Array.FindIndex(marks, m => m.Id == selected);
+        for (int i = 0; i < marks.Length; i++)
+        {
+            if (i == front) continue;
+            Marker m = Shown(marks[i]);
+            Rect flag = FlagRect(marks, i, w, lanes).Flag;
+            list.Add(new TimelineMath.MarkHitBox(m.Id, m.Start, m.End, flag.X, flag.X + flag.Width));
+        }
+        if (front >= 0)
+        {
+            Marker m = Shown(marks[front]);
+            Rect flag = FlagRect(marks, front, w, lanes).Flag;
+            list.Add(new TimelineMath.MarkHitBox(m.Id, m.Start, m.End, flag.X, flag.X + flag.Width));
+        }
+        return list.ToArray();
+    }
+
+    private (string Id, int Edge)? HitMarkDrag(Point at, float w, Lanes lanes, Scene scene)
+    {
+        if (!_host.IsDetailStage || at.X < Gutter(w) || at.Y < lanes.Markers.Y) return null;
+        bool inMarkers = at.Y >= lanes.Markers.Y - 1 && at.Y <= lanes.Markers.Bottom + 1;
+        bool inScrolled = at.Y > lanes.Pinned && !lanes.Layout.TakeHeaderRect.Contains(at.X, at.Y);
+        if (!inMarkers && !inScrolled) return null;
+        return TimelineMath.HitMarkEdge(BuildMarkHitBoxes(scene.Marks, scene.Selected, w, lanes), at.X, inMarkers, inScrolled, t => XAt(t, w));
+    }
+
     /// <summary>Every marker's flag: its number, and its kind where the next flag leaves room (the Mac's drawFlags).</summary>
     private void DrawFlags(CanvasDrawingSession ds, Palette p, float w, Lanes lanes, string? selected)
     {
         Marker[] marks = Read().Marks;
         void Flag(int i)
         {
-            Marker mark = marks[i];
-            Rect flag = FlagAt(XAt(mark.Start, w), lanes, mark.Number);
-            double digits = flag.Width, next = marks.Skip(i + 1).Select(m => (double)XAt(m.Start, w)).DefaultIfEmpty(w).First();
-            double name = mark.Name.Length * 12 + 10;
-            bool named = mark.Name.Length > 0 && flag.X + digits + name < next - 4;
-            if (named) flag.Width += name;
+            Marker mark = Shown(marks[i]);
+            var (flag, digits, name, named) = FlagRect(marks, i, w, lanes);
             bool open = mark.Id == selected;
             ds.FillRoundedRectangle(flag, 5, 5, mark.Done ? p.Well : p.Lane);
             if (mark.Choose) ds.FillRoundedRectangle(flag, 5, 5, Faded(p.MarkTone, 31));
@@ -1538,6 +1581,21 @@ internal sealed class TimelineCanvas
                 return;
             }
         }
+        if (HitMarkDrag(at, w, lanes, Read()) is { } hit)
+        {
+            Marker mark = Array.Find(Read().Marks, m => m.Id == hit.Id);
+            if (mark.Id is not null)
+            {
+                double t = TimeAt(at.X, w);
+                _spectrumDrag = false;
+                _dragZone = DragZone.Mark;
+                _dragStart = _dragEnd = t;
+                _dragMark = (mark.Id, hit.Edge, t - mark.Start, mark.Start, mark.End, mark.Start, mark.End, false);
+                _dragging = true;
+                _canvas.Invalidate();
+                return;
+            }
+        }
         _spectrumDrag = _spectrum is not null && at.Y >= lanes.Pinned && lanes.Spectrum.Contains(at.X, at.Y);
         _dragY = _dragEndY = (float)at.Y;
         _dragZone = at.Y < lanes.Layout.OverviewHeight ? DragZone.Overview : at.Y < lanes.Markers.Y ? DragZone.Ruler : DragZone.Detail;
@@ -1550,6 +1608,34 @@ internal sealed class TimelineCanvas
     {
         float w = (float)_canvas!.ActualWidth;
         Lanes lanes = LanesNow();
+        if (_dragZone == DragZone.Mark && _dragMark is { } dm)
+        {
+            _releasedX = position.X;
+            _dragEnd = TimeAt(position.X, w);
+            if (!dm.Active && !Moved) return;
+            try
+            {
+                if (!dm.Active)
+                {
+                    if (Read().Selected != dm.Id)
+                    {
+                        _core.SelectMark(dm.Id, seek: false);
+                        _host.SelectMark(dm.Id);
+                    }
+                    _core.BeginMarkDrag(dm.Id);
+                    dm = dm with { Active = true };
+                }
+                var (nextStart, nextEnd) = TimelineMath.ComputeMarkDrag(dm.OrigStart, dm.OrigEnd, dm.Edge, dm.Grab, _dragEnd, _duration);
+                _dragMark = dm with { Start = nextStart, End = nextEnd };
+                if (dm.Edge == 0) _core.MoveMark(dm.Id, nextStart);
+                else _core.SetMarkTiming(dm.Id, nextStart, nextEnd);
+            }
+            catch (CoreException ex)
+            {
+                _host.ShowStatus(EngineJobs.ErrorMessage(ex));
+            }
+            return;
+        }
         if (_dragZone == DragZone.OverviewPan)
         {
             _releasedX = position.X;
@@ -1577,10 +1663,22 @@ internal sealed class TimelineCanvas
     public bool CancelDrag()
     {
         if (!_dragging) return false;
+        var cancelled = _dragMark;
+        _dragMark = null;
         _dragging = false;
         _dragZone = DragZone.None;
         if (_pointer is { } pointer) _canvas?.ReleasePointerCapture(pointer);
         _pointer = null;
+        if (cancelled is { Active: true } dm)
+        {
+            try
+            {
+                _core.SetMarkTiming(dm.Id, dm.OrigStart, dm.OrigEnd);
+                _core.EndMarkDrag(dm.Id);
+                _ = _host.RefreshStateAsync();
+            }
+            catch (CoreException) { }
+        }
         _canvas?.Invalidate();
         return true;
     }
@@ -1603,6 +1701,21 @@ internal sealed class TimelineCanvas
     private async Task ReleaseAsync(Point position)
     {
         MoveTo(position);
+        if (_dragZone == DragZone.Mark && _dragMark is { } dm)
+        {
+            bool active = dm.Active;
+            string id = dm.Id;
+            _dragMark = null;
+            CancelDrag();
+            await _host.Safe(async () =>
+            {
+                if (active) _core.EndMarkDrag(id);
+                else if (id != Read().Selected) _host.SelectMark(_core.SelectMark(id));
+                else _core.SongClickTo(_dragEnd);
+                await _host.RefreshStateAsync();
+            });
+            return;
+        }
         float w = (float)_canvas!.ActualWidth;
         Lanes lanes = LanesNow();
         DragZone zone = _dragZone;

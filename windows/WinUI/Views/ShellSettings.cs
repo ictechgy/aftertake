@@ -327,16 +327,36 @@ public sealed partial class MainWindow
         var menu = new MenuFlyout();
         if (song)
         {
-            menu.Items.Add(MenuItem(T("AI · 엔진 연결"), ShowSetupAsync));
-            menu.Items.Add(MenuItem(T("발매 전 점검표…"), ShowChecklistAsync));
-            menu.Items.Add(MenuItem(T("휴대폰 앱 연결 준비 중"), ShowLinkAsync, "Phone"));
-            menu.Items.Add(MenuItem(T("폴더 열기"), OpenOutputFolderAsync));
-            menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(MenuItem(T("사용법 보기"), () => { StartTour(false, true); return Task.CompletedTask; }, "ReplaySong"));
-            menu.Items.Add(MenuItem(T("단축키"), () => ShortcutsDialog.ShowAsync(this), "Shortcuts"));
-            menu.Items.Add(MenuItem(T("릴리즈 노트"), () => ReleaseNotesDialog.ShowAsync(this), "ReleaseNotes"));
-            menu.Items.Add(MenuItem(T("이용 안내 · 모델 고지"), ShowNoticesAsync, "Notices"));
-            menu.Items.Add(MenuItem(T("업데이트 확인…"), () => ShowUpdateDialogAsync(true)));
+            menu.Opening += (_, _) =>
+            {
+                menu.Items.Clear();
+                menu.Items.Add(MenuItem(T("AI · 엔진 연결"), ShowSetupAsync));
+                menu.Items.Add(MenuItem(T("발매 전 점검표…"), ShowChecklistAsync));
+                menu.Items.Add(MenuItem(T("휴대폰 앱 연결 준비 중"), ShowLinkAsync, "Phone"));
+                menu.Items.Add(MenuItem(T("폴더 열기"), OpenOutputFolderAsync));
+                menu.Items.Add(new MenuFlyoutSeparator());
+                var beats = MenuItem(T("박자·마디 분석"), () => AnalyzeBeatsAsync());
+                beats.IsEnabled = !_jobs.Busy && _state?["analyzing_beats"]?.GetValue<bool>() != true;
+                menu.Items.Add(beats);
+                bool hasLyrics = _state?["folds"]?["has_lyrics"]?.GetValue<bool>() == true;
+                double lyricsOffset = _state?["lyrics_offset"]?.GetValue<double>() ?? 0;
+                var lyricsSub = new MenuFlyoutSubItem { Text = T("가사"), IsEnabled = hasLyrics };
+                lyricsSub.Items.Add(MenuItem(T("가사 0.01초 당기기") + " (Ctrl+[)", () => NudgeLyricsAsync(-0.01)));
+                lyricsSub.Items.Add(MenuItem(T("가사 0.01초 밀기") + " (Ctrl+])", () => NudgeLyricsAsync(0.01)));
+                lyricsSub.Items.Add(MenuItem(T("가사 0.1초 당기기") + " (Ctrl+Shift+[)", () => NudgeLyricsAsync(-0.1)));
+                lyricsSub.Items.Add(MenuItem(T("가사 0.1초 밀기") + " (Ctrl+Shift+])", () => NudgeLyricsAsync(0.1)));
+                lyricsSub.Items.Add(new MenuFlyoutSeparator());
+                var resetLyrics = MenuItem(T("가사 오프셋 초기화"), ResetLyricsOffsetAsync);
+                resetLyrics.IsEnabled = hasLyrics && Math.Abs(lyricsOffset) > 1e-6;
+                lyricsSub.Items.Add(resetLyrics);
+                menu.Items.Add(lyricsSub);
+                menu.Items.Add(new MenuFlyoutSeparator());
+                menu.Items.Add(MenuItem(T("사용법 보기"), () => { StartTour(false, true); return Task.CompletedTask; }, "ReplaySong"));
+                menu.Items.Add(MenuItem(T("단축키"), () => ShortcutsDialog.ShowAsync(this), "Shortcuts"));
+                menu.Items.Add(MenuItem(T("릴리즈 노트"), () => ReleaseNotesDialog.ShowAsync(this), "ReleaseNotes"));
+                menu.Items.Add(MenuItem(T("이용 안내 · 모델 고지"), ShowNoticesAsync, "Notices"));
+                menu.Items.Add(MenuItem(T("업데이트 확인…"), () => ShowUpdateDialogAsync(true)));
+            };
         }
         else
         {

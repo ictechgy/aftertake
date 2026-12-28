@@ -54,6 +54,12 @@ internal interface IWorkbench
     void ToggleStemSolo(int index, bool exclusive);
     void ToggleStemMute(int index);
     void HearAllStems();
+    Task NudgeLyricsAsync(double delta);
+    Task ResetLyricsOffsetAsync();
+    Task ImportFileAsync();
+    Task CreateBeatAsync();
+    Task PickProjectAsync();
+    void ToggleBeatLoop();
 
     /// <summary>The window was closed: nothing is shown or asked of the core any more.</summary>
     bool IsClosed { get; }

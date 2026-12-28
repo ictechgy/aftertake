@@ -20,6 +20,7 @@ internal static partial class Program
         LooseFixes();
         Drops();
         ZoomAndPeaks();
+        MarkEdgeMath();
         BeatBars();
         Proposals();
         Dialogs().GetAwaiter().GetResult();
@@ -160,6 +161,38 @@ internal static partial class Program
         Check(TimelineMath.MarkAt(marks, 4.5, 0.1) == "short" && TimelineMath.MarkAt(marks, 2, 0.1) == "long", "a click means the shortest marker it is in");
         Check(UiText.Lines("a\rb\r\nc\nd") == "a\nb\nc\nd", "a memo keeps one kind of line end, whatever the text box gives back");
         Check(TimelineMath.MarkAt(marks, 11.95, 0.1) == "far" && TimelineMath.MarkAt(marks, 10.5, 0.1) is null, "or one whose edge is close, else none");
+    }
+
+    private static void MarkEdgeMath()
+    {
+        static double X(double t) => t * 100;
+        var marks = new[]
+        {
+            new TimelineMath.MarkHitBox("pt", 1.0, 1.0, 100, 124),
+            new TimelineMath.MarkHitBox("range", 2.0, 4.0, 200, 230),
+            new TimelineMath.MarkHitBox("narrow", 5.0, 5.08, 500, 524),
+        };
+        Check(TimelineMath.HitMarkEdge(marks, 118, true, false, X) == ("pt", 0), "point flag hits body");
+        Check(TimelineMath.HitMarkEdge(marks, 201, true, false, X) == ("range", -1), "range start edge hits -1");
+        Check(TimelineMath.HitMarkEdge(marks, 399, true, false, X) == ("range", 1), "range end edge hits +1");
+        Check(TimelineMath.HitMarkEdge(marks, 300, true, false, X) == ("range", 0), "range interior hits body");
+        Check(TimelineMath.HitMarkEdge(marks, 509, true, false, X) == ("narrow", 0), "narrow flag covering end edge drags body");
+        Check(TimelineMath.HitMarkEdge(marks, 102, false, true, X) == ("pt", 0), "scrolled body hits point mark");
+        Check(TimelineMath.HitMarkEdge(marks, 300, false, true, X) is null, "scrolled body ignores range body");
+
+        var overlap = new[]
+        {
+            new TimelineMath.MarkHitBox("back", 2.0, 4.0, 200, 230),
+            new TimelineMath.MarkHitBox("front", 2.0, 4.0, 200, 230),
+        };
+        Check(TimelineMath.HitMarkEdge(overlap, 399, true, false, X) == ("front", 1), "selected mark last in draw order wins");
+
+        Check(TimelineMath.ComputeMarkDrag(2, 4, 0, 0.5, 9.5, 10) == (8, 10), "body move clamps to duration");
+        Check(TimelineMath.ComputeMarkDrag(2, 4, 0, 0.5, -3, 10) == (0, 2), "body move clamps to 0");
+        Check(TimelineMath.ComputeMarkDrag(2, 4, -1, 0, 5, 10) == (4, 4), "start edge clamps <= origEnd");
+        Check(TimelineMath.ComputeMarkDrag(2, 4, 1, 0, 1, 10) == (2, 2), "end edge clamps >= origStart");
+        Check(TimelineMath.ComputeMarkDrag(2, 4, 1, 0, 15, 10) == (2, 10), "end edge clamps <= duration");
+        Check(TimelineMath.ComputeMarkDrag(2, 4, 1, 0, double.NaN, 10) == (2, 4), "non-finite drag leaves mark intact");
     }
 
     private static void BeatBars()

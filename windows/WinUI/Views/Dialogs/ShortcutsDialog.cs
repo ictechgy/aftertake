@@ -24,6 +24,10 @@ internal static class ShortcutsDialog
                 ("L", "구간 반복", "고른 구간이나 열린 마커를 계속 반복해 들어요"),
                 ("[ / ]", "속도 조절", "음높이는 그대로 두고 느리게 또는 원래 속도로 들어요"),
                 ("F / + / −", "타임라인 확대·축소", "전체 보기(F)와 확대(+)/축소(−)"),
+                ("Ctrl+[", "가사 0.01초 당기기", ""),
+                ("Ctrl+]", "가사 0.01초 밀기", ""),
+                ("Ctrl+Shift+[", "가사 0.1초 당기기", ""),
+                ("Ctrl+Shift+]", "가사 0.1초 밀기", ""),
             ]),
             ("마커 찍고 비교하기",
             [
@@ -44,6 +48,9 @@ internal static class ShortcutsDialog
                 ("Ctrl+Z", "되돌리기", "마커 삭제·이동·유형·이펙트·점검 제외 등을 되돌려요"),
                 ("Esc", "닫기 / 선택 해제", "메모 입력 끝내기, 열린 마커 닫기, 선택 지우기"),
                 ("Ctrl+S", "고친 곡 저장…", "형식과 폴더를 골라 완성본을 저장해요"),
+                ("Ctrl+I", "노래 파일·ZIP·폴더 가져오기…", ""),
+                ("Ctrl+N", "새 비트…", ""),
+                ("Ctrl+O", "프로젝트 열기…", ""),
             ]),
         ];
         var body = Column(16);
@@ -56,7 +63,10 @@ internal static class ShortcutsDialog
                 var cap = Label(key, 12, true);
                 cap.FontFamily = new FontFamily("Consolas");
                 cap.TextWrapping = TextWrapping.NoWrap;
-                rows.Children.Add(Across(12, (cap, 84), (Column(1, Label(T(name), 13, true), Label(Ui.Keys(T(detail)), 12, color: "AfterTakeSubBrush")), -1)));
+                FrameworkElement desc = string.IsNullOrEmpty(detail)
+                    ? Label(T(name), 13, true)
+                    : Column(1, Label(T(name), 13, true), Label(Ui.Keys(T(detail)), 12, color: "AfterTakeSubBrush"));
+                rows.Children.Add(Across(12, (cap, 108), (desc, -1)));
             }
             body.Children.Add(Column(7, Label(T(title), 13, true, "AfterTakeSubBrush"), StudioCard(rows, 14)));
         }

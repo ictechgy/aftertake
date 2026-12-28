@@ -2277,6 +2277,43 @@ fn local_edits_and_drags_overridden_by_external_merge_never_claim_external_undo(
 }
 
 #[test]
+fn mark_edge_drag_collapses_into_one_undo_step_and_cancel_leaves_none() {
+    let d = make_project("mark-edge-drag-undo");
+    write_marks5(&d, &[("m1", 0.4, 0.8, "open", None)]);
+    let mut model = Model::new();
+    model.open(&d);
+
+    // Drag start/end edges repeatedly -> one single undo step back to original span.
+    model.app.begin_mark_drag("m1");
+    model.app.set_mark_timing("m1", 0.3, 0.8, &mut model.deck);
+    model.app.set_mark_timing("m1", 0.25, 0.9, &mut model.deck);
+    model.app.set_mark_timing("m1", -1.0, 99.0, &mut model.deck); // clamped to [0, duration]
+    assert!(!model.app.can_undo(), "no undo step until EndMarkDrag");
+    model.app.end_mark_drag("m1");
+    assert!(model.app.can_undo());
+    close(model.app.mark("m1").unwrap().start, 0.0, 1e-6);
+    assert!(model.app.mark("m1").unwrap().end <= 1.0 + 1e-6);
+    assert!(model.app.undo_step(&mut model.deck));
+    close(model.app.mark("m1").unwrap().start, 0.4, 1e-6);
+    close(model.app.mark("m1").unwrap().end, 0.8, 1e-6);
+    assert!(!model.app.can_undo(), "whole edge drag must be one undo step");
+
+    // Cancel flow: move edge, restore original timing, end drag -> zero undo steps.
+    model.app.begin_mark_drag("m1");
+    model.app.set_mark_timing("m1", 0.2, 0.9, &mut model.deck);
+    model.app.set_mark_timing("m1", 0.4, 0.8, &mut model.deck);
+    model.app.end_mark_drag("m1");
+    assert!(!model.app.can_undo());
+
+    // Standalone SetMarkTiming outside BeginMarkDrag still records its own undo step.
+    model.app.set_mark_timing("m1", 0.45, 0.85, &mut model.deck);
+    assert!(model.app.can_undo());
+    assert!(model.app.undo_step(&mut model.deck));
+    close(model.app.mark("m1").unwrap().start, 0.4, 1e-6);
+    close(model.app.mark("m1").unwrap().end, 0.8, 1e-6);
+}
+
+#[test]
 fn ai_import_undo_preserves_externally_replaced_marker_with_same_id() {
     let d = make_project("r4-p1-03-ai-undo");
     write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None)]);

@@ -444,6 +444,7 @@ impl SongApp {
         state["stale_chosen_marks"] = json!(stale);
         state["stale_chosen_items"] = json!(stale_items);
         state["lyrics_offset"] = json!(self.lyrics_offset);
+        state["analyzing_beats"] = json!(self.analyzing_beats);
         state["tempo"] = self.tempo_json();
         state["melody"] = self.melody_json();
         state

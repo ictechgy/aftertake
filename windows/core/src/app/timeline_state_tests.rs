@@ -142,3 +142,74 @@ fn a_lane_says_where_its_fix_plays_and_what_it_changed() {
     let lanes = state(&model)["open_mark"]["lanes"].clone();
     assert_eq!(lanes.as_array().unwrap().len(), 1, "folded: only the lane the original is compared with");
 }
+
+#[test]
+fn analyze_beats_tracks_state_dedups_and_reloads_tempo() {
+    let d = make_project("analyze-beats");
+    let mut model = Model::new();
+    model.open(&d);
+    assert_eq!(state(&model)["analyzing_beats"], json!(false));
+
+    model.app.analyze_beats(false);
+    assert!(model.app.analyzing_beats());
+    assert_eq!(state(&model)["analyzing_beats"], json!(true));
+    model.app.analyze_beats(true); // dedup while running
+    let reqs = model.app.take_engine_requests();
+    assert_eq!(reqs.len(), 1);
+    match &reqs[0] {
+        super::EngineRequest::Beats { args } => {
+            assert_eq!(args[0], "beats");
+            assert_eq!(args[1], d.path().to_string_lossy());
+            assert_eq!(args.len(), 2);
+        }
+        other => panic!("unexpected request: {other:?}"),
+    }
+
+    // Helper to read status key from Text::Key
+    let status_key = |m: &Model| match m.app.status() {
+        Some(crate::model::text::Text::Key { key, .. }) => Some(*key),
+        _ => None,
+    };
+
+    // Success without bpm reports "박자를 찾지 못했어요" and clears flag.
+    model.app.beats_finished(true, false, "", &mut model.deck);
+    assert!(!model.app.analyzing_beats());
+    assert_eq!(status_key(&model), Some("박자를 찾지 못했어요"));
+
+    // Force run + success with tempo.json reloads BPM and bar count.
+    model.app.analyze_beats(true);
+    let reqs = model.app.take_engine_requests();
+    assert_eq!(reqs.len(), 1);
+    match &reqs[0] {
+        super::EngineRequest::Beats { args } => {
+            assert_eq!(args.len(), 3);
+            assert_eq!(args[2], "--force");
+        }
+        other => panic!("unexpected request: {other:?}"),
+    }
+    d.write("tempo.json", TEMPO);
+    model.app.beats_finished(true, false, "", &mut model.deck);
+    assert!(!model.app.analyzing_beats());
+    assert_eq!(state(&model)["tempo"]["bpm"], json!(120.0));
+    assert_eq!(status_key(&model), Some("박자 분석: %.0f BPM, 마디 %d개"));
+
+    // Cancelled and failed outcomes both clear flag.
+    model.app.analyze_beats(false);
+    let _ = model.app.take_engine_requests();
+    model.app.beats_finished(false, true, "", &mut model.deck);
+    assert!(!model.app.analyzing_beats());
+    assert_eq!(status_key(&model), Some("박자 분석을 취소했어요"));
+
+    model.app.analyze_beats(false);
+    let _ = model.app.take_engine_requests();
+    model.app.beats_finished(false, false, "", &mut model.deck);
+    assert!(!model.app.analyzing_beats());
+    assert_eq!(status_key(&model), Some("박자를 분석하지 못했어요"));
+
+    // Closing resets analyzing_beats.
+    model.app.analyze_beats(false);
+    let _ = model.app.take_engine_requests();
+    assert!(model.app.analyzing_beats());
+    model.app.close_project(&mut model.deck, false).unwrap();
+    assert!(!model.app.analyzing_beats());
+}

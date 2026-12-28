@@ -378,8 +378,10 @@ public sealed partial class MainWindow
         var sections = Sections(beat).ToArray();
         var panel = Column(6, Label(T("구간과 패턴"), 14, true));
         panel.Padding = new Thickness(14);
-        foreach (var section in sections)
+        for (int i = 0; i < sections.Length; i++)
         {
+            var section = sections[i];
+            int idx = i;
             string id = section["id"]?.GetValue<string>() ?? "", name = NameOf(section);
             var row = QuietButton("", () => _ = Safe(() => ShowBeatAsync(() => ChooseSection(id, 0))));
             row.Content = Across(6, (Label(name, 13, id == _beatSectionId), -1), (Label(T("%lld마디", BarsOf(section)), 12, color: "AfterTakeSubBrush"), 0));
@@ -388,9 +390,23 @@ public sealed partial class MainWindow
             row.MinHeight = 34;
             Named(row, $"{name} · {T("%lld마디", BarsOf(section))}");
             if (id == _beatSectionId) row.Background = Ui.Brush("AfterTakeSelectedBrush");
-            var remove = SymbolButton("\uE711", $"{T("구간 삭제")}: {name}", () => _ = BeatEditAsync(() => _core.BeatRemoveSection(id)));
+            var secMenu = new MenuFlyout();
+            var up = MenuItem(T("위로 이동"), () => ChangeSong(() => _core.BeatMoveSection(id, -1)));
+            up.IsEnabled = idx > 0;
+            var down = MenuItem(T("아래로 이동"), () => ChangeSong(() => _core.BeatMoveSection(id, 1)));
+            down.IsEnabled = idx < sections.Length - 1;
+            var dup = MenuItem(T("구간 복제"), () => ChangeSong(() => ChooseSection(_core.BeatDuplicateSection(id)["id"]?.GetValue<string>(), 0)));
+            dup.IsEnabled = sections.Length < 32;
+            var remove = MenuItem(T("구간 삭제"), () => ChangeSong(() => _core.BeatRemoveSection(id)));
             remove.IsEnabled = sections.Length > 1;
-            panel.Children.Add(Across(4, (row, -1), (remove, 0)));
+            secMenu.Items.Add(up);
+            secMenu.Items.Add(down);
+            secMenu.Items.Add(dup);
+            secMenu.Items.Add(new MenuFlyoutSeparator());
+            secMenu.Items.Add(remove);
+            var more = MenuButton("⋯", secMenu, quiet: true);
+            AutomationProperties.SetName(more, $"{T("구간 옮기기")}: {name}");
+            panel.Children.Add(Across(4, (row, -1), (more, 0)));
         }
         var menu = new MenuFlyout();
         foreach (string name in SectionNames)
@@ -430,13 +446,40 @@ public sealed partial class MainWindow
         var after = SymbolButton("\uE76C", T("%lld번째 마디", _beatBar + 2), () => _ = Safe(() => ShowBeatAsync(() => ChooseSection(sectionId, _beatBar + 1))));
         before.IsEnabled = _beatBar > 0;
         after.IsEnabled = _beatBar < bars - 1;
-        panel.Children.Add(Row(8, Label(NameOf(section), 18, true), before, bar, after));
+        var allSections = Sections(beat).ToArray();
+        int secIdx = Array.FindIndex(allSections, s => s["id"]?.GetValue<string>() == sectionId);
+        string nameNow = NameOf(section);
+        int nameOpened = _projectVersion;
+        var nameBox = new TextBox { Text = nameNow, Width = 140, MaxLength = 40, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(nameBox, T("구간 이름 바꾸기"));
+        void SaveName()
+        {
+            string typed = nameBox.Text.Trim();
+            if (typed.Length == 0) { nameBox.Text = nameNow; return; }
+            if (typed == nameNow || nameOpened != _projectVersion) return;
+            nameNow = typed;
+            _ = BeatEditAsync(() => _core.BeatSetSection(sectionId, name: typed));
+        }
+        nameBox.LostFocus += (_, _) => SaveName();
+        nameBox.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; SaveName(); } };
+        var barsBox = Number(T("마디 수 바꾸기"), 1, 64, 1, bars, v => _core.BeatSetSection(sectionId, bars: (long)Math.Round(v)));
+        var moveUp = SymbolButton("\uE74A", T("위로 이동"), () => _ = BeatEditAsync(() => _core.BeatMoveSection(sectionId, -1)));
+        moveUp.IsEnabled = secIdx > 0;
+        var moveDown = SymbolButton("\uE74B", T("아래로 이동"), () => _ = BeatEditAsync(() => _core.BeatMoveSection(sectionId, 1)));
+        moveDown.IsEnabled = secIdx >= 0 && secIdx < allSections.Length - 1;
+        var duplicate = SymbolButton("\uE8C8", T("구간 복제"), () => _ = BeatEditAsync(() => ChooseSection(_core.BeatDuplicateSection(sectionId)["id"]?.GetValue<string>(), 0)));
+        duplicate.IsEnabled = allSections.Length < 32;
+        panel.Children.Add(Horizontal(Row(8, nameBox, Field(T("마디"), barsBox), moveUp, moveDown, duplicate, before, bar, after)));
 
         int patternBars = Math.Clamp((int)(section["pattern"]?["bars"]?.GetValue<double>() ?? 1), 1, 4);
+        int[] patternChoices = [1, 2, 4];
+        int pIdx = Math.Max(0, Array.IndexOf(patternChoices, patternBars));
+        var patternBox = Choice(T("패턴 길이 바꾸기"), [T("1마디"), T("2마디"), T("4마디")], pIdx,
+            idx => _ = BeatEditAsync(() => _core.BeatSetSection(sectionId, patternBars: patternChoices[idx])));
         var presets = new MenuFlyout();
         foreach (string preset in DrumPresets)
             presets.Items.Add(MenuItem(PresetName(preset), () => ChangeSong(() => _core.BeatApplyDrumPreset(sectionId, preset))));
-        panel.Children.Add(Row(10, Label(T("드럼"), 14, true), Label(T("%lld마디 반복", patternBars), 12, color: "AfterTakeSubBrush"), MenuButton(T("드럼 바꾸기"), presets)));
+        panel.Children.Add(Row(10, Label(T("드럼"), 14, true), patternBox, MenuButton(T("드럼 바꾸기"), presets)));
         panel.Children.Add(DrumGrid(beat, section, sectionId, _beatBar % patternBars));
 
         var chords = (section["chords"] as JsonArray)?.Select(c => c?.GetValue<string>()).ToArray() ?? [];

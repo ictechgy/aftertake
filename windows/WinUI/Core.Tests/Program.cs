@@ -781,6 +781,24 @@ internal static partial class Program
                 Check(core.RetakeGetState()["active"]?.GetValue<bool>() == false, "RetakeGetState confirms closed");
 
                 JsonObject song = core.GetAppState();
+                Check(song["analyzing_beats"]?.GetValue<bool>() == false, "GetAppState exposes analyzing_beats");
+                double beforeOffset = song["lyrics_offset"]?.GetValue<double>() ?? 0;
+                double nudged = core.NudgeLyrics(-0.01);
+                Check(Math.Abs(nudged - (beforeOffset - 0.01)) < 1e-6, "NudgeLyrics updates lyrics_offset");
+                core.ResetLyricsOffset();
+                Check(Math.Abs((core.GetAppState()["lyrics_offset"]?.GetValue<double>() ?? 1)) < 1e-6, "ResetLyricsOffset clears lyrics_offset");
+
+                JsonObject origMark = song["marks"]!.AsArray().OfType<JsonObject>().First(x => x["id"]!.GetValue<string>() == simId);
+                double origStart = origMark["start"]!.GetValue<double>(), origEnd = origMark["end"]!.GetValue<double>();
+                core.BeginMarkDrag(simId);
+                core.SetMarkTiming(simId, origStart + 0.02, origEnd + 0.03);
+                core.SetMarkTiming(simId, origStart + 0.05, origEnd + 0.06);
+                core.EndMarkDrag(simId);
+                Check(core.Undo(), "single Undo reverts entire BeginMarkDrag..SetMarkTiming..EndMarkDrag sequence");
+                JsonObject revertedMark = core.GetAppState()["marks"]!.AsArray().OfType<JsonObject>().First(x => x["id"]!.GetValue<string>() == simId);
+                Check(Math.Abs(revertedMark["start"]!.GetValue<double>() - origStart) < 1e-6
+                      && Math.Abs(revertedMark["end"]!.GetValue<double>() - origEnd) < 1e-6, "mark timing returns to original span in one undo step");
+
                 string[] noteKeys = (song["note_keys"] as JsonArray)?.Select(k => k!.GetValue<string>()).ToArray() ?? [];
                 core.SetNoteWords(noteKeys.Where(k => !k.Contains('%')).ToDictionary(k => k, k => "word"));
                 Check(noteKeys.Length > 0 && core.GetAppState()["note_keys"] is JsonArray, "an open song says which memo words it writes, and takes them in another language");
@@ -846,6 +864,23 @@ internal static partial class Program
             Check(core.BeatUndo() && core.GetBeatState()["beat"]?["mixer"]?["kick"] is null, "Beat undo restores a mixer edit");
             Check(core.BeatRedo() && core.GetBeatState()["beat"]?["mixer"]?["kick"]?["mute"]?.GetValue<bool>() == true, "Beat redo reapplies a mixer edit");
             string second = core.BeatAddSection("Second", 4)["id"]!.GetValue<string>();
+            core.BeatSetSection(second, name: "Chorus", bars: 6, patternBars: 2);
+            JsonObject secondObj = (core.GetBeatState()["beat"]!["sections"] as JsonArray)!.OfType<JsonObject>().First(s => s["id"]?.GetValue<string>() == second);
+            Check(secondObj["name"]?.GetValue<string>() == "Chorus"
+                  && secondObj["bars"]?.GetValue<int>() == 6
+                  && secondObj["pattern"]?["bars"]?.GetValue<int>() == 2,
+                  "BeatSetSection updates name, bars, and pattern_bars");
+            string dupSec = core.BeatDuplicateSection(second)["id"]!.GetValue<string>();
+            Check(dupSec != second, "BeatDuplicateSection returns a fresh section id");
+            core.BeatMoveSection(dupSec, -1);
+            var orderAfterUp = (core.GetBeatState()["beat"]!["sections"] as JsonArray)!.OfType<JsonObject>().Select(s => s["id"]!.GetValue<string>()).ToArray();
+            int dupPos = Array.IndexOf(orderAfterUp, dupSec);
+            Check(dupPos >= 0 && dupPos < Array.IndexOf(orderAfterUp, second), "BeatMoveSection(-1) moves section earlier");
+            Check(core.BeatUndo(), "Beat undo reverts BeatMoveSection");
+            var orderAfterUndo = (core.GetBeatState()["beat"]!["sections"] as JsonArray)!.OfType<JsonObject>().Select(s => s["id"]!.GetValue<string>()).ToArray();
+            Check(Array.IndexOf(orderAfterUndo, dupSec) > Array.IndexOf(orderAfterUndo, second), "undo restores section order");
+            Check(core.BeatRedo(), "Beat redo reapplies BeatMoveSection");
+            core.BeatMoveSection(dupSec, 1);
             string lead = core.BeatAddInstrument("Lead", "lead")["id"]!.GetValue<string>();
             core.BeatSetMidiNote("clip-new", lead, "note-1", 60, 3, 2, startBar: 5);
             JsonNode Clip() => core.GetBeatState()["beat"]!["clips"]!.AsArray().Single(c => c!["id"]!.GetValue<string>() == "clip-new")!;

@@ -136,6 +136,8 @@ pub enum EngineRequest {
     Render { mark_id: String, args: Vec<String> },
     /// `checkup <project>`: 곡 점검.
     Checkup { args: Vec<String> },
+    /// `beats <project> [--force]`: 박자·마디 분석 (`tempo.json`).
+    Beats { args: Vec<String> },
     /// `similar <project> <mark>`: 비슷한 곳 찾기.
     Similar { mark_id: String, args: Vec<String> },
     /// `donors <project> <mark>`: 다른 반복 찾기.
@@ -275,6 +277,7 @@ pub struct SongApp {
     pub(crate) render_again: Vec<String>,
     pub(crate) render_after_stop: BTreeSet<String>,
     pub(crate) checking_up: bool,
+    pub(crate) analyzing_beats: bool,
     pub(crate) searching_mark_id: Option<String>,
     pub(crate) searching_donors_mark_id: Option<String>,
     pub(crate) last_accepted_all: Vec<String>,
@@ -403,6 +406,7 @@ impl SongApp {
             render_again: Vec::new(),
             render_after_stop: BTreeSet::new(),
             checking_up: false,
+            analyzing_beats: false,
             searching_mark_id: None,
             searching_donors_mark_id: None,
             last_accepted_all: Vec::new(),
@@ -663,6 +667,7 @@ impl SongApp {
         self.donor_searches.clear();
         self.dismissed_suggestions.clear();
         self.checking_up = false;
+        self.analyzing_beats = false;
         self.searching_mark_id = None;
         self.searching_donors_mark_id = None;
         self.last_accepted_all.clear();

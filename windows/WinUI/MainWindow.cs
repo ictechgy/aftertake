@@ -99,6 +99,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private long? _checkupJobId;
     private int _checkupJobProjectVersion;
     private int _checkupRunSerial;
+    private long? _beatsJobId;
+    private int _beatsJobProjectVersion;
     private DispatcherQueueTimer? _checkupDismissTimer;
     private long? _stemsJobId;
     private int _stemsJobProjectVersion;
@@ -156,6 +158,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _checkupJobId = null;
             UpdateCheckupHud();
         }
+        if (_beatsJobId == jobId)
+            _beatsJobId = null;
     }
 
     private void CancelStemsJob()
@@ -260,6 +264,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _pendingCheckupResult = false;
             _checkupResultEpoch++;
             _checkupJobId = null;
+            _beatsJobId = null;
             _stemsJobId = null;
             _stemsDismissedJobId = null;
             _stemsCancelling = false;
@@ -407,6 +412,11 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 }
                 else { _manualCheckupState = ManualCheckupState.None; UpdateCheckupHud(); }
             }
+            if (ev["app"]?.GetValue<string>() == "beats" || (_beatsJobId is long bid && job == bid && _beatsJobProjectVersion == _projectVersion))
+            {
+                _beatsJobId = null;
+                if (_projectDir is not null && !IsBeatProject) _songFilesDue.Add("tempo.json");
+            }
             if (_stemsJobId is long sid && job == sid)
             {
                 _stemsJobId = null;
@@ -544,6 +554,50 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     }
 
     void IWorkbench.HearAllStems() => _ = Safe(() => ChangeSong(() => _core.SetStemMix([], [])));
+    Task IWorkbench.NudgeLyricsAsync(double delta) => NudgeLyricsAsync(delta);
+    Task IWorkbench.ResetLyricsOffsetAsync() => ResetLyricsOffsetAsync();
+    Task IWorkbench.ImportFileAsync() => ImportFileAsync();
+    Task IWorkbench.CreateBeatAsync() => CreateBeatAsync();
+    Task IWorkbench.PickProjectAsync() => PickProjectAsync();
+    void IWorkbench.ToggleBeatLoop()
+    {
+        if (IsBeatProject) _ = Safe(() => ShowBeatAsync(() => _beatLooping = !_beatLooping));
+    }
+
+    private Task NudgeLyricsAsync(double delta)
+    {
+        if (_viewKind != WorkbenchView.Song || _projectDir is null) return Task.CompletedTask;
+        return ChangeSong(() => _core.NudgeLyrics(delta));
+    }
+
+    private Task ResetLyricsOffsetAsync()
+    {
+        if (_viewKind != WorkbenchView.Song || _projectDir is null) return Task.CompletedTask;
+        return ChangeSong(() => _core.ResetLyricsOffset());
+    }
+
+    private async Task AnalyzeBeatsAsync(bool force = false)
+    {
+        if (_viewKind != WorkbenchView.Song || _projectDir is null || _state?["analyzing_beats"]?.GetValue<bool>() == true || _jobs.Busy)
+            return;
+        _jobs.Begin(Strings.T("박자·마디 분석 중…"));
+        try
+        {
+            JsonObject reply = _core.AnalyzeBeats(force);
+            long? job = EngineJobs.JobOf(reply);
+            _beatsJobId = job;
+            _beatsJobProjectVersion = _projectVersion;
+            _jobs.Track(job);
+        }
+        catch (Exception)
+        {
+            _beatsJobId = null;
+            _jobs.Finished(new JsonObject { ["ok"] = false }, out _);
+            throw;
+        }
+        UpdateFooter();
+        await RefreshStateAsync();
+    }
 
     private async Task ToggleDetailStageAsync()
     {

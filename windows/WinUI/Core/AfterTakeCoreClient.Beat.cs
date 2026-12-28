@@ -45,6 +45,8 @@ public sealed partial class AfterTakeCoreClient
     public JsonObject BeatAddSection(string? name = null, long? bars = null, string? preset = null) =>
         Command(new { type = "BeatAddSection", name, bars, preset });
     public JsonObject BeatRemoveSection(string id) => Command(new { type = "BeatRemoveSection", id });
+    public JsonObject BeatDuplicateSection(string id) => Command(new { type = "BeatDuplicateSection", id });
+    public JsonObject BeatMoveSection(string id, int delta) => Command(new { type = "BeatMoveSection", id, delta });
     internal static string?[] WithChord(string?[] chords, int bar, string value)
     {
         var result = new string?[Math.Max(chords.Length, bar + 1)];

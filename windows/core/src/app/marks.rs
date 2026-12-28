@@ -760,14 +760,25 @@ impl SongApp {
         if target_end < target_start {
             std::mem::swap(&mut target_start, &mut target_end);
         }
-        target_start = target_start.max(0.0);
-        target_end = target_end.max(target_start);
+        let dragging = expected.is_none() && self.mark_drag_start.contains_key(id);
+        let d = self.duration();
+        if dragging && d > 0.0 {
+            target_start = target_start.clamp(0.0, d);
+            target_end = target_end.clamp(target_start, d);
+        } else {
+            target_start = target_start.max(0.0);
+            target_end = target_end.max(target_start);
+        }
         self.update_mark(id, |m| {
-            m.start = start;
-            m.end = end;
+            m.start = target_start;
+            m.end = target_end;
         });
         self.push_mark_to_deck(deck);
         self.apply_band(deck);
+        if dragging {
+            // Inside BeginMarkDrag..EndMarkDrag, EndMarkDrag records one undo step for the whole drag.
+            return;
+        }
         if self.mark_external_epoch(id) != epoch_before || id_counts(&self.marks).get(id) != Some(&1) {
             return;
         }
@@ -2571,6 +2582,47 @@ impl SongApp {
         } else {
             let last = output.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
             self.say(if last.is_empty() { Text::key("점검 실패") } else { Text::plain(last) });
+        }
+    }
+
+    pub fn analyzing_beats(&self) -> bool {
+        self.analyzing_beats
+    }
+
+    /// 박자·마디 분석: asks for the engine's `beats` command (`tempo.json`).
+    pub fn analyze_beats(&mut self, force: bool) {
+        if self.analyzing_beats {
+            return;
+        }
+        let Some(root) = self.root.clone() else { return };
+        self.analyzing_beats = true;
+        self.say_key("박자·마디 분석 중…");
+        let mut args = vec!["beats".into(), root.to_string_lossy().into_owned()];
+        if force {
+            args.push("--force".into());
+        }
+        self.engine_requests.push(EngineRequest::Beats { args });
+    }
+
+    /// Beat/bar analysis ended (`cancelled` when the person stopped it).
+    pub fn beats_finished(&mut self, ok: bool, cancelled: bool, output: &str, deck: &mut dyn Deck) {
+        self.analyzing_beats = false;
+        self.reload("tempo.json", deck);
+        if cancelled {
+            self.say_key("박자 분석을 취소했어요");
+        } else if ok {
+            if let Some(bpm) = self.tempo.as_ref().and_then(|t| t.bpm) {
+                let bars = self.tempo.as_ref().and_then(|t| t.bars.as_ref()).map_or(0, Vec::len);
+                self.say(Text::with(
+                    "박자 분석: %.0f BPM, 마디 %d개",
+                    vec![Arg::Float(bpm), Arg::Int(bars as i64)],
+                ));
+            } else {
+                self.say_key("박자를 찾지 못했어요");
+            }
+        } else {
+            let last = output.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+            self.say(if last.is_empty() { Text::key("박자를 분석하지 못했어요") } else { Text::plain(last) });
         }
     }
 
