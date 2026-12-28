@@ -608,4 +608,19 @@ T: "dict[str, tuple[str, str, str]]" = {
         "短くすると消える小節から始まる MIDI クリップにノートがあるため小節数を減らせません。ピアノロールでそのクリップのノートをすべて消してからもう一度お試しください（空のクリップは自動で整理されます）。",
         "要缩短的小节中开始的 MIDI 片段仍包含音符，无法减少小节数。请在钢琴卷帘中清除这些片段的全部音符后重试（空片段会自动清理）。",
     ),
+    "NVIDIA GPU가 감지되었어요. 재설치하면 CUDA 가속을 쓸 수 있어요.": (
+        "NVIDIA GPU detected. Reinstall to enable CUDA acceleration.",
+        "NVIDIA GPU が検出されました。再インストールすると CUDA 高速化を利用できます。",
+        "检测到 NVIDIA GPU。重新安装即可启用 CUDA 加速。",
+    ),
+    "NVIDIA GPU(%@)가 감지되었어요. 재설치하면 CUDA 가속을 쓸 수 있어요.": (
+        "NVIDIA GPU (%@) detected. Reinstall to enable CUDA acceleration.",
+        "NVIDIA GPU（%@）が検出されました。再インストールすると CUDA 高速化を利用できます。",
+        "检测到 NVIDIA GPU（%@）。重新安装即可启用 CUDA 加速。",
+    ),
+    "CUDA 재설치…": (
+        "Reinstall with CUDA…",
+        "CUDA で再インストール…",
+        "使用 CUDA 重新安装…",
+    ),
 }

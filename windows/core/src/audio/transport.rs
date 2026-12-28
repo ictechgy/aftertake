@@ -39,6 +39,39 @@ pub struct Transport {
     seeking_with_loop: bool,
 }
 
+/// Comparison loudness window: short loops (< `EASY_LOOP` = 3.0 s) expand centered to 3.0 s clamped to song
+/// bounds so a short edit does not skew loudness-match gain; longer loops and the no-loop ±2 s fallback stay.
+pub fn loudness_reference_range(loop_range: Option<(f64, f64)>, cursor: f64, duration: f64) -> (f64, f64) {
+    let win = EASY_LOOP;
+    let Some((lo, hi)) = loop_range else {
+        let a = (cursor - 2.0).max(0.0);
+        let b = if duration > 0.0 { (cursor + 2.0).min(duration) } else { cursor + 2.0 };
+        return (a, b.max(a));
+    };
+    if hi - lo >= win {
+        return (lo, hi);
+    }
+    let mid = (lo + hi) * 0.5;
+    if duration > 0.0 {
+        if duration <= win {
+            return (0.0, duration);
+        }
+        let mut a = mid - win * 0.5;
+        let mut b = mid + win * 0.5;
+        if a < 0.0 {
+            b = (b - a).min(duration);
+            a = 0.0;
+        }
+        if b > duration {
+            a = (a - (b - duration)).max(0.0);
+            b = duration;
+        }
+        return (a, b);
+    }
+    let a = (mid - win * 0.5).max(0.0);
+    (a, a + win)
+}
+
 impl Transport {
     pub fn new(player: Arc<Player>, duration: f64) -> Transport {
         Transport {
@@ -290,7 +323,8 @@ impl Transport {
     pub fn compute_gains(&self) -> [f32; SLOT_COUNT] {
         let mut gains = [1.0f32; SLOT_COUNT];
         let Some(orig) = self.player.source(0).filter(|_| self.loudness_match) else { return gains };
-        let (lo, hi) = self.loop_range().unwrap_or(((self.cursor - 2.0).max(0.0), self.cursor + 2.0));
+        let song_dur = self.duration.max(orig.duration());
+        let (lo, hi) = loudness_reference_range(self.loop_range(), self.cursor, song_dur);
         let (a, b) = ((lo * orig.sample_rate()) as i64, (hi * orig.sample_rate()) as i64);
         let ro = orig.rms(a, b);
         for (slot, gain) in gains.iter_mut().enumerate().skip(1) {

@@ -40,7 +40,10 @@ public sealed record ManagedStemRunnerStatus(
     IReadOnlyList<string> DefaultArgs,
     long InstalledBytes,
     string? InstalledAt,
-    string? SystemExecutable)
+    string? SystemExecutable,
+    string? Accelerator = null,
+    string? AvailableAccelerator = null,
+    string? GpuName = null)
 {
     public bool IsRestricted =>
         NonCommercialOnly || string.Equals(LicenseTier, "author_restricted", StringComparison.OrdinalIgnoreCase);
@@ -50,6 +53,13 @@ public sealed record ManagedStemRunnerStatus(
         || string.Equals(Entrypoint, "deformer-separate", StringComparison.OrdinalIgnoreCase);
 
     public long InstalledSizeMb => InstalledBytes / (1024 * 1024);
+
+    public bool UsesCuda => string.Equals(Accelerator, "cuda", StringComparison.OrdinalIgnoreCase);
+
+    public bool CanUpgradeToCuda =>
+        Installed
+        && !UsesCuda
+        && string.Equals(AvailableAccelerator, "cuda", StringComparison.OrdinalIgnoreCase);
 }
 
 public static class ManagedRunnerLogic
@@ -128,7 +138,10 @@ public static class ManagedRunnerLogic
                 DefaultArgs: args,
                 InstalledBytes: Long(obj, "installed_bytes"),
                 InstalledAt: OptStr(obj, "installed_at"),
-                SystemExecutable: OptStr(obj, "system_executable")));
+                SystemExecutable: OptStr(obj, "system_executable"),
+                Accelerator: OptStr(obj, "accelerator"),
+                AvailableAccelerator: OptStr(obj, "available_accelerator"),
+                GpuName: OptStr(obj, "gpu_name")));
         }
         return list;
     }

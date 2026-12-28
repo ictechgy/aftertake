@@ -722,6 +722,76 @@ def apple_silicon(platform: str | None = None, machine: str | None = None) -> bo
     return platform == "darwin" and machine.lower() in ("arm64", "aarch64")
 
 
+def detect_nvidia_gpu(platform: str | None = None, env=None, runner=None) -> dict[str, object] | None:
+    """Return ``{"name", "driver_version", "memory_mb"}`` for the first NVIDIA GPU on Windows, or ``None``.
+
+    Probes ``nvidia-smi`` without a shell and with a short timeout so CPU-only systems fail fast.
+    Pass ``platform="win32"`` and ``runner=...`` in tests to verify parsing on macOS.
+    """
+    plat, environ, _ = _where(platform, env, Path.home())
+    if plat != "win32":
+        return None
+    if runner is None:
+        exe = shutil.which("nvidia-smi")
+        if not exe:
+            sysroot = environ.get("SystemRoot") or environ.get("WINDIR") or r"C:\Windows"
+            cand = Path(sysroot) / "System32" / "nvidia-smi.exe"
+            if _os_is_regular_file(cand):
+                exe = str(cand)
+        if not exe:
+            return None
+        run_fn = run
+    else:
+        exe = "nvidia-smi"
+        run_fn = runner
+    try:
+        res = run_fn(
+            [exe, "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if getattr(res, "returncode", 1) != 0:
+        return None
+    for raw in (getattr(res, "stdout", "") or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 3:
+            name = ", ".join(parts[:-2]).strip()
+            driver = parts[-2] or None
+            mem_raw = parts[-1]
+        elif len(parts) == 2:
+            name = parts[0]
+            driver = parts[1] or None
+            mem_raw = ""
+        else:
+            name = parts[0]
+            driver = None
+            mem_raw = ""
+        if not name:
+            continue
+        memory_mb: int | None = None
+        if mem_raw:
+            try:
+                memory_mb = int(float(mem_raw))
+            except ValueError:
+                memory_mb = None
+        return {"name": name, "driver_version": driver, "memory_mb": memory_mb}
+    return None
+
+
+def _os_is_regular_file(path: Path) -> bool:
+    try:
+        return not is_link(path) and path.is_file()
+    except OSError:
+        return False
+
+
 def shared_lib_suffix(platform: str | None = None) -> str:
     platform = sys.platform if platform is None else platform
     return ".dll" if platform == "win32" else ".dylib" if platform == "darwin" else ".so"

@@ -504,6 +504,7 @@ def master_diagnostics(y: np.ndarray, sr: int, after: dict | None = None) -> dic
     chunk_n = 262_144
     sample_peak = 0.0
     peak_4x = 0.0
+    peak_4x_idx = 0
     sum_sq = 0.0
     sum_ch = np.zeros(ch, dtype=np.float64)
     clip_runs = 0
@@ -512,9 +513,14 @@ def master_diagnostics(y: np.ndarray, sr: int, after: dict | None = None) -> dic
     for i0 in range(0, n, chunk_n):
         i1 = min(n, i0 + chunk_n)
         blk = np.asarray(arr[i0:i1], dtype=np.float64)
-        blk_peak = float(np.abs(blk).max())
+        blk_abs = np.abs(blk)
+        blk_frame_max = blk_abs.max(axis=1)
+        blk_max_rel = int(np.argmax(blk_frame_max))
+        blk_peak = float(blk_frame_max[blk_max_rel])
         sample_peak = max(sample_peak, blk_peak)
-        peak_4x = max(peak_4x, blk_peak)
+        if blk_peak > peak_4x:
+            peak_4x = blk_peak
+            peak_4x_idx = i0 + blk_max_rel
         sum_sq += float(np.sum(blk * blk))
         sum_ch += np.sum(blk, axis=0)
 
@@ -526,8 +532,12 @@ def master_diagnostics(y: np.ndarray, sr: int, after: dict | None = None) -> dic
             win = np.pad(win, ((edge_l, edge_r), (0, 0)), mode="edge")
         for h in _SUBFILTERS_4X:
             for c in range(ch):
-                interp = np.convolve(win[:, c], h, mode="valid")
-                peak_4x = max(peak_4x, float(np.abs(interp).max()))
+                interp = np.abs(np.convolve(win[:, c], h, mode="valid"))
+                rel_idx = int(np.argmax(interp))
+                cand_pk = float(interp[rel_idx])
+                if cand_pk > peak_4x:
+                    peak_4x = cand_pk
+                    peak_4x_idx = i0 + rel_idx
 
         for c in range(ch):
             hot = np.abs(blk[:, c]) >= 0.999
@@ -603,8 +613,10 @@ def master_diagnostics(y: np.ndarray, sr: int, after: dict | None = None) -> dic
 
     dc = float(np.max(np.abs(sum_ch / n)))
     dc_offset_db = round(float(20.0 * np.log10(dc)), 1) if dc > 1e-9 else None
+    peak_time_s = round(peak_4x_idx / sr, 3) if (peak_4x > 1e-12 and sr > 0) else None
     return {
         "true_peak_4x_db": tp4,
+        "peak_time_s": peak_time_s,
         "crest_db": crest_db,
         "plr_db": plr_db,
         "low_corr": low_corr,

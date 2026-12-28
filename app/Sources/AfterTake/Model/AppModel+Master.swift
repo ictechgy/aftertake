@@ -119,6 +119,36 @@ extension AppModel {
         if !isPlaying { togglePlay() }
     }
 
+    /// Hear the 완성본 looping briefly around a specific diagnostic timestamp (max GR or peak-stopped spot).
+    func listenMaster(around time: Double) {
+        guard time.isFinite else { return }
+        guard master != nil else { return }
+        guard loadedSlots.contains(Player.masterSlot) else { status = String(localized: "완성본을 읽는 중이에요"); return }
+        if bandSolo { bandSolo = false; applyBand() }
+        codecPartner = nil
+        let end = max(player?.source(Player.masterSlot)?.duration ?? 0, duration)
+        let target = max(0, end > 0 ? min(time, end) : time)
+        let lo = max(0, target - 1.0)
+        let hi = end > 0 ? min(end, target + 1.0) : target + 1.0
+        let loop: ClosedRange<Double>? = (hi - lo > 0.02) ? (lo...hi) : nil
+        markFocused = false
+        if let loop {
+            selection = loop
+            selectionBand = nil
+        } else if looping {
+            looping = false
+        }
+        cursor = lo
+        reveal(target)
+        hearingRemoved = false
+        moving(.to(lo, loop: loop)) { setActive(Player.masterSlot) }
+        if loop != nil {
+            if !looping { looping = true }
+            selectionChanged()
+        }
+        playIfStopped()
+    }
+
     /// Put the chosen fixes together with the song pass and loudness (engine `master`). The marks and settings
     /// are written first; a card fix still being made has to finish (its file is what goes in).
     /// `allowStale`: the user chose to keep card fixes made before their marker moved or changed as they are

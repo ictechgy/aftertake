@@ -877,6 +877,10 @@ impl SongApp {
     }
 
     pub fn listen_master(&mut self, deck: &mut dyn Deck) {
+        self.listen_master_around(None, deck);
+    }
+
+    pub fn listen_master_around(&mut self, around: Option<(f64, f64)>, deck: &mut dyn Deck) {
         if self.master.is_none() {
             return;
         }
@@ -889,6 +893,29 @@ impl SongApp {
             self.apply_band(deck);
         }
         self.codec_partner = None;
+        if let Some((a, b)) = around.filter(|(a, b)| a.is_finite() && b.is_finite()) {
+            self.mark_focused = false;
+            let dur = self.duration();
+            let (lo_raw, hi_raw) = (a.min(b), a.max(b));
+            let (lo_exp, hi_exp) = if hi_raw - lo_raw <= 0.02 {
+                ((lo_raw - 1.0).max(0.0), hi_raw + 1.0)
+            } else {
+                (lo_raw.max(0.0), hi_raw)
+            };
+            let lo = lo_exp.max(0.0);
+            let hi = if dur > 0.0 { hi_exp.min(dur).max(lo) } else { hi_exp.max(lo) };
+            if hi - lo > 0.02 {
+                self.selection = Some((lo, hi));
+                self.selection_band = None;
+                deck.set_selection(Some((lo, hi)));
+                deck.seek(lo);
+                deck.set_looping(true);
+            } else {
+                deck.set_looping(false);
+                deck.seek(lo);
+            }
+        }
+        self.hearing_removed = false;
         self.set_active(MASTER_SLOT, deck);
         self.play_if_stopped(deck);
     }

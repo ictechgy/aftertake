@@ -1494,3 +1494,113 @@ def test_disk_full_recognizes_windows_winerror_and_isolated_uv_cache(
     env = installer._clean_installer_env()
     assert Path(env["UV_CACHE_DIR"]) == runner_root.parent / "tools" / "uv-cache"
     assert Path(env["UV_PYTHON_INSTALL_DIR"]) == runner_root.parent / "tools" / "python"
+
+
+def test_cuda_accelerator_flags_specs_and_cpu_to_cuda_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+
+    gpu_info = {"name": "NVIDIA GeForce RTX 4070", "driver_version": "566.14", "memory_mb": 12288}
+    assert installer.runner_accelerator_info(platform="win32", env={}, gpu_detector=lambda: gpu_info) == {
+        "accelerator": "cuda",
+        "cuda_tag": "cu128",
+        "gpu_name": "NVIDIA GeForce RTX 4070",
+    }
+    assert installer.runner_accelerator_info(platform="win32", env={"AFTERTAKE_RUNNER_DEVICE": "cpu"}, gpu_detector=lambda: gpu_info) == {
+        "accelerator": "cpu",
+        "cuda_tag": None,
+        "gpu_name": None,
+    }
+    assert installer.runner_accelerator_info(platform="win32", env={"AFTERTAKE_RUNNER_DEVICE": "cuda"}, gpu_detector=lambda: None) == {
+        "accelerator": "cuda",
+        "cuda_tag": "cu128",
+        "gpu_name": None,
+    }
+    assert installer.runner_accelerator_info(platform="win32", env={}, gpu_detector=lambda: None) == {
+        "accelerator": "cpu",
+        "cuda_tag": None,
+        "gpu_name": None,
+    }
+
+    flags = installer._uv_torch_flags({"accelerator": "cuda", "cuda_tag": "cu128"})
+    assert flags == [
+        "--torch-backend", "cu128",
+        "--exclude-newer-package", "torch=false",
+        "--exclude-newer-package", "torchaudio=false",
+        "--exclude-newer-package", "torchvision=false",
+    ]
+    assert installer._uv_torch_flags({"accelerator": "cpu"}) == []
+
+    sep_spec = installer._spec("audio-separator")
+    assert installer._runner_pypi_spec(sep_spec, {"accelerator": "cuda"}) == f"audio-separator[gpu]=={installer.AUDIO_SEPARATOR_VERSION}"
+    assert installer._runner_pypi_spec(sep_spec, {"accelerator": "cpu"}) == f"audio-separator[cpu]=={installer.AUDIO_SEPARATOR_VERSION}"
+
+    monkeypatch.setenv("UV_TORCH_BACKEND", "cpu")
+    clean_env = installer._clean_installer_env()
+    assert "UV_TORCH_BACKEND" not in clean_env
+
+    # First install on CPU, then upgrade to CUDA: venv must rebuild with cu128 flags + [gpu] extra.
+    recorded_cmds: list[list[str]] = []
+    real_run = installer._run_streaming
+
+    def _spy_run(argv, **kwargs):
+        recorded_cmds.append(list(argv))
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(installer, "_run_streaming", _spy_run)
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
+    cpu_res = installer.install_managed_runner("audio-separator", accept_terms=True)
+    assert cpu_res["receipt"]["accelerator"] == "cpu"
+    assert cpu_res["receipt"]["package_spec"].startswith("audio-separator[cpu]==")
+
+    recorded_cmds.clear()
+    monkeypatch.setattr(
+        installer,
+        "runner_accelerator_info",
+        lambda: {"accelerator": "cuda", "cuda_tag": "cu128", "gpu_name": "RTX 4070"},
+    )
+    listed = {r["id"]: r for r in installer.list_managed_runners()}
+    assert listed["audio-separator"]["accelerator"] == "cpu"
+    assert listed["audio-separator"]["available_accelerator"] == "cuda"
+    assert listed["audio-separator"]["gpu_name"] == "RTX 4070"
+    assert listed["audio-separator"]["approx_size_mb"] == 4400
+
+    cuda_res = installer.install_managed_runner("audio-separator", accept_terms=True)
+    assert cuda_res["receipt"]["accelerator"] == "cuda"
+    assert cuda_res["receipt"]["cuda_tag"] == "cu128"
+    assert cuda_res["receipt"]["gpu_name"] == "RTX 4070"
+    assert cuda_res["receipt"]["package_spec"] == f"audio-separator[gpu]=={installer.AUDIO_SEPARATOR_VERSION}"
+    assert any("venv" in cmd and "--clear" in cmd for cmd in recorded_cmds)
+    pip_cmd = next(cmd for cmd in recorded_cmds if "pip" in cmd and "install" in cmd)
+    assert "--torch-backend" in pip_cmd and "cu128" in pip_cmd
+    assert "torch=false" in pip_cmd and "torchaudio=false" in pip_cmd and "torchvision=false" in pip_cmd
+    assert f"audio-separator[gpu]=={installer.AUDIO_SEPARATOR_VERSION}" in pip_cmd
+
+    # Shared-venv sibling receipt syncs accelerator fields on rebuild.
+    sib_path = installer._receipt_path("deformer-s")
+    installer.write_json(sib_path, {
+        "schema_version": 1, "id": "deformer-s", "venv_group": "audio-separator",
+        "accelerator": "cpu", "cuda_tag": None, "gpu_name": None,
+    })
+    monkeypatch.setattr(
+        installer,
+        "runner_accelerator_info",
+        lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None},
+    )
+    installer.install_managed_runner("audio-separator", accept_terms=True)
+    sib_after = installer.read_json(sib_path)
+    assert sib_after["accelerator"] == "cpu"
+    assert sib_after["cuda_tag"] is None
+    monkeypatch.setattr(
+        installer,
+        "runner_accelerator_info",
+        lambda: {"accelerator": "cuda", "cuda_tag": "cu128", "gpu_name": "RTX 4070"},
+    )
+    installer.install_managed_runner("audio-separator", accept_terms=True)
+    sib_cuda = installer.read_json(sib_path)
+    assert sib_cuda["accelerator"] == "cuda"
+    assert sib_cuda["cuda_tag"] == "cu128"
+    assert sib_cuda["gpu_name"] == "RTX 4070"
+    sib_path.unlink()

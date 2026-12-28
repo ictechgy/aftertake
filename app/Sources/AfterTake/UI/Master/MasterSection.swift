@@ -296,11 +296,44 @@ struct MasterSection: View {
                         .foregroundStyle(Color(Theme.sub))
                         .fixedSize(horizontal: false, vertical: true)
                 } else if peakStopped {
-                    Text(String(format: String(localized: "피크가 %@에 닿아 %@에서 멈췄어요. 리미터는 쓰지 않아요."),
-                                Self.tp(m.loudness.ceiling), Self.lufs(m.loudness.after.i)))
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color(Theme.sub))
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(String(format: String(localized: "피크가 %@에 닿아 %@에서 멈췄어요. 리미터는 쓰지 않아요."),
+                                    Self.tp(m.loudness.ceiling), Self.lufs(m.loudness.after.i)))
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let pt = m.diagnostics?.peak_time_s, pt.isFinite {
+                            HStack(spacing: 6) {
+                                Text("가장 높은 곳")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Color(Theme.sub))
+                                Button(Fmt.time(pt)) { model.listenMaster(around: pt) }
+                                    .buttonStyle(TextButtonStyle(size: 12, accent: true))
+                                    .help("이곳을 완성본으로 반복해 들어요")
+                            }
+                        }
+                    }
+                }
+                if usedLimited {
+                    let peaks: [MasterFile.PeakMoment] = {
+                        if let gp = m.loudness.gr_peaks, !gp.isEmpty { return Array(gp.prefix(3)) }
+                        if let t = m.loudness.max_gr_time_s, t.isFinite {
+                            return [MasterFile.PeakMoment(at: t, db: m.loudness.max_gr_db)]
+                        }
+                        return []
+                    }()
+                    if !peaks.isEmpty {
+                        HStack(spacing: 8) {
+                            Text("가장 많이 눌린 곳")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color(Theme.sub))
+                            ForEach(Array(peaks.enumerated()), id: \.offset) { _, p in
+                                Button(Fmt.time(p.at)) { model.listenMaster(around: p.at) }
+                                    .buttonStyle(TextButtonStyle(size: 12, accent: true))
+                                    .help("이곳을 완성본으로 반복해 들어요")
+                            }
+                        }
+                    }
                 }
                 if let low = m.diagnostics?.low_corr, low < 0 {
                     Text(String(format: String(localized: "저역(120Hz↓) 스테레오 위상이 반대(상관계수 %.2f)예요 — 모노 기기에서 힘이 빠질 수 있어요."), low))

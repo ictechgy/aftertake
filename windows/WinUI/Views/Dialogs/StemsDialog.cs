@@ -782,11 +782,15 @@ internal sealed class StemsDialog
                 bool isManaged = reg is null
                     ? true
                     : StemTimeEstimator.IsManagedDeFormerExecutable(reg["executable"]?.GetValue<string>());
+                bool availCuda = string.Equals(runner.AvailableAccelerator, "cuda", StringComparison.OrdinalIgnoreCase);
+                bool useCuda = runner.UsesCuda || (!runner.Installed && availCuda);
                 var estimate = StemTimeEstimator.Estimate(
                     StemEstimateTarget.FromCustomRunner(runner.Id, runner.Name, runner.Executable ?? runner.Entrypoint, estArgs),
-                    duration, "fast", estArgs, isManagedRunner: isManaged);
+                    duration, "fast", estArgs, isManagedRunner: isManaged, useCudaGpu: useCuda);
 
                 var headerBadges = Row(6);
+                if (runner.UsesCuda || (!runner.Installed && availCuda))
+                    headerBadges.Children.Add(PillBadge("NVIDIA CUDA"));
                 if (!string.IsNullOrEmpty(p.Capability))
                     headerBadges.Children.Add(PillBadge(p.Capability));
                 headerBadges.Children.Add(PillBadge(p.License, accent: p.Restricted));
@@ -799,6 +803,12 @@ internal sealed class StemsDialog
                 var cardBody = Column(4, Label(p.Headline, 12.5));
                 if (!string.IsNullOrEmpty(p.Footnote))
                     cardBody.Children.Add(Label(p.Footnote, 11.5, color: "AfterTakeSubBrush"));
+                if (runner.CanUpgradeToCuda)
+                    cardBody.Children.Add(Label(
+                        string.IsNullOrWhiteSpace(runner.GpuName)
+                            ? T("NVIDIA GPU가 감지되었어요. 재설치하면 CUDA 가속을 쓸 수 있어요.")
+                            : T("NVIDIA GPU(%@)가 감지되었어요. 재설치하면 CUDA 가속을 쓸 수 있어요.", runner.GpuName),
+                        11.5, color: "AfterTakeSubBrush"));
                 cardBody.Children.Add(Row(5,
                     new FontIcon { Glyph = "\uE916", FontSize = 11, Foreground = Ui.Brush("AfterTakeSubBrush") },
                     Label(estimate.RunnerCardText, 11.5, color: "AfterTakeSubBrush")));
@@ -889,6 +899,12 @@ internal sealed class StemsDialog
                     if (runner.Installed && reg is not null)
                     {
                         var capturedReg = reg;
+                        if (runner.CanUpgradeToCuda)
+                        {
+                            var upgradeBtn = OutlineButton(T("CUDA 재설치…"), () => EnterMode(RunnerDialogMode.ConsentInstall, capturedRunner));
+                            upgradeBtn.IsEnabled = !otherBusy;
+                            actionRight.Children.Add(upgradeBtn);
+                        }
                         var removeBtn = OutlineButton(T("제거…"), () => EnterMode(RunnerDialogMode.ConfirmUninstall, capturedRunner));
                         removeBtn.IsEnabled = !otherBusy;
                         var editBtn = OutlineButton(T("설정 편집"), () => EditFromCard(capturedReg));
@@ -926,7 +942,13 @@ internal sealed class StemsDialog
                         }
                         if (runner.Installed)
                         {
-                            var removeBtn = OutlineButton(T("제거…"), () => EnterMode(RunnerDialogMode.ConfirmUninstall, capturedRunner));
+                            if (runner.CanUpgradeToCuda)
+                        {
+                            var upgradeBtn = OutlineButton(T("CUDA 재설치…"), () => EnterMode(RunnerDialogMode.ConsentInstall, capturedRunner));
+                            upgradeBtn.IsEnabled = !otherBusy;
+                            actionRight.Children.Add(upgradeBtn);
+                        }
+                        var removeBtn = OutlineButton(T("제거…"), () => EnterMode(RunnerDialogMode.ConfirmUninstall, capturedRunner));
                             removeBtn.IsEnabled = !otherBusy;
                             actionRight.Children.Add(removeBtn);
                         }
@@ -1373,11 +1395,12 @@ internal sealed class StemsDialog
         await _host.Safe(async () =>
         {
             var target = StemEstimateTarget.FromCustomRunner(runId, runName, runExe, runArgs);
+            bool useCudaGpu = StemTimeEstimator.IsCudaManagedRunner(runExe, controller.Runners);
             JsonObject job = _core.RunCustomStemRunner(runId);
             if (EngineJobs.JobOf(job) is not long jobId) return;
             _jobs.Begin(T("커스텀 러너 실행 중: %@", runName));
             _jobs.Track(jobId);
-            _host.TrackStemsJob(jobId, target, "fast", runArgs);
+            _host.TrackStemsJob(jobId, target, "fast", runArgs, useCudaGpu);
             onStarted?.Invoke(jobId, target, "fast", runArgs);
             await _host.RefreshStateAsync();
         });

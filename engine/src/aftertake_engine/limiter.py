@@ -61,6 +61,70 @@ def oversample_4x_peak(y: np.ndarray) -> np.ndarray:
     return peak
 
 
+def _top_peak_moments(
+    values: np.ndarray,
+    sr: int,
+    threshold: float,
+    *,
+    max_count: int = 3,
+    min_gap_s: float = 0.5,
+    window_s: float = 0.1,
+) -> list[tuple[float, float]]:
+    """Top separated moments strictly above `threshold`, sorted chronologically as `(time_s, peak_value)`."""
+    arr = np.asarray(values, dtype=np.float64)
+    n = len(arr)
+    if n == 0 or sr <= 0 or max_count <= 0:
+        return []
+    win = max(1, int(round(window_s * sr)))
+    candidates: list[tuple[float, int]] = []
+    for i0 in range(0, n, win):
+        blk = arr[i0:min(n, i0 + win)]
+        rel = int(np.argmax(blk))
+        val = float(blk[rel])
+        if math.isfinite(val) and val > threshold:
+            candidates.append((val, i0 + rel))
+    if not candidates:
+        return []
+    candidates.sort(key=lambda item: (-item[0], item[1]))
+    min_gap = max(0, int(round(min_gap_s * sr)))
+    picked: list[tuple[float, int]] = []
+    for val, idx in candidates:
+        if all(abs(idx - kept_idx) >= min_gap for _, kept_idx in picked):
+            picked.append((val, idx))
+            if len(picked) >= max_count:
+                break
+    picked.sort(key=lambda item: item[1])
+    return [(round(idx / sr, 3), val) for val, idx in picked]
+
+
+def true_peak_4x_moments(
+    y: np.ndarray,
+    sr: int,
+    threshold_dbtp: float,
+    *,
+    max_count: int = 3,
+    min_gap_s: float = 0.5,
+) -> tuple[float | None, float | None, list[dict]]:
+    """Return `(max_tp_4x_db, peak_time_s, top_exceedances)` in one 4x oversampling pass."""
+    if len(y) == 0 or sr <= 0:
+        return None, None, []
+    env = oversample_4x_peak(y)
+    if len(env) == 0:
+        return None, None, []
+    peak_idx = int(np.argmax(env))
+    pk = float(env[peak_idx])
+    if not math.isfinite(pk) or pk <= 1e-12:
+        return None, None, []
+    tp_db = round(float(20.0 * math.log10(pk)), 2)
+    peak_time_s = round(peak_idx / sr, 3)
+    threshold_lin = 10.0 ** (float(threshold_dbtp) / 20.0)
+    moments = [
+        {"at": t, "tp": round(float(20.0 * math.log10(v)), 2)}
+        for t, v in _top_peak_moments(env, sr, threshold_lin, max_count=max_count, min_gap_s=min_gap_s)
+    ]
+    return tp_db, peak_time_s, moments
+
+
 def true_peak_4x_db(y: np.ndarray) -> float | None:
     """4x oversampled stereo-linked true peak in dBTP, or None if silent/empty."""
     pk = float(oversample_4x_peak(y).max()) if len(y) else 0.0
@@ -158,13 +222,13 @@ def clip_only2_safety(y: np.ndarray, sr: int, ceiling_lin: float) -> np.ndarray:
     return out
 
 
-def _apply_limiter_pass(y: np.ndarray, sr: int, ceiling_dbtp: float, gain_db: float) -> tuple[np.ndarray, float]:
+def _apply_limiter_pass(y: np.ndarray, sr: int, ceiling_dbtp: float, gain_db: float) -> tuple[np.ndarray, float, float | None, list[dict]]:
     """Apply `gain_db` + zero-latency 4x lookahead true-peak limiting + safety catch."""
     lin_gain = 10.0 ** (gain_db / 20.0)
     x = np.asarray(y, dtype=np.float64) * lin_gain
     n = len(x)
     if n == 0:
-        return x.astype(np.float32), 0.0
+        return x.astype(np.float32), 0.0, None, []
 
     # Target limiter ceiling sits 0.08 dB inside target dBTP so quantized/resampling edge ripples stay safely under
     lim_ceil_db = ceiling_dbtp - 0.08
@@ -175,7 +239,7 @@ def _apply_limiter_pass(y: np.ndarray, sr: int, ceiling_dbtp: float, gain_db: fl
     db_need = np.maximum(0.0, 20.0 * np.log10(np.maximum(env_tp, 1e-12) / ceil_lin))
     if float(db_need.max()) <= 1e-6:
         out = clip_only2_safety(x.astype(np.float32), sr, safety_lin)
-        return out, 0.0
+        return out, 0.0, None, []
 
     # Smooth log-dB pre-attack lookahead (exponential backward curve into every peak)
     tau_att = max(1.0, (PRE_ATTACK_TAU_MS / 1000.0) * sr)
@@ -192,7 +256,6 @@ def _apply_limiter_pass(y: np.ndarray, sr: int, ceiling_dbtp: float, gain_db: fl
     db_fast = _kogge_stone_decay(db_pre, math.exp(-1.0 / tau_fast), fast_steps, forward=True)
     # Only sustained crests (~20 ms box average) engage the slower release floor
     w = max(3, int(round((BODY_RMS_WINDOW_MS / 1000.0) * sr)))
-    cs = np.concatenate([[0.0], np.cumsum(db_need)])
     pad_cs = np.pad(db_need, (w // 2, w - 1 - w // 2), mode="constant")
     pcs = np.concatenate([[0.0], np.cumsum(pad_cs)])
     db_body = (pcs[w:] - pcs[:-w]) / float(w)
@@ -202,7 +265,16 @@ def _apply_limiter_pass(y: np.ndarray, sr: int, ceiling_dbtp: float, gain_db: fl
     gain_curve = (10.0 ** (-db_env / 20.0))[:, None]
     out = (x * gain_curve).astype(np.float32)
     out = clip_only2_safety(out, sr, safety_lin)
-    return out, float(db_env.max())
+    max_gr = float(db_env.max())
+    if max_gr > 0.01:
+        max_gr_time_s = round(int(np.argmax(db_env)) / sr, 3)
+        gr_peaks = [{"at": t, "db": round(v, 2)} for t, v in _top_peak_moments(db_env, sr, 0.5, max_count=3)]
+        if not gr_peaks:
+            gr_peaks = [{"at": max_gr_time_s, "db": round(max_gr, 2)}]
+    else:
+        max_gr_time_s = None
+        gr_peaks = []
+    return out, max_gr, max_gr_time_s, gr_peaks
 
 
 def _k_weighted_rms_db(y: np.ndarray, sr: int) -> float | None:
@@ -247,16 +319,22 @@ def true_peak_limit(
 ) -> tuple[np.ndarray, dict]:
     """Master stereo audio cleanly toward `target_lufs` with a 4x true-peak lookahead limiter at `ceiling_dbtp`.
 
-    Zero PyTorch dependencies; returns `(limited_float32, {"max_gr_db", "makeup_db", "true_peak_4x_db"})`.
+    Zero PyTorch dependencies; returns `(limited_float32, {"max_gr_db", "max_gr_time_s", "gr_peaks", "makeup_db", "true_peak_4x_db"})`.
     """
     arr = np.asarray(y, dtype=np.float32)
     if arr.ndim == 1:
         arr = arr[:, None]
     if len(arr) == 0 or before_lufs is None or not math.isfinite(before_lufs):
-        return arr.copy(), {"max_gr_db": 0.0, "makeup_db": 0.0, "true_peak_4x_db": true_peak_4x_db(arr)}
+        return arr.copy(), {
+            "max_gr_db": 0.0,
+            "max_gr_time_s": None,
+            "gr_peaks": [],
+            "makeup_db": 0.0,
+            "true_peak_4x_db": true_peak_4x_db(arr),
+        }
 
     want_db = min(max_gain_db, float(target_lufs) - float(before_lufs))
-    out, max_gr = _apply_limiter_pass(arr, sr, ceiling_dbtp, want_db)
+    out, max_gr, max_gr_time_s, gr_peaks = _apply_limiter_pass(arr, sr, ceiling_dbtp, want_db)
 
     # One fast refinement pass if limiting pushed achieved loudness > 0.35 LU under target
     if want_db > -max_gain_db:
@@ -269,11 +347,13 @@ def true_peak_limit(
                 extra = min(deficit, 4.0, max_gain_db - want_db)
                 if extra > 0.15:
                     want_db += extra
-                    out, max_gr = _apply_limiter_pass(arr, sr, ceiling_dbtp, want_db)
+                    out, max_gr, max_gr_time_s, gr_peaks = _apply_limiter_pass(arr, sr, ceiling_dbtp, want_db)
 
     tp4x = true_peak_4x_db(out)
     return out, {
         "max_gr_db": round(float(max_gr), 2),
+        "max_gr_time_s": max_gr_time_s,
+        "gr_peaks": gr_peaks,
         "makeup_db": round(float(want_db), 2),
         "true_peak_4x_db": tp4x,
     }

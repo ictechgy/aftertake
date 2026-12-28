@@ -1488,3 +1488,150 @@ def test_import_stems_rejects_nan_and_inf_before_publishing(tmp_path):
         stems.import_stems(p, [stems_dir / "vocals.wav"], {"provider": "external", "tool": "bad"}, sample_locked=False)
     assert not (p.root / "stems.json").exists()
 
+
+def test_managed_deformer_wrapper_auto_cuda_and_cpu_fallback(tmp_path, monkeypatch):
+    import os
+    import venv
+
+    runner_root = tmp_path / "app-support" / "runners"
+    cfg = tmp_path / "app-support" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_RUNNER_ROOT", str(runner_root))
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    p = _song(tmp_path, "deformer-cuda", sec=1.0)
+
+    venv_dir = runner_root / "_venvs" / "deformer"
+    venv.EnvBuilder(with_pip=False, symlinks=(os.name != "nt")).create(venv_dir)
+    bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+    site_dir = (
+        (venv_dir / "Lib" / "site-packages")
+        if os.name == "nt"
+        else next((venv_dir / "lib").glob("python*/site-packages"))
+    )
+
+    torch_pkg = site_dir / "torch"
+    torch_pkg.mkdir(parents=True)
+    (torch_pkg / "__init__.py").write_text(
+        "class _MPSBackend:\n"
+        "    @staticmethod\n"
+        "    def is_available(): return False\n"
+        "class backends:\n"
+        "    mps = _MPSBackend()\n"
+        "class cuda:\n"
+        "    cleared = 0\n"
+        "    @staticmethod\n"
+        "    def is_available(): return True\n"
+        "    @staticmethod\n"
+        "    def empty_cache(): cuda.cleared += 1\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    pkg = site_dir / "deformer"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8", newline="\n")
+    (pkg / "inference.py").write_text(
+        "import torch\n"
+        "class _Device:\n"
+        "    def __init__(self, t): self.type = t\n"
+        "class _Param:\n"
+        "    def __init__(self, t): self.device = _Device(t)\n"
+        "class _Cfg:\n"
+        "    segment_samples = 4\n"
+        "class _Arr:\n"
+        "    def __init__(self, path): self.path = path; self.shape = (1, 2, 8)\n"
+        "class _Model:\n"
+        "    def __init__(self, dev):\n"
+        "        self.dev = dev\n"
+        "        self.floated = False\n"
+        "        self._hooks = []\n"
+        "    def parameters(self): return iter([_Param(self.dev)])\n"
+        "    def float(self): self.floated = True; return self\n"
+        "    def to(self, dev): self.dev = dev; return self\n"
+        "    def register_forward_hook(self, fn):\n"
+        "        self._hooks.append(fn)\n"
+        "        class _H:\n"
+        "            def __init__(self, o, f): self.o, self.f = o, f\n"
+        "            def remove(self):\n"
+        "                if self.f in self.o._hooks: self.o._hooks.remove(self.f)\n"
+        "        return _H(self, fn)\n"
+        "    def __call__(self, x):\n"
+        "        for fn in list(self._hooks): fn(self, (x,), None)\n"
+        "        return x\n"
+        "def load_model(ckpt, device='cpu'):\n"
+        "    return _Model(device)\n"
+        "class Separator:\n"
+        "    def __init__(self, model, overlap=0.5, batch_size=1):\n"
+        "        self.cfg = _Cfg(); self.model = model; self.overlap = overlap; self.batch_size = batch_size\n"
+        "        self.attempts = []\n"
+        "    def _window_starts(self, n): return [0, 2, 4, 6]\n"
+        "    def separate_tensor(self, wav):\n"
+        "        self.attempts.append(self.model.dev)\n"
+        "        if self.model.dev == 'cuda':\n"
+        "            raise RuntimeError('CUDA out of memory')\n"
+        "        for _ in range(4): self.model(_Arr(wav.path))\n"
+        "        return wav\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (pkg / "cli.py").write_text(
+        "import argparse, json, shutil, torch\n"
+        "from pathlib import Path\n"
+        "from .inference import Separator, load_model, _Arr\n"
+        "def parse_args(argv=None):\n"
+        "    ap = argparse.ArgumentParser()\n"
+        "    ap.add_argument('inputs', nargs='+')\n"
+        "    ap.add_argument('-o', '--out', required=True)\n"
+        "    ap.add_argument('--device', default='cpu')\n"
+        "    ap.add_argument('--overlap', type=float, default=0.5)\n"
+        "    return ap.parse_args(argv)\n"
+        "def main(argv=None):\n"
+        "    args = parse_args(argv)\n"
+        "    model = load_model('m.pt', args.device)\n"
+        "    sep = Separator(model, overlap=args.overlap)\n"
+        "    sep.separate_tensor(_Arr(args.inputs[0]))\n"
+        "    out = Path(args.out); out.mkdir(parents=True, exist_ok=True)\n"
+        "    shutil.copyfile(args.inputs[0], out / 'vocals.wav')\n"
+        "    shutil.copyfile(args.inputs[0], out / 'drums.wav')\n"
+        "    print('PROBE:' + json.dumps({'device': args.device, 'overlap': args.overlap, 'attempts': sep.attempts, 'floated': model.floated, 'final_dev': model.dev, 'cleared': torch.cuda.cleared}))\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    exe_name = "deformer-separate.exe" if os.name == "nt" else "deformer-separate"
+    fake_exe = bin_dir / exe_name
+    fake_exe.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
+    if os.name != "nt":
+        os.chmod(fake_exe, 0o755)
+
+    # Auto-selects CUDA and falls back to CPU with cuda.empty_cache() on RuntimeError.
+    stems_custom.upsert_runner({
+        "id": "deformer-m",
+        "name": "DeFormer-M",
+        "executable": str(fake_exe),
+        "args": ["-o", "{output_dir}", "{input}"],
+        "sample_locked": "off",
+    })
+    logs1: list[str] = []
+    stems_custom.run_custom_stem_runner(p, "deformer-m", log=logs1.append)
+    probe1 = json.loads(next(line[len("PROBE:"):] for line in logs1 if line.startswith("PROBE:")))
+    assert probe1 == {
+        "device": "cuda",
+        "overlap": 0.25,
+        "attempts": ["cuda", "cpu"],
+        "floated": True,
+        "final_dev": "cpu",
+        "cleared": 1,
+    }
+
+    # Explicit --device cuda does NOT silently fall back to CPU.
+    stems_custom.upsert_runner({
+        "id": "deformer-m",
+        "name": "DeFormer-M",
+        "executable": str(fake_exe),
+        "args": ["--device", "cuda", "-o", "{output_dir}", "{input}"],
+        "sample_locked": "off",
+    })
+    with pytest.raises(ProjectError):
+        stems_custom.run_custom_stem_runner(p, "deformer-m")
+

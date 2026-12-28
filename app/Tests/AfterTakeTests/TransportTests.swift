@@ -127,4 +127,31 @@ final class TransportTests: ProjectTestCase {
             }
         }
     }
+
+    func testLoudnessReferenceRangeCentersShortLoopsAndClamps() {
+        // 1. Long loop stays unchanged.
+        XCTAssertEqual(
+            AppModel.loudnessReferenceRange(loopRange: 5.0...10.0, cursor: 6.0, duration: 30.0),
+            5.0...10.0
+        )
+        // 2. Short loop expands centered to 3.0 s.
+        let mid = AppModel.loudnessReferenceRange(loopRange: 10.0...10.2, cursor: 10.0, duration: 30.0)
+        XCTAssertEqual(mid.lowerBound, 8.6, accuracy: 1e-9)
+        XCTAssertEqual(mid.upperBound, 11.6, accuracy: 1e-9)
+        // 3. Short loop near start clamps to 0...3.0.
+        let start = AppModel.loudnessReferenceRange(loopRange: 0.2...0.4, cursor: 0.2, duration: 30.0)
+        XCTAssertEqual(start.lowerBound, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(start.upperBound, 3.0, accuracy: 1e-9)
+        // 4. Short loop near end clamps to (duration - 3.0)...duration.
+        let end = AppModel.loudnessReferenceRange(loopRange: 29.4...29.8, cursor: 29.5, duration: 30.0)
+        XCTAssertEqual(end.lowerBound, 27.0, accuracy: 1e-9)
+        XCTAssertEqual(end.upperBound, 30.0, accuracy: 1e-9)
+        // 5. No loop keeps ±2 s fallback; song shorter than 3.0 s returns 0...duration.
+        let fallback = AppModel.loudnessReferenceRange(loopRange: nil, cursor: 5.0, duration: 30.0)
+        XCTAssertEqual(fallback.lowerBound, 3.0, accuracy: 1e-9)
+        XCTAssertEqual(fallback.upperBound, 7.0, accuracy: 1e-9)
+        let shortSong = AppModel.loudnessReferenceRange(loopRange: 0.5...0.7, cursor: 0.5, duration: 2.0)
+        XCTAssertEqual(shortSong.lowerBound, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(shortSong.upperBound, 2.0, accuracy: 1e-9)
+    }
 }

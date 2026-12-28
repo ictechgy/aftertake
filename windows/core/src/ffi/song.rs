@@ -143,7 +143,10 @@ pub enum SongCommand {
         focus: bool,
     },
     SetActiveSlot { slot: usize },
-    ListenMaster,
+    ListenMaster {
+        #[serde(default)]
+        around: Option<[f64; 2]>,
+    },
     MasterRowTapped,
     /// A codec preview ("apple", "youtube", "spotify"), around a place when one is given.
     ListenCodec {
@@ -534,8 +537,8 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             app.set_active(slot, deck);
             json!({"active_slot": app.active_slot()})
         }
-        C::ListenMaster => {
-            app.listen_master(deck);
+        C::ListenMaster { around } => {
+            app.listen_master_around(range(around)?, deck);
             json!({"active_slot": app.active_slot()})
         }
         C::MasterRowTapped => {

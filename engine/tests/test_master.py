@@ -1084,3 +1084,55 @@ def test_expected_choices_refuses_changed_selection(song, tmp_path, capsys):
     assert cli.main(["master", "p", "--expected-choices-json", "{"]) == 1
     assert "valid JSON" in capsys.readouterr().err
     assert cli.main(["master", "p", "--expected-choices-json", _json.dumps(approved)]) == 0
+
+
+def test_limiter_peak_moments_and_previous_codec_summary(tmp_path, monkeypatch):
+    from aftertake_engine import codec as C
+
+    sr = SR
+    n = 4 * sr
+    t = np.arange(n) / sr
+    y = np.stack([0.08 * np.sin(2 * np.pi * 220 * t)] * 2, axis=1).astype(np.float32)
+    # Loud transient spike at 2.5 s so gain mode stops early and limiter hits hardest near 2.5 s.
+    y[int(2.5 * sr):int(2.51 * sr)] = 0.92
+    root = tmp_path / "peak-moments"
+    root.mkdir()
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path))
+    encode(y, root / "audio.wav", sr)
+    write_json(root / "project.json", {
+        "schema_version": 1, "title": "peak", "slug": "peak-moments",
+        "audio": "audio.wav", "sample_rate": sr, "channels": 2, "duration": 4.0,
+        "source": {"song_dir": "/x", "audio": "audio.wav", "imported_at": ""},
+    })
+    write_json(root / "marks.json", {"schema_version": 1, "marks": []})
+    write_json(root / "lyrics.json", {"lines": []})
+    p = Project(root)
+
+    g_res = M.build(p)
+    assert g_res["loudness"]["stopped_by_peak"] is True
+    assert g_res["diagnostics"]["peak_time_s"] is not None
+    assert abs(g_res["diagnostics"]["peak_time_s"] - 2.5) < 0.1
+
+    write_json(root / "app.json", {"master": {"loudness_mode": "true_peak_limit", "target": -14.0, "ceiling": -1.0}})
+    l_res = M.build(p)
+    L = l_res["loudness"]
+    assert L["effective_mode"] == "true_peak_limit"
+    assert L["max_gr_time_s"] is not None and abs(L["max_gr_time_s"] - 2.5) < 0.25
+    assert isinstance(L["gr_peaks"], list) and len(L["gr_peaks"]) >= 1
+    assert abs(L["gr_peaks"][0]["at"] - L["max_gr_time_s"]) < 0.01
+
+    # Seed matching codec.json for the current master file, then rebuild with lower ceiling.
+    write_json(root / "codec.json", {
+        "schema_version": 1, "recipe": C.RECIPE, "master_file": l_res["file"],
+        "created": "2026-12-28T00:00:00Z", "ceiling": -1.0, "master_tp": -1.0,
+        "versions": [{"preset": "apple", "tp": -0.3}, {"preset": "youtube", "tp": -0.6}],
+    })
+    write_json(root / "app.json", {"master": {"loudness_mode": "true_peak_limit", "target": -14.0, "ceiling": -2.0}})
+    l_res2 = M.build(p)
+    prev = l_res2["previous_codec_summary"]
+    assert prev["master_file"] == l_res["file"]
+    assert prev["ceiling"] == -1.0
+    assert prev["master_tp"] == -1.0
+    assert prev["worst_tp"] == -0.3
+    assert prev["over_ceiling_count"] == 2
+    assert prev["overs_samples"] == 0

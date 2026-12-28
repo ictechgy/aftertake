@@ -910,11 +910,13 @@ def _build(live: Project | _Frozen) -> dict:
     dynamic = s["loudness"] and mode == "loudnorm_dynamic"
     limit_mode = s["loudness"] and mode == "true_peak_limit"
     norm = _loudnorm_dynamic(y, sr, s) if dynamic and before["i"] is not None and len(y) >= 0.5 * sr else None
-    effective_mode, gain, stopped, max_gr_db = "gain", 0.0, False, None
+    effective_mode, gain, stopped, max_gr_db, max_gr_time_s, gr_peaks = "gain", 0.0, False, None, None, []
     if limit_mode and before["i"] is not None and len(y) > 0:
         y, lim_info = true_peak_limit(y, sr, s["target"], s["ceiling"], before_lufs=before["i"], max_gain_db=MAX_GAIN)
         effective_mode = "true_peak_limit"
         max_gr_db = lim_info.get("max_gr_db")
+        max_gr_time_s = lim_info.get("max_gr_time_s")
+        gr_peaks = lim_info.get("gr_peaks") or []
     elif norm is None:
         gain, stopped = loudness_gain(before, s, float(np.abs(y).max()) if len(y) else 0.0)
         if gain:
@@ -1016,12 +1018,41 @@ def _build(live: Project | _Frozen) -> dict:
                     "used_stems": [],
                     "used_in_master": False,
                 }
+        previous_codec_summary = None
+        if old.get("file"):
+            old_codec = read_json(project.root / "codec.json")
+            if isinstance(old_codec, dict) and old_codec.get("master_file") == old.get("file"):
+                old_versions = old_codec.get("versions") if isinstance(old_codec.get("versions"), list) else []
+                old_ceiling_raw = ((old.get("inputs") or {}).get("settings") or {}).get("ceiling")
+                old_ceiling = float(old_ceiling_raw) if type(old_ceiling_raw) in (int, float) and math.isfinite(old_ceiling_raw) else None
+                old_tps = [float(v["tp"]) for v in old_versions if isinstance(v, dict) and type(v.get("tp")) in (int, float) and math.isfinite(v["tp"])]
+                worst_tp = max(old_tps) if old_tps else None
+                over_count = sum(
+                    1 for v in old_versions
+                    if isinstance(v, dict) and (
+                        (old_ceiling is not None and type(v.get("tp")) in (int, float) and math.isfinite(v["tp"]) and float(v["tp"]) > old_ceiling)
+                        or ((v.get("overs") or {}).get("samples") or 0) > 0
+                    )
+                )
+                overs_samples = sum(int((v.get("overs") or {}).get("samples") or 0) for v in old_versions if isinstance(v, dict))
+                old_master_tp = old_codec.get("master_tp")
+                old_master_i = ((old.get("loudness") or {}).get("after") or {}).get("i")
+                previous_codec_summary = {
+                    "master_file": old_codec.get("master_file"),
+                    "ceiling": old_ceiling,
+                    "master_i": float(old_master_i) if type(old_master_i) in (int, float) and math.isfinite(old_master_i) else None,
+                    "master_tp": float(old_master_tp) if type(old_master_tp) in (int, float) and math.isfinite(old_master_tp) else None,
+                    "worst_tp": round(worst_tp, 2) if worst_tp is not None else None,
+                    "over_ceiling_count": over_count,
+                    "overs_samples": overs_samples,
+                }
         out = {
             "schema_version": SCHEMA_VERSION, "created": now_iso(), "file": rel,
             "sample_rate": sr, "channels": ch, "duration": round(n_samples / sr, 3),
             "inputs": inp, "fixes": fixes, "members": [c["id"] for c in members], "changed": own,
             "checks": checks,
             **({"stem_provenance": stem_provenance} if stem_provenance is not None else {}),
+            **({"previous_codec_summary": previous_codec_summary} if previous_codec_summary is not None else {}),
             "song_pass": {"filters": [f for on, f in ((s["denoise"], DENOISE), (s["soften"], SOFTEN),
                                                     (s.get("polish"), "polish")) if on],
                           "delay_samples": lag},
@@ -1029,7 +1060,9 @@ def _build(live: Project | _Frozen) -> dict:
                          "gain_db": gain, "after": after, "stopped_by_peak": stopped, "mode": mode,
                          "effective_mode": effective_mode, "target_met": target_met,
                          "lra_before": before.get("lra"), "lra_after": after.get("lra"),
-                         **({"max_gr_db": max_gr_db} if max_gr_db is not None else {})},
+                         **({"max_gr_db": max_gr_db} if max_gr_db is not None else {}),
+                         **({"max_gr_time_s": max_gr_time_s} if max_gr_time_s is not None else {}),
+                         **({"gr_peaks": gr_peaks} if gr_peaks else {})},
             "diagnostics": diagnostics,
             "warnings": warnings,
         }

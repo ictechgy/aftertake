@@ -1407,3 +1407,25 @@ def test_the_engine_imports_and_runs_with_what_windows_has(tmp_path):
     r = subprocess.run([sys.executable, "-c", _AS_WINDOWS, str(tmp_path)], capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     assert r.returncode == 0 and r.stdout.strip() == "ok", r.stdout + r.stderr
+
+
+def test_detect_nvidia_gpu_parses_windows_nvidia_smi():
+    import types
+
+    assert _os.detect_nvidia_gpu(platform="darwin", runner=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not run"))) is None
+
+    ok = lambda *a, **kw: types.SimpleNamespace(returncode=0, stdout="NVIDIA GeForce RTX 4090, 566.36, 24564\n")
+    assert _os.detect_nvidia_gpu(platform="win32", runner=ok) == {
+        "name": "NVIDIA GeForce RTX 4090",
+        "driver_version": "566.36",
+        "memory_mb": 24564,
+    }
+    bad_rc = lambda *a, **kw: types.SimpleNamespace(returncode=1, stdout="")
+    assert _os.detect_nvidia_gpu(platform="win32", runner=bad_rc) is None
+    empty = lambda *a, **kw: types.SimpleNamespace(returncode=0, stdout="\n   \n")
+    assert _os.detect_nvidia_gpu(platform="win32", runner=empty) is None
+
+    def boom(*a, **kw):
+        raise FileNotFoundError("nvidia-smi")
+
+    assert _os.detect_nvidia_gpu(platform="win32", runner=boom) is None

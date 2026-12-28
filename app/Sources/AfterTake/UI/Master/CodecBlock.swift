@@ -94,9 +94,16 @@ struct CodecBlock: View {
                     let hasCeiling = c.suggested_ceiling.map { $0.isFinite && $0 < model.masterSettings.ceiling - 0.05 } ?? false
                     let showHint = model.codecPair.map { model.activeSlot == $0 || model.activeSlot == Player.masterSlot } ?? false
                     let skipped = c.skippedLines
-                    if hasCeiling || showHint || !skipped.isEmpty {
+                    let prevLine = Self.previousSummaryLine(c, currentCeiling: model.master?.loudness.ceiling ?? model.masterSettings.ceiling)
+                    if hasCeiling || showHint || !skipped.isEmpty || prevLine != nil {
                         EasyRowLine()
                         VStack(alignment: .leading, spacing: 8) {
+                            if let prevLine {
+                                Text(prevLine)
+                                    .font(.system(size: 12).monospacedDigit())
+                                    .foregroundStyle(Color(Theme.sub))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             if let s = c.suggested_ceiling, s.isFinite, s < model.masterSettings.ceiling - 0.05 {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Button(String(format: String(localized: "목표 최대치 %@로 낮추기"), MasterSection.tp(s))) {
@@ -198,6 +205,17 @@ struct CodecBlock: View {
                             .help("이곳을 이 압축본으로 반복해 들어요")
                     }
                 }
+            } else if let tps = v.tp_peaks, !tps.isEmpty {
+                HStack(spacing: 8) {
+                    Text(String(format: String(localized: "목표 최대치를 넘는 곳 %d곳"), tps.count))
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Color(Theme.accentText))
+                    ForEach(Array(tps.prefix(3).enumerated()), id: \.offset) { _, p in
+                        Button(Fmt.time(p.at)) { model.listenCodec(v, around: [p.at, p.at]) }
+                            .buttonStyle(TextButtonStyle(size: 12, accent: true))
+                            .help("이곳을 이 압축본으로 반복해 들어요")
+                    }
+                }
             } else if let t = v.tp, t >= 0 {
                 Text("재생 환경에 따라 소리가 잘릴 수 있어요")
                     .font(.system(size: 12))
@@ -205,6 +223,20 @@ struct CodecBlock: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    static func previousSummaryLine(_ codec: CodecFile, currentCeiling: Double) -> String? {
+        guard let prev = codec.previous_summary else { return nil }
+        let nowWorst = codec.versions.compactMap(\.tp).filter(\.isFinite).max()
+        var parts: [String] = []
+        if let oldCeil = prev.ceiling, oldCeil.isFinite, abs(oldCeil - currentCeiling) > 0.05 {
+            parts.append(String(format: String(localized: "최대치 %@ → %@"), MasterSection.tp(oldCeil), MasterSection.tp(currentCeiling)))
+        }
+        if let oldWorst = prev.worst_tp, oldWorst.isFinite, let nowWorst {
+            parts.append(String(format: String(localized: "코덱 최고 %@ → %@"), MasterSection.tp(oldWorst), MasterSection.tp(nowWorst)))
+        }
+        guard !parts.isEmpty else { return nil }
+        return String(format: String(localized: "이전 비교: %@"), parts.joined(separator: " · "))
     }
 
     private func help(_ v: CodecFile.Version) -> String {

@@ -395,6 +395,94 @@ internal static partial class Program
             string customDeformerExe = Path.Combine(root, "elsewhere", "deformer-separate.exe");
             Check(StemTimeEstimator.IsManagedDeFormerExecutable(managedDeformerExe, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "IsManagedDeFormerExecutable matches managed venv");
             Check(!StemTimeEstimator.IsManagedDeFormerExecutable(customDeformerExe, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "IsManagedDeFormerExecutable rejects external path");
+
+            // CUDA accelerator metadata, upgrade hint state, ETA speedup, and receipt fallback.
+            string cudaCatalogJson = """
+                {
+                  "runners": [
+                    {
+                      "id": "deformer-m",
+                      "name": "DeFormer-M",
+                      "stems_label": "12 stems",
+                      "code_license": "CC-BY-NC-4.0",
+                      "weights_license": "CC-BY-NC-4.0",
+                      "license_tier": "author_restricted",
+                      "non_commercial_only": true,
+                      "approx_size_mb": 4100,
+                      "venv_group": "deformer",
+                      "entrypoint": "deformer-separate",
+                      "terms_url": "https://huggingface.co/facebook/DeFormer",
+                      "source_url": "https://github.com/facebookresearch/DeFormer",
+                      "summary": "summary",
+                      "sample_locked": "off",
+                      "installed": true,
+                      "partial": false,
+                      "registered": true,
+                      "registered_id": "deformer-m",
+                      "executable": "C:\\runners\\_venvs\\deformer\\Scripts\\deformer-separate.exe",
+                      "checkpoint_path": "C:\\runners\\checkpoints\\deformer_m.pt",
+                      "default_args": ["--ckpt", "x", "{input}", "-o", "{output_dir}"],
+                      "installed_bytes": 104857600,
+                      "installed_at": "2026-12-28T00:00:00Z",
+                      "system_executable": null,
+                      "accelerator": "cpu",
+                      "available_accelerator": "cuda",
+                      "gpu_name": "RTX 4070"
+                    },
+                    {
+                      "id": "audio-separator",
+                      "name": "audio-separator",
+                      "stems_label": "2-6+",
+                      "code_license": "MIT",
+                      "weights_license": "varies",
+                      "license_tier": "unverified",
+                      "non_commercial_only": false,
+                      "approx_size_mb": 4400,
+                      "venv_group": "audio-separator",
+                      "entrypoint": "audio-separator",
+                      "terms_url": "https://github.com/nomadkaraoke/python-audio-separator",
+                      "source_url": "https://github.com/nomadkaraoke/python-audio-separator",
+                      "summary": "summary",
+                      "sample_locked": "auto",
+                      "installed": true,
+                      "partial": false,
+                      "registered": true,
+                      "registered_id": "audio-separator",
+                      "executable": "C:\\runners\\_venvs\\audio-separator\\Scripts\\audio-separator.exe",
+                      "checkpoint_path": null,
+                      "default_args": ["--output_dir", "{output_dir}", "{input}"],
+                      "installed_bytes": 104857600,
+                      "installed_at": "2026-12-28T00:00:00Z",
+                      "system_executable": null,
+                      "accelerator": "cuda",
+                      "available_accelerator": "cuda",
+                      "gpu_name": "RTX 4070"
+                    }
+                  ]
+                }
+                """;
+            var cudaCatalog = ManagedRunnerLogic.ParseRunnerList(cudaCatalogJson);
+            Check(cudaCatalog[0].CanUpgradeToCuda && !cudaCatalog[0].UsesCuda && cudaCatalog[0].GpuName == "RTX 4070", "CPU install on CUDA host exposes CanUpgradeToCuda");
+            Check(cudaCatalog[1].UsesCuda && !cudaCatalog[1].CanUpgradeToCuda, "CUDA install exposes UsesCuda and hides upgrade flag");
+            Check(StemTimeEstimator.IsCudaManagedRunner(cudaCatalog[1].Executable, cudaCatalog), "IsCudaManagedRunner matches CUDA runner list");
+            Check(!StemTimeEstimator.IsCudaManagedRunner(cudaCatalog[0].Executable, cudaCatalog), "IsCudaManagedRunner rejects CPU runner list");
+            string receiptsDir = Directory.CreateDirectory(Path.Combine(customRunnersRoot, "receipts")).FullName;
+            File.WriteAllText(
+                Path.Combine(receiptsDir, "deformer-m.json"),
+                $$"""{"executable": {{System.Text.Json.JsonSerializer.Serialize(managedDeformerExe)}}, "accelerator": "cuda"}""");
+            Check(StemTimeEstimator.IsCudaManagedRunner(managedDeformerExe, null, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "IsCudaManagedRunner reads receipt fallback");
+            Check(StemTimeEstimator.Estimate(StemEstimateTarget.DeformerM, 180.0, "fast", isManagedRunner: true, useCudaGpu: true).MaxSeconds
+                < StemTimeEstimator.Estimate(StemEstimateTarget.DeformerM, 180.0, "fast", isManagedRunner: true, useCudaGpu: false).MinSeconds,
+                "DeFormer-M CUDA estimate is faster than CPU");
+            Check(StemTimeEstimator.Estimate(StemEstimateTarget.DeformerS, 180.0, "fast", isManagedRunner: true, useCudaGpu: true).MaxSeconds
+                < StemTimeEstimator.Estimate(StemEstimateTarget.DeformerS, 180.0, "fast", isManagedRunner: true, useCudaGpu: false).MinSeconds,
+                "DeFormer-S CUDA estimate is faster than CPU");
+            Check(StemTimeEstimator.Estimate(StemEstimateTarget.DemucsCli, 180.0, "fast", useCudaGpu: true).MaxSeconds
+                < StemTimeEstimator.Estimate(StemEstimateTarget.DemucsCli, 180.0, "fast", useCudaGpu: false).MinSeconds,
+                "Demucs CUDA estimate is faster than CPU");
+            Check(StemTimeEstimator.Estimate(StemEstimateTarget.AudioSeparator, 180.0, "fast", useCudaGpu: true).MaxSeconds
+                < StemTimeEstimator.Estimate(StemEstimateTarget.AudioSeparator, 180.0, "fast", useCudaGpu: false).MinSeconds,
+                "audio-separator CUDA estimate is faster than CPU");
         }
         finally { Directory.Delete(root, true); }
     }

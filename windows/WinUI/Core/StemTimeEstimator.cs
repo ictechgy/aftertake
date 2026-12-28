@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace AfterTake.Core;
@@ -188,6 +190,53 @@ public static class StemTimeEstimator
         return required.All(rel => fileExists(Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar))));
     }
 
+    public static bool IsCudaManagedRunner(
+        string? executable,
+        IReadOnlyList<ManagedStemRunnerStatus>? runners = null,
+        Func<string, string?>? getEnv = null)
+    {
+        if (string.IsNullOrWhiteSpace(executable)) return false;
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string target = NormalizePathForCompare(executable);
+        if (runners is { Count: > 0 })
+        {
+            foreach (ManagedStemRunnerStatus r in runners)
+            {
+                if (!string.IsNullOrWhiteSpace(r.Executable)
+                    && string.Equals(NormalizePathForCompare(r.Executable), target, cmp))
+                    return r.UsesCuda;
+            }
+        }
+        try
+        {
+            string receiptsDir = Path.Combine(ManagedRunnerLogic.RunnersRoot(getEnv), "receipts");
+            if (!Directory.Exists(receiptsDir)) return false;
+            if ((File.GetAttributes(receiptsDir) & FileAttributes.ReparsePoint) != 0) return false;
+            foreach (string file in Directory.EnumerateFiles(receiptsDir, "*.json"))
+            {
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                if (JsonNode.Parse(File.ReadAllText(file)) is not JsonObject obj) continue;
+                string? recExe = obj["executable"] is JsonValue ev && ev.TryGetValue(out string? es) ? es : null;
+                if (string.IsNullOrWhiteSpace(recExe)) continue;
+                if (!string.Equals(NormalizePathForCompare(recExe), target, cmp)) continue;
+                string? accel = obj["accelerator"] is JsonValue av && av.TryGetValue(out string? ac) ? ac : null;
+                return string.Equals(accel, "cuda", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+        return false;
+    }
+
+    private static string NormalizePathForCompare(string path)
+    {
+        string trimmed = path.Trim();
+        try { return Path.GetFullPath(trimmed); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return trimmed; }
+    }
+
     public static StemTimeEstimate Estimate(
         StemEstimateTarget target,
         double? songDuration,
@@ -195,7 +244,8 @@ public static class StemTimeEstimator
         IReadOnlyList<string>? runnerArgs = null,
         bool isManagedRunner = false,
         string? cacheRoot = null,
-        Func<string, bool>? fileExists = null)
+        Func<string, bool>? fileExists = null,
+        bool useCudaGpu = false)
     {
         bool usesRef = songDuration is null or <= 0 || !double.IsFinite(songDuration.Value);
         double dur = usesRef ? ReferenceSongDuration : Math.Max(15.0, songDuration!.Value);
@@ -218,10 +268,18 @@ public static class StemTimeEstimator
                 _ => (0.90, 1.45, 6.0, 10.0, true),
             },
             StemEstimateKind.LocalSix => (0.08, 0.16, 5.0, 8.0, true),
-            StemEstimateKind.DeformerM => (14.0 * overlapScale, 24.0 * overlapScale, 15.0, 30.0, false),
-            StemEstimateKind.DeformerS => (4.5 * overlapScale, 8.0 * overlapScale, 10.0, 20.0, false),
-            StemEstimateKind.DemucsCli => (0.40, 0.80, 5.0, 9.0, false),
-            StemEstimateKind.AudioSeparator => (0.55, 1.30, 6.0, 10.0, false),
+            StemEstimateKind.DeformerM => useCudaGpu
+                ? (0.50 * overlapScale, 1.10 * overlapScale, 12.0, 22.0, false)
+                : (14.0 * overlapScale, 24.0 * overlapScale, 15.0, 30.0, false),
+            StemEstimateKind.DeformerS => useCudaGpu
+                ? (0.22 * overlapScale, 0.50 * overlapScale, 8.0, 15.0, false)
+                : (4.5 * overlapScale, 8.0 * overlapScale, 10.0, 20.0, false),
+            StemEstimateKind.DemucsCli => useCudaGpu
+                ? (0.06, 0.14, 5.0, 9.0, false)
+                : (0.40, 0.80, 5.0, 9.0, false),
+            StemEstimateKind.AudioSeparator => useCudaGpu
+                ? (0.12, 0.30, 6.0, 11.0, false)
+                : (0.55, 1.30, 6.0, 10.0, false),
             _ => (0.45, 1.35, 5.0, 10.0, false),
         };
 

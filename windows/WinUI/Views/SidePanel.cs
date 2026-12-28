@@ -739,6 +739,62 @@ public sealed partial class MainWindow
             listen.HorizontalAlignment = HorizontalAlignment.Stretch;
             hero.Children.Add(listen);
         }
+        if (master?["loudness"] is JsonObject loud)
+        {
+            bool on = loud["on"]?.GetValue<bool>() == true;
+            string? eff = loud["effective_mode"]?.GetValue<string>();
+            bool usedLimited = eff == "true_peak_limit";
+            bool usedDynamic = eff == "loudnorm_dynamic";
+            bool peakStopped = on && !usedLimited && !usedDynamic && loud["stopped_by_peak"]?.GetValue<bool>() == true;
+            bool missedTarget = on && (usedLimited || usedDynamic) && loud["target_met"]?.GetValue<bool>() == false;
+            if (on && !string.IsNullOrEmpty(eff))
+            {
+                string modeName = eff switch
+                {
+                    "loudnorm_dynamic" => T("다이내믹 (2-pass EBU R128)"),
+                    "true_peak_limit" => T("투명 리미터 (트루피크)"),
+                    _ => T("음량 맞춤 (리미터 없음)"),
+                };
+                string diag = usedLimited && loud["max_gr_db"]?.GetValue<double>() is double gr
+                    ? modeName + " · " + T("최대 감쇠 −%.1f dB", gr)
+                    : modeName;
+                hero.Children.Add(Caption(diag));
+            }
+            if (missedTarget && loud["after_i"]?.GetValue<double>() is double ai)
+                hero.Children.Add(Caption(T("목표 음량에 닿지 못하고 %@로 만들었어요.", Lufs(ai))));
+            else if (peakStopped && loud["ceiling"]?.GetValue<double>() is double ceil && loud["after_i"]?.GetValue<double>() is double pai)
+            {
+                hero.Children.Add(Caption(T("피크가 %@에 닿아 %@에서 멈췄어요. 리미터는 쓰지 않아요.", Peak(ceil), Lufs(pai))));
+                if (loud["peak_time_s"]?.GetValue<double>() is double pt && double.IsFinite(pt))
+                {
+                    var jump = QuietButton(Ui.Time(pt), () => _ = Safe(() => ChangeSong(() => _core.ListenMaster(Math.Max(0, pt - 1.0), pt + 1.0))));
+                    ToolTipService.SetToolTip(jump, T("이곳을 완성본으로 반복해 들어요"));
+                    hero.Children.Add(Row(6, Caption(T("가장 높은 곳")), jump));
+                }
+            }
+            if (usedLimited)
+            {
+                var grTimes = (loud["gr_peaks"] as JsonArray)?.OfType<JsonObject>()
+                    .Select(p => p["at"]?.GetValue<double>() ?? double.NaN)
+                    .Where(double.IsFinite)
+                    .Take(3)
+                    .ToArray() ?? [];
+                if (grTimes.Length == 0 && loud["max_gr_time_s"]?.GetValue<double>() is double mt && double.IsFinite(mt))
+                    grTimes = [mt];
+                if (grTimes.Length > 0)
+                {
+                    var row = Row(6, Caption(T("가장 많이 눌린 곳")));
+                    foreach (double at in grTimes)
+                    {
+                        double capturedAt = at;
+                        var jump = QuietButton(Ui.Time(capturedAt), () => _ = Safe(() => ChangeSong(() => _core.ListenMaster(Math.Max(0, capturedAt - 1.0), capturedAt + 1.0))));
+                        ToolTipService.SetToolTip(jump, T("이곳을 완성본으로 반복해 들어요"));
+                        row.Children.Add(jump);
+                    }
+                    hero.Children.Add(row);
+                }
+            }
+        }
         string makeName = T(master is null ? "완성본 만들기" : "다시 만들기");
         void Make() => _ = Safe(() => MasterAsync(false));
         var make = master is null || stale ? PrimaryButton(makeName, Make) : OutlineButton(makeName, Make);
@@ -757,7 +813,7 @@ public sealed partial class MainWindow
         if (unchosen.Length > 0) panel.Children.Add(Caption("⚠ " + T("수정본이 있지만 선택하지 않은 마커 %@: 원본 그대로 들어가요", unchosen), "AfterTakeCautionBrush"));
 
         if (_state?["master_settings"] is JsonObject settings) MasterSettings(panel, settings);
-        CodecPane(panel, master, stale, busy);
+        CodecPane(panel, master, stale, busy, _state?["master_settings"] as JsonObject);
 
         var checkRow = QuietButton("", () => _ = Safe(ShowChecklistAsync));
         AutomationProperties.SetName(checkRow, T("발매 전 점검표…"));
@@ -836,10 +892,14 @@ public sealed partial class MainWindow
         panel.Children.Add(StudioCard(loudness, 12));
     }
 
-    private void CodecPane(StackPanel panel, JsonObject? master, bool stale, bool busy)
+    private void CodecPane(StackPanel panel, JsonObject? master, bool stale, bool busy, JsonObject? settings)
     {
         if (master is null) return;
         var codecs = (_state?["codec"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
+        var summary = _state?["codec_summary"] as JsonObject;
+        double currentCeiling = settings?["ceiling"]?.GetValue<double>()
+            ?? master["loudness"]?["ceiling"]?.GetValue<double>()
+            ?? -1.0;
         bool making = _codecJob is not null;
         var make = OutlineButton(T(making ? "코덱 미리듣기 만드는 중…" : codecs.Length == 0 ? "만들기" : "다시 만들기"), () => _ = Safe(MakeCodecsAsync));
         make.IsEnabled = !making && !busy && !stale;
@@ -847,17 +907,112 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(make, "MakeCodecs");
         var body = Column(8, Caption(T(stale ? "완성본을 먼저 다시 만든 뒤 비교할 수 있어요" : "음원 사이트 압축 후 찢어지지 않는지 들어 봐요")), make);
         int active = _state?["audio"]?["active_slot"]?.GetValue<int>() ?? 0;
+        double? nowWorst = null;
         foreach (var codec in codecs)
         {
             if (codec["ready"]?.GetValue<bool>() != true || codec["preset"]?.GetValue<string>() is not string preset) continue;
             var listen = Button(Strings.Render(codec["name"]) ?? preset, () => ChangeSong(() => _core.ListenCodec(preset)));
             if (codec["slot"]?.GetValue<int>() == active) listen.Background = Ui.Brush("AfterTakeSelectedBrush");
             bool over = codec["over"]?.GetValue<bool>() == true;
-            var peak = Caption(codec["tp"]?.GetValue<double>() is double tp ? Peak(tp) : "", over ? "AfterTakeAccentTextBrush" : "AfterTakeSubBrush");
+            double? tpVal = codec["tp"]?.GetValue<double>();
+            if (tpVal is double t && double.IsFinite(t))
+                nowWorst = nowWorst is double cur ? Math.Max(cur, t) : t;
+            var peak = Caption(tpVal is double tp ? Peak(tp) : "", over ? "AfterTakeAccentTextBrush" : "AfterTakeSubBrush");
             var row = Across(8, (listen, 0), (peak, -1));
             if (Strings.Render(codec["note"]) is { Length: > 0 } note) ToolTipService.SetToolTip(row, note);
             body.Children.Add(row);
+
+            if (codec["peak_margin"]?.GetValue<double>() is double pm && double.IsFinite(pm))
+            {
+                string pmText = string.Create(CultureInfo.InvariantCulture, $"{pm:+0.0;-0.0;0.0} dB");
+                body.Children.Add(Caption(T("목표 최대치까지 여유 %@", pmText), pm < 0 ? "AfterTakeAccentTextBrush" : "AfterTakeSubBrush"));
+            }
+
+            int overCount = codec["overs"]?["count"]?.GetValue<int>() ?? 0;
+            if (overCount > 0)
+            {
+                var places = (codec["overs"]?["places"] as JsonArray)?.OfType<JsonArray>().Take(3).ToArray() ?? [];
+                var overRow = Row(6, Caption(T("0 dBFS를 넘는 곳 %d곳", overCount), "AfterTakeAccentTextBrush"));
+                foreach (var p in places)
+                {
+                    if (p.Count == 0 || p[0]?.GetValue<double>() is not double pStart || !double.IsFinite(pStart)) continue;
+                    double pEnd = p.Count > 1 && p[1]?.GetValue<double>() is double pe && double.IsFinite(pe) ? pe : pStart;
+                    string capturedPreset = preset;
+                    var jump = QuietButton(Ui.Time(pStart), () => _ = Safe(() => ChangeSong(() => _core.ListenCodec(capturedPreset, pStart, pEnd))));
+                    ToolTipService.SetToolTip(jump, T("이곳을 이 압축본으로 반복해 들어요"));
+                    overRow.Children.Add(jump);
+                }
+                body.Children.Add(overRow);
+            }
+            else if (codec["tp_peaks"] is JsonArray { Count: > 0 } tps)
+            {
+                var peaks = tps.OfType<JsonObject>()
+                    .Select(p => p["at"]?.GetValue<double>() ?? double.NaN)
+                    .Where(double.IsFinite)
+                    .Take(3)
+                    .ToArray();
+                if (peaks.Length > 0)
+                {
+                    var tpRow = Row(6, Caption(T("목표 최대치를 넘는 곳 %d곳", tps.Count), "AfterTakeAccentTextBrush"));
+                    foreach (double at in peaks)
+                    {
+                        double capturedAt = at;
+                        string capturedPreset = preset;
+                        var jump = QuietButton(Ui.Time(capturedAt), () => _ = Safe(() => ChangeSong(() => _core.ListenCodec(capturedPreset, capturedAt, capturedAt))));
+                        ToolTipService.SetToolTip(jump, T("이곳을 이 압축본으로 반복해 들어요"));
+                        tpRow.Children.Add(jump);
+                    }
+                    body.Children.Add(tpRow);
+                }
+            }
         }
+
+        if (summary?["previous_summary"] is JsonObject prev)
+        {
+            double builtCeiling = master["loudness"]?["ceiling"]?.GetValue<double>() ?? currentCeiling;
+            var parts = new List<string>();
+            if (prev["ceiling"]?.GetValue<double>() is double oldCeil && double.IsFinite(oldCeil) && Math.Abs(oldCeil - builtCeiling) > 0.05)
+                parts.Add(T("최대치 %@ → %@", Peak(oldCeil), Peak(builtCeiling)));
+            if (prev["worst_tp"]?.GetValue<double>() is double oldWorst && double.IsFinite(oldWorst) && nowWorst is double curWorst)
+                parts.Add(T("코덱 최고 %@ → %@", Peak(oldWorst), Peak(curWorst)));
+            if (parts.Count > 0)
+                body.Children.Add(Caption(T("이전 비교: %@", string.Join(" · ", parts))));
+        }
+
+        if (summary?["suggested_ceiling"]?.GetValue<double>() is double suggested
+            && double.IsFinite(suggested)
+            && suggested < currentCeiling - 0.05
+            && settings is not null)
+        {
+            var lower = OutlineButton(T("목표 최대치 %@로 낮추기", Peak(suggested)), () => _ = Safe(async () =>
+            {
+                var prevSettings = (JsonObject)settings.DeepClone();
+                var nextSettings = (JsonObject)settings.DeepClone();
+                nextSettings["ceiling"] = suggested;
+                try
+                {
+                    await ChangeSong(() =>
+                    {
+                        _core.SetMasterSettings(nextSettings, prevSettings);
+                        settings["ceiling"] = suggested;
+                    });
+                }
+                catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_settings_changed", StringComparison.Ordinal))
+                {
+                    await RefreshStateAsync();
+                    Notify(T("마스터 설정이 바뀌어 저장을 취소했어요. 설정을 확인한 뒤 다시 저장해 주세요."));
+                }
+                catch (CoreException)
+                {
+                    await RefreshStateAsync();
+                    throw;
+                }
+            }));
+            lower.IsEnabled = !busy && !making;
+            ToolTipService.SetToolTip(lower, T("완성본 음량의 최대치를 낮춰 압축본에서 0 dBFS를 넘지 않게 해요. 바꾼 뒤 완성본을 다시 만들어요"));
+            body.Children.Add(Column(4, lower, Caption(T("압축본의 피크가 목표 최대치를 넘어요."))));
+        }
+
         panel.Children.Add(Heading(T("코덱 미리듣기")));
         panel.Children.Add(StudioCard(body, 12));
     }

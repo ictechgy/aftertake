@@ -3165,3 +3165,76 @@ fn archive_refuses_candidate_chosen_externally_before_poll() {
         s.archived_candidates.is_none()
     });
 }
+
+#[test]
+fn master_and_codec_enriched_state_and_listen_master_around() {
+    let d = make_project("v021-master-codec");
+    crate::audio::pcm::wav::write_f32(&d.join("audio.wav"), 2, 48000, &vec![0.0; 48000 * 2 * 4]).unwrap();
+    d.write("project.json", r#"{"schema_version":1,"title":"v021-master-codec","slug":"v021-master-codec","audio":"audio.wav","sample_rate":48000,"channels":2,"duration":4.0}"#);
+    let wav = std::fs::read(d.path().join("audio.wav")).unwrap();
+    std::fs::write(d.path().join("master-1.wav"), &wav).unwrap();
+    std::fs::write(d.path().join("codec-apple.f32"), vec![0u8; 64]).unwrap();
+    d.write(
+        "master.json",
+        &serde_json::json!({
+            "schema_version": 1,
+            "file": "master-1.wav",
+            "created": "2026-12-28T00:00:00Z",
+            "duration": 4.0,
+            "sample_rate": 48000,
+            "loudness": {
+                "on": true, "mode": "true_peak_limit", "effective_mode": "true_peak_limit",
+                "target": -14.0, "ceiling": -1.0,
+                "before": {"i": -18.0, "tp": -2.0}, "after": {"i": -14.0, "tp": -1.0},
+                "gain_db": 4.0, "stopped_by_peak": false, "target_met": true,
+                "max_gr_db": 2.4, "max_gr_time_s": 1.5,
+                "gr_peaks": [{"at": 1.5, "db": 2.4}]
+            },
+            "diagnostics": {"peak_time_s": 1.5, "clip_runs": 0, "low_corr": 0.9},
+            "changed": [],
+            "warnings": [],
+            "inputs": {"fixes": [], "settings": {"denoise": false, "soften": false, "loudness": true, "target": -14.0, "ceiling": -1.0}}
+        }).to_string(),
+    );
+    d.write(
+        "codec.json",
+        &serde_json::json!({
+            "schema_version": 1, "recipe": 3, "master_file": "master-1.wav", "created": "2026-12-28T00:00:00Z",
+            "sample_rate": 48000, "channels": 2,
+            "master_tp": -1.0, "suggested_ceiling": -1.8,
+            "previous_summary": {"master_file": "master-0.wav", "ceiling": -0.5, "worst_tp": 0.4, "over_ceiling_count": 1, "overs_samples": 0},
+            "versions": [{
+                "preset": "apple", "service": "Apple Music", "codec": "AAC", "file": "codec-apple.f32",
+                "kbps": 256, "rate": 48000, "channels": 2,
+                "tp": -0.2, "peak_margin": -0.8, "peak_time_s": 2.1,
+                "overs": {"samples": 0, "count": 0, "places": []},
+                "tp_peaks": [{"at": 2.1, "tp": -0.2}]
+            }]
+        }).to_string(),
+    );
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.poll_files(&mut model.deck);
+    model.app.loaded.insert(crate::audio::MASTER_SLOT);
+
+    let st = model.app.state_json(&model.deck);
+    assert_eq!(st["master"]["loudness"]["max_gr_time_s"], serde_json::json!(1.5));
+    assert_eq!(st["master"]["loudness"]["gr_peaks"][0]["at"], serde_json::json!(1.5));
+    assert_eq!(st["master"]["loudness"]["peak_time_s"], serde_json::json!(1.5));
+    assert_eq!(st["codec"][0]["peak_margin"], serde_json::json!(-0.8));
+    assert_eq!(st["codec"][0]["peak_time_s"], serde_json::json!(2.1));
+    assert_eq!(st["codec"][0]["tp_peaks"][0]["tp"], serde_json::json!(-0.2));
+    assert_eq!(st["codec_summary"]["suggested_ceiling"], serde_json::json!(-1.8));
+    assert_eq!(st["codec_summary"]["previous_summary"]["worst_tp"], serde_json::json!(0.4));
+
+    model.app.listen_master_around(Some((0.2, 2.2)), &mut model.deck);
+    assert_eq!(model.deck.active_slot(), crate::audio::MASTER_SLOT);
+    assert!(model.deck.looping());
+    assert!((model.deck.cursor() - 0.2).abs() < 1e-6);
+
+    // Point timestamp expands to [pt - 1.0, pt + 1.0] clamped to duration.
+    model.app.listen_master_around(Some((2.0, 2.0)), &mut model.deck);
+    assert!(model.deck.looping());
+    assert_eq!(model.app.selection, Some((1.0, 3.0)));
+    assert!((model.deck.cursor() - 1.0).abs() < 1e-6);
+}

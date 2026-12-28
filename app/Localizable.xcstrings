@@ -9404,6 +9404,50 @@
         }
       }
     },
+    "가장 높은 곳": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Highest peak"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最も高い箇所"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最高峰值处"
+          }
+        }
+      }
+    },
+    "가장 많이 눌린 곳": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Most limited"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最も抑えられた箇所"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压限最重处"
+          }
+        }
+      }
+    },
     "가져오기": {
       "localizations": {
         "en": {
@@ -23007,6 +23051,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "距峰值上限余量 %@"
+          }
+        }
+      }
+    },
+    "목표 최대치를 넘는 곳 %d곳": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d spot(s) over target ceiling"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目標の最大値を超える箇所 %dか所"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 处超过目标上限"
           }
         }
       }
@@ -41834,6 +41900,28 @@
         }
       }
     },
+    "이곳을 완성본으로 반복해 들어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loop this spot in the finished song"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この箇所を完成版でループ再生します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在成品中循环试听此处"
+          }
+        }
+      }
+    },
     "이곳을 이 압축본으로 반복해 들어요": {
       "localizations": {
         "en": {
@@ -42342,6 +42430,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "以前的版本"
+          }
+        }
+      }
+    },
+    "이전 비교: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前回の比較: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次对比：%@"
           }
         }
       }
@@ -48125,6 +48235,34 @@
         }
       }
     },
+    "최대치 %@ → %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ceiling %@ → %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最大値 %@ → %@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "최대치 %1$@ → %2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上限 %@ → %@"
+          }
+        }
+      }
+    },
     "최신": {
       "localizations": {
         "en": {
@@ -49271,6 +49409,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "已取消编码试听"
+          }
+        }
+      }
+    },
+    "코덱 최고 %@ → %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codec peak %@ → %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コーデック最高 %@ → %@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "코덱 최고 %1$@ → %2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编解码峰值 %@ → %@"
           }
         }
       }

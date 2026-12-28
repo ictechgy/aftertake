@@ -377,11 +377,41 @@ extension AppModel {
         if gains != appliedGains { appliedGains = gains }
     }
 
+    /// Comparison loudness window: short loops (< `easyLoop` = 3.0 s) expand centered to 3.0 s clamped to song bounds
+    /// so a 180 ms edit does not skew the loudness-match gain; longer loops and the no-loop ±2 s fallback stay as before.
+    static func loudnessReferenceRange(loopRange: ClosedRange<Double>?, cursor: Double, duration: Double) -> ClosedRange<Double> {
+        let win = Self.easyLoop
+        guard let r = loopRange else {
+            let lo = max(0, cursor - 2)
+            let hi = duration > 0 ? min(duration, cursor + 2) : (cursor + 2)
+            return lo...max(lo, hi)
+        }
+        if r.upperBound - r.lowerBound >= win { return r }
+        let mid = (r.lowerBound + r.upperBound) / 2
+        if duration > 0 {
+            if duration <= win { return 0...duration }
+            var a = mid - win / 2
+            var b = mid + win / 2
+            if a < 0 {
+                b = min(duration, b - a)
+                a = 0
+            }
+            if b > duration {
+                a = max(0, a - (b - duration))
+                b = duration
+            }
+            return a...b
+        }
+        let a = max(0, mid - win / 2)
+        return a...(a + win)
+    }
+
     /// The loudness-match levels for where it is now (the loop, else around the cursor); all 1 when it is off.
     private func computeGains() -> [Float] {
         var gains = [Float](repeating: 1, count: Player.slotCount)
         guard loudnessMatch, let p = player, let orig = p.source(0) else { return gains }
-        let r = loopRange ?? max(0, cursor - 2)...(cursor + 2)
+        let songDur = max(duration, orig.duration)
+        let r = Self.loudnessReferenceRange(loopRange: loopRange, cursor: cursor, duration: songDur)
         let a = Int(r.lowerBound * orig.sampleRate), b = Int(r.upperBound * orig.sampleRate)
         let ro = orig.rms(a, b)
         for s in 1..<Player.slotCount where !Player.isCodec(s) {

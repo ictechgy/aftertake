@@ -329,9 +329,45 @@ impl SongApp {
                     json!({
                         "preset": v.preset, "name": super::slots::codec_name(v), "slot": self.codec_slot(v), "ready": self.codec_slot(v).is_some_and(|s| self.codec_ready(s)),
                         "tp": v.tp, "over": super::checklist::over(v), "encoder": v.encoder, "note": opt_text(codec_encoder_note(v)),
+                        "peak_margin": v.peak_margin,
+                        "peak_time_s": v.peak_time_s,
+                        "overs": {"samples": v.overs.samples, "count": v.overs.count, "places": v.overs.places},
+                        "tp_peaks": v.tp_peaks,
                     })
                 })
                 .collect()
+        });
+        let codec_summary: Value = self.codec.as_ref().map_or(Value::Null, |c| {
+            json!({
+                "master_tp": c.master_tp,
+                "suggested_ceiling": c.suggested_ceiling,
+                "previous_summary": c.previous_summary,
+            })
+        });
+        let master_json: Value = self.master.as_ref().map_or(Value::Null, |m| {
+            let loudness = json!({
+                "on": m.loudness.on,
+                "mode": m.loudness.mode,
+                "effective_mode": m.loudness.effective_mode,
+                "target": m.loudness.target,
+                "ceiling": m.loudness.ceiling,
+                "after_i": m.loudness.after.i,
+                "after_tp": m.loudness.after.tp,
+                "stopped_by_peak": m.loudness.stopped_by_peak,
+                "target_met": m.loudness.target_met,
+                "max_gr_db": m.loudness.max_gr_db,
+                "max_gr_time_s": m.loudness.max_gr_time_s,
+                "gr_peaks": m.loudness.gr_peaks,
+                "peak_time_s": m.diagnostics.as_ref().and_then(|d| d.peak_time_s),
+                "low_corr": m.diagnostics.as_ref().and_then(|d| d.low_corr),
+                "clip_runs": m.diagnostics.as_ref().and_then(|d| d.clip_runs),
+            });
+            json!({
+                "file": m.file,
+                "loaded": self.loaded.contains(&MASTER_SLOT),
+                "out_of_date": self.master_out_of_date(),
+                "loudness": loudness,
+            })
         });
         let easy_sounds: Vec<Value> = EasySound::ALL
             .iter()
@@ -426,8 +462,9 @@ impl SongApp {
             "rendering_mark": self.rendering_mark_id,
             "undo": {"can_undo": self.can_undo(), "can_redo": self.can_redo(), "undo_name": self.undo_name(), "redo_name": self.redo_name()},
             "deleted_mark": deleted_mark,
-            "master": self.master.as_ref().map(|m| json!({"file": m.file, "loaded": self.loaded.contains(&MASTER_SLOT), "out_of_date": self.master_out_of_date()})),
+            "master": master_json,
             "codec": codec,
+            "codec_summary": codec_summary,
             "marks_unreadable": self.marks_unreadable,
             "easy_sounds": easy_sounds,
             "note_keys": note_keys(),

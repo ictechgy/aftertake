@@ -141,7 +141,7 @@ public sealed partial class AfterTakeCoreClient
 
     public int SetActiveSlot(int slot) => ActiveSlot(Command(new { type = "SetActiveSlot", slot }));
 
-    public int ListenMaster() => ActiveSlot(Command(new { type = "ListenMaster" }));
+    public int ListenMaster(double? aroundStart = null, double? aroundEnd = null) => ActiveSlot(Command(new { type = "ListenMaster", around = Range(aroundStart, aroundEnd) }));
 
     public int MasterRowTapped() => ActiveSlot(Command(new { type = "MasterRowTapped" }));
 

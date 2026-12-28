@@ -111,3 +111,51 @@ fn pcm_map_rejects_zero_channels() {
     }
     assert!(Pcm::map(&raw, 2, 0.0).is_err());
 }
+
+#[test]
+fn loudness_reference_range_and_compute_gains_match_mac() {
+    use super::transport::{loudness_reference_range, Transport};
+    use super::Player;
+    use std::sync::Arc;
+
+    // 1. Long loop stays unchanged.
+    assert_eq!(loudness_reference_range(Some((5.0, 10.0)), 6.0, 30.0), (5.0, 10.0));
+    // 2. Short loop expands centered to 3.0 s.
+    let (a, b) = loudness_reference_range(Some((10.0, 10.2)), 10.0, 30.0);
+    assert!((a - 8.6).abs() < 1e-9 && (b - 11.6).abs() < 1e-9);
+    // 3. Near start clamps to (0.0, 3.0).
+    let (a, b) = loudness_reference_range(Some((0.2, 0.4)), 0.2, 30.0);
+    assert!((a - 0.0).abs() < 1e-9 && (b - 3.0).abs() < 1e-9);
+    // 4. Near end clamps to (27.0, 30.0).
+    let (a, b) = loudness_reference_range(Some((29.4, 29.8)), 29.5, 30.0);
+    assert!((a - 27.0).abs() < 1e-9 && (b - 30.0).abs() < 1e-9);
+    // 5. No loop keeps ±2 s; short song < 3.0 s returns (0.0, duration).
+    assert_eq!(loudness_reference_range(None, 5.0, 30.0), (3.0, 7.0));
+    assert_eq!(loudness_reference_range(Some((0.5, 0.7)), 0.5, 2.0), (0.0, 2.0));
+
+    // Verify Transport::compute_gains uses the expanded 3.0 s window instead of just a 0.2 s loop.
+    let sr = 1000.0;
+    let frames = 6000usize;
+    let orig_samples = vec![0.1f32; frames * 2];
+    let mut fix_samples = vec![0.1f32; frames * 2];
+    // Put a loud burst inside the 3.0 s window (around 2.0 s) on fix, outside the 0.2 s loop (3.0..3.2).
+    for i in 1800..2200 {
+        fix_samples[i * 2] = 0.8;
+        fix_samples[i * 2 + 1] = 0.8;
+    }
+    let dir = TestDir::new("ss-lrm");
+    let p0 = dir.path().join("orig.wav");
+    let p1 = dir.path().join("fix.wav");
+    wav::write_f32(&p0, 2, sr as u32, &orig_samples).unwrap();
+    wav::write_f32(&p1, 2, sr as u32, &fix_samples).unwrap();
+    let cache = dir.path().join(".cache");
+    let player = Arc::new(Player::new(sr, 2));
+    player.set_source(0, Some(Pcm::load(&p0, &cache).unwrap()));
+    player.set_source(1, Some(Pcm::load(&p1, &cache).unwrap()));
+    let mut tr = Transport::new(player, 6.0);
+    tr.set_loudness_match(true);
+    tr.set_selection(Some((3.0, 3.2)));
+    tr.set_looping(true);
+    let gains = tr.compute_gains();
+    assert!(gains[1] < 0.8, "expected expanded 3.0 s window to attenuate fix gain, got {}", gains[1]);
+}

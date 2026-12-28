@@ -23,6 +23,7 @@ import numpy as np
 
 from . import _os
 from .candidates import MAX_LAG
+from .limiter import true_peak_4x_moments
 from .master import _building, measure
 from .messages import t as tr
 from .project import Project, ProjectError, decode, ffmpeg, now_iso, read_json, write_json
@@ -376,11 +377,17 @@ def _build(project: Project) -> dict:
     versions: list[dict] = []
     skipped: list[dict] = []
     after = (m.get("loudness") or {}).get("after") or {}
+    settings = (m.get("inputs") or {}).get("settings") or {}
+    ceiling = _peak(settings.get("ceiling", -1.0))
+    if ceiling is None:
+        ceiling = -1.0
+    prev_summary = m.get("previous_codec_summary") if isinstance(m.get("previous_codec_summary"), dict) else None
     out = {"schema_version": SCHEMA_VERSION, "recipe": RECIPE, "created": now_iso(), "master_file": m["file"],
            "master_tp": after.get("tp"), "sample_rate": sr, "channels": ch, "frames": n,
-           "format": "f32le", "versions": versions, "skipped": skipped}
+           "format": "f32le", "versions": versions, "skipped": skipped,
+           **({"previous_summary": prev_summary} if prev_summary is not None else {})}
     try:
-        _encode_all(project, src, sr, ch, x, tag, versions, skipped)
+        _encode_all(project, src, sr, ch, x, tag, versions, skipped, ceiling=ceiling)
         if versions:
             out = _peak_advice(out, m)
             write_json(project.root / "codec.json", out)
@@ -415,7 +422,7 @@ def _reasons(skipped: list[dict]) -> str:
 
 
 def _encode_all(project: Project, src: Path, sr: int, ch: int, x: np.ndarray, tag: str, versions: list,
-                skipped: list) -> None:
+                skipped: list, *, ceiling: float = -1.0) -> None:
     """Every preset into versions (audio written) or skipped. `versions` grows as files are written, so a
     failure partway still names what to remove."""
     n = len(x)
@@ -435,5 +442,8 @@ def _encode_all(project: Project, src: Path, sr: int, ch: int, x: np.ndarray, ta
             _write_f32(y, project.root / rel)
             lev = measure(y, sr)
             peak = float(np.abs(y).max()) if n else 0.0
+            _, peak_time_s, tp_peaks = true_peak_4x_moments(y, sr, ceiling, max_count=3)
             version.update({"peak_db": round(20 * np.log10(peak), 2) if peak > 0 else None,
-                            "tp": lev["tp"], "i": lev["i"], "overs": overs(y, sr)})
+                            "tp": lev["tp"], "i": lev["i"], "overs": overs(y, sr),
+                            **({"peak_time_s": peak_time_s} if peak_time_s is not None else {}),
+                            **({"tp_peaks": tp_peaks} if tp_peaks else {})})

@@ -278,7 +278,7 @@ _has_hooks = (
 
 if _has_hooks:
     print(_loading_label, flush=True)
-    _state = {"index": 0, "total_inputs": 1, "saved_for": None, "auto_mps": False}
+    _state = {"index": 0, "total_inputs": 1, "saved_for": None, "auto_mps": False, "auto_cuda": False}
     _orig_parse_args = getattr(_dcli, "parse_args", None)
     if callable(_orig_parse_args):
         def _patched_parse_args(argv=None):
@@ -290,13 +290,17 @@ if _has_hooks:
             if not user_set_overlap and hasattr(parsed, "overlap"):
                 parsed.overlap = _DEFAULT_OVERLAP
             _state["auto_mps"] = False
+            _state["auto_cuda"] = False
             if not user_set_device and hasattr(parsed, "device") and _torch is not None:
                 cuda_ok = False
                 try:
                     cuda_ok = bool(_torch.cuda.is_available())
                 except Exception:
                     cuda_ok = False
-                if not cuda_ok:
+                if cuda_ok:
+                    parsed.device = "cuda"
+                    _state["auto_cuda"] = True
+                else:
                     mps_bk = getattr(getattr(_torch, "backends", None), "mps", None)
                     mps_ok = False
                     if mps_bk is not None and callable(getattr(mps_bk, "is_available", None)):
@@ -313,7 +317,14 @@ if _has_hooks:
     _orig_load_model = getattr(_dinf, "load_model", None) or getattr(_dcli, "load_model", None)
     if callable(_orig_load_model):
         def _patched_load_model(checkpoint, device="cpu"):
-            if _state.get("auto_mps") and str(device) == "mps":
+            dev = str(device)
+            if _state.get("auto_cuda") and dev == "cuda":
+                try:
+                    return _orig_load_model(checkpoint, device)
+                except Exception:
+                    _state["auto_cuda"] = False
+                    return _orig_load_model(checkpoint, "cpu")
+            if _state.get("auto_mps") and dev == "mps":
                 try:
                     return _orig_load_model(checkpoint, device)
                 except Exception:
@@ -394,15 +405,24 @@ if _has_hooks:
                     if (model_obj is not None and hasattr(model_obj, "parameters"))
                     else None
                 )
-                if not (_state.get("auto_mps") and p0 is not None and p0.device.type == "mps"):
+                if _state.get("auto_cuda") and p0 is not None and p0.device.type == "cuda":
+                    _state["auto_cuda"] = False
+                    model_obj.float().to("cpu")
+                    if _torch is not None and hasattr(_torch, "cuda") and hasattr(_torch.cuda, "empty_cache"):
+                        try:
+                            _torch.cuda.empty_cache()
+                        except Exception:
+                            pass
+                elif _state.get("auto_mps") and p0 is not None and p0.device.type == "mps":
+                    _state["auto_mps"] = False
+                    model_obj.float().to("cpu")
+                    if _torch is not None and hasattr(_torch, "mps") and hasattr(_torch.mps, "empty_cache"):
+                        try:
+                            _torch.mps.empty_cache()
+                        except Exception:
+                            pass
+                else:
                     raise
-                _state["auto_mps"] = False
-                model_obj.float().to("cpu")
-                if _torch is not None and hasattr(_torch, "mps") and hasattr(_torch.mps, "empty_cache"):
-                    try:
-                        _torch.mps.empty_cache()
-                    except Exception:
-                        pass
                 progress["done"] = 0
                 progress["last"] = None
                 if instrumented:

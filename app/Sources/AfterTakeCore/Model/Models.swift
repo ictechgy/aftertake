@@ -868,6 +868,15 @@ public struct MasterFile: Codable, Equatable, Sendable {
 
         public init(i: Double? = nil, tp: Double? = nil) { self.i = i; self.tp = tp }
     }
+    public struct PeakMoment: Codable, Equatable, Hashable, Sendable {
+        public var at: Double
+        public var db: Double? = nil
+        public var tp: Double? = nil
+
+        public init(at: Double, db: Double? = nil, tp: Double? = nil) {
+            self.at = at; self.db = db; self.tp = tp
+        }
+    }
     public struct Loudness: Codable, Equatable, Sendable {
         public var on: Bool
         public var target: Double
@@ -884,27 +893,32 @@ public struct MasterFile: Codable, Equatable, Sendable {
         public var lra_before: Double? = nil
         public var lra_after: Double? = nil
         public var max_gr_db: Double? = nil
+        public var max_gr_time_s: Double? = nil
+        public var gr_peaks: [PeakMoment]? = nil
 
         public init(on: Bool, target: Double, ceiling: Double, before: Level, gain_db: Double, after: Level,
                     stopped_by_peak: Bool, mode: String? = nil, effective_mode: String? = nil, target_met: Bool? = nil,
-                    lra_before: Double? = nil, lra_after: Double? = nil, max_gr_db: Double? = nil) {
+                    lra_before: Double? = nil, lra_after: Double? = nil, max_gr_db: Double? = nil,
+                    max_gr_time_s: Double? = nil, gr_peaks: [PeakMoment]? = nil) {
             self.on = on; self.target = target; self.ceiling = ceiling; self.before = before
             self.gain_db = gain_db; self.after = after; self.stopped_by_peak = stopped_by_peak
             self.mode = mode; self.effective_mode = effective_mode; self.target_met = target_met
             self.lra_before = lra_before; self.lra_after = lra_after; self.max_gr_db = max_gr_db
+            self.max_gr_time_s = max_gr_time_s; self.gr_peaks = gr_peaks
         }
     }
     public struct MasterDiagnostics: Codable, Equatable, Sendable {
         public var true_peak_4x_db: Double? = nil
+        public var peak_time_s: Double? = nil
         public var crest_db: Double? = nil
         public var plr_db: Double? = nil
         public var low_corr: Double? = nil
         public var clip_runs: Int? = nil
         public var dc_offset_db: Double? = nil
 
-        public init(true_peak_4x_db: Double? = nil, crest_db: Double? = nil, plr_db: Double? = nil,
+        public init(true_peak_4x_db: Double? = nil, peak_time_s: Double? = nil, crest_db: Double? = nil, plr_db: Double? = nil,
                     low_corr: Double? = nil, clip_runs: Int? = nil, dc_offset_db: Double? = nil) {
-            self.true_peak_4x_db = true_peak_4x_db; self.crest_db = crest_db; self.plr_db = plr_db
+            self.true_peak_4x_db = true_peak_4x_db; self.peak_time_s = peak_time_s; self.crest_db = crest_db; self.plr_db = plr_db
             self.low_corr = low_corr; self.clip_runs = clip_runs; self.dc_offset_db = dc_offset_db
         }
     }
@@ -991,14 +1005,35 @@ public struct CodecFile: Codable, Equatable, Sendable {
         public var tried: [Tried]?
         /// dB between the 완성본's ceiling and this decode's true peak (negative: the decode goes past it)
         public var peak_margin: Double? = nil
+        public var peak_time_s: Double? = nil
+        public var tp_peaks: [MasterFile.PeakMoment]? = nil
         public var id: String { preset }
 
         public init(preset: String, service: String, codec: String, kbps: Int, encoder: String? = nil,
                     file: String, peak_db: Double? = nil, tp: Double? = nil, i: Double? = nil,
-                    overs: Overs, tried: [Tried]? = nil, peak_margin: Double? = nil) {
+                    overs: Overs, tried: [Tried]? = nil, peak_margin: Double? = nil,
+                    peak_time_s: Double? = nil, tp_peaks: [MasterFile.PeakMoment]? = nil) {
             self.preset = preset; self.service = service; self.codec = codec; self.kbps = kbps
             self.encoder = encoder; self.file = file; self.peak_db = peak_db; self.tp = tp; self.i = i
             self.overs = overs; self.tried = tried; self.peak_margin = peak_margin
+            self.peak_time_s = peak_time_s; self.tp_peaks = tp_peaks
+        }
+    }
+    public struct PreviousSummary: Codable, Equatable, Sendable {
+        public var master_file: String? = nil
+        public var ceiling: Double? = nil
+        public var master_i: Double? = nil
+        public var master_tp: Double? = nil
+        public var worst_tp: Double? = nil
+        public var over_ceiling_count: Int? = nil
+        public var overs_samples: Int? = nil
+
+        public init(master_file: String? = nil, ceiling: Double? = nil, master_i: Double? = nil,
+                    master_tp: Double? = nil, worst_tp: Double? = nil,
+                    over_ceiling_count: Int? = nil, overs_samples: Int? = nil) {
+            self.master_file = master_file; self.ceiling = ceiling; self.master_i = master_i
+            self.master_tp = master_tp; self.worst_tp = worst_tp
+            self.over_ceiling_count = over_ceiling_count; self.overs_samples = overs_samples
         }
     }
     public struct Tried: Codable, Equatable, Sendable {
@@ -1027,13 +1062,15 @@ public struct CodecFile: Codable, Equatable, Sendable {
     public var skipped: [Skipped]?
     /// a lower ceiling that keeps every decode under full scale (nil: the ceiling there is fine)
     public var suggested_ceiling: Double? = nil
+    public var previous_summary: PreviousSummary? = nil
 
     public init(recipe: Int? = nil, created: String, master_file: String, master_tp: Double? = nil,
                 sample_rate: Double, channels: Int, versions: [Version], skipped: [Skipped]? = nil,
-                suggested_ceiling: Double? = nil) {
+                suggested_ceiling: Double? = nil, previous_summary: PreviousSummary? = nil) {
         self.recipe = recipe; self.created = created; self.master_file = master_file
         self.master_tp = master_tp; self.sample_rate = sample_rate; self.channels = channels
         self.versions = versions; self.skipped = skipped; self.suggested_ceiling = suggested_ceiling
+        self.previous_summary = previous_summary
     }
 }
 

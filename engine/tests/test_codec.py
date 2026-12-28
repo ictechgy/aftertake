@@ -650,3 +650,43 @@ def test_a_held_note_late_by_whole_periods_is_told_by_its_hit():
     x += (0.05 * np.sin(2 * np.pi * 12000 * np.arange(len(x)) / SR))[:, None].astype(np.float32)
     x[int(2.0 * SR):int(2.0 * SR) + 30] += 0.6
     assert C.offset(x, np.concatenate([np.zeros((600, 2), np.float32), x])[: len(x)], SR) == (0, 0)
+
+
+def test_codec_records_tp_peaks_and_carries_previous_summary(song, monkeypatch):
+    m = M.build(song)
+    # Attach a prior codec summary onto master.json as master.build() does after a rebuild.
+    mj = read_json(song.root / "master.json")
+    prev = {
+        "master_file": "master-0.wav",
+        "ceiling": -0.5,
+        "master_tp": -0.5,
+        "worst_tp": 0.4,
+        "over_ceiling_count": 1,
+        "overs_samples": 0,
+    }
+    write_json(song.root / "master.json", {**mj, "previous_codec_summary": prev})
+    monkeypatch.setattr(
+        C,
+        "true_peak_4x_moments",
+        lambda y, sr, threshold_dbtp, **kw: (0.2, 1.25, [{"at": 1.25, "tp": 0.2}, {"at": 2.4, "tp": -0.4}]),
+    )
+    c = C.build(song)
+    assert c["previous_summary"] == prev
+    assert c["master_file"] == m["file"]
+    for v in c["versions"]:
+        assert v["peak_time_s"] == 1.25
+        assert v["tp_peaks"] == [{"at": 1.25, "tp": 0.2}, {"at": 2.4, "tp": -0.4}]
+
+
+def test_true_peak_4x_moments_finds_intersample_peak_above_ceiling():
+    from aftertake_engine.limiter import true_peak_4x_moments
+
+    n = 2 * SR
+    y = np.zeros((n, 2), dtype=np.float32)
+    # Alternating ±0.88 pair at 1.2 s has sample peak < 0 dBFS yet 4x true peak > -1.0 dBTP.
+    idx = int(1.2 * SR)
+    y[idx:idx + 8, 0] = [0.88, -0.88, 0.88, -0.88, 0.88, -0.88, 0.88, -0.88]
+    tp_db, peak_time_s, peaks = true_peak_4x_moments(y, SR, -1.0)
+    assert tp_db > -1.0
+    assert peak_time_s is not None and abs(peak_time_s - 1.2) < 0.05
+    assert peaks and abs(peaks[0]["at"] - 1.2) < 0.05 and peaks[0]["tp"] > -1.0

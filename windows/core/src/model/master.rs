@@ -153,6 +153,17 @@ pub struct MasterLevel {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PeakMoment {
+    pub at: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tp: Option<f64>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MasterLoudness {
     pub on: bool,
     pub target: f64,
@@ -175,6 +186,10 @@ pub struct MasterLoudness {
     pub lra_after: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_gr_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_gr_time_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gr_peaks: Option<Vec<PeakMoment>>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -183,6 +198,8 @@ pub struct MasterLoudness {
 pub struct MasterDiagnostics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub true_peak_4x_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_time_s: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crest_db: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -313,6 +330,30 @@ pub struct CodecVersion {
     /// dB between the 완성본's ceiling and this decode's true peak (negative: the decode goes past it)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_margin: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_time_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tp_peaks: Option<Vec<PeakMoment>>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CodecPreviousSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_i: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_tp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worst_tp: Option<f64>,
+    #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
+    pub over_ceiling_count: Option<i64>,
+    #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
+    pub overs_samples: Option<i64>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -339,6 +380,8 @@ pub struct CodecFile {
     /// a lower ceiling that keeps every decode under full scale (none: the ceiling there is fine)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggested_ceiling: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_summary: Option<CodecPreviousSummary>,
     #[serde(flatten)]
     pub extra: Extra,
 }

@@ -2357,4 +2357,71 @@ final class ModelStateTests: XCTestCase {
         model.appearance = .system
         XCTAssertEqual(model.appearance, .system)
     }
+
+    @MainActor
+    func testMasterAndCodecNewPeakAndSummaryFieldsDecodeAndListenAround() throws {
+        let masterJSON = """
+        {
+          "schema_version": 1,
+          "file": "master-1.wav",
+          "created": "2026-12-28T00:00:00Z",
+          "duration": 10.0,
+          "sample_rate": 48000,
+          "loudness": {
+            "on": true, "mode": "true_peak_limit", "effective_mode": "true_peak_limit",
+            "target": -14.0, "ceiling": -1.0,
+            "before": {"i": -18.0, "tp": -2.0}, "after": {"i": -14.0, "tp": -1.0},
+            "gain_db": 4.0, "stopped_by_peak": false, "target_met": true,
+            "max_gr_db": 2.3, "max_gr_time_s": 4.5,
+            "gr_peaks": [{"at": 4.5, "db": 2.3}, {"at": 8.1, "db": 1.7}]
+          },
+          "diagnostics": {"peak_time_s": 4.5, "clip_runs": 0},
+          "changed": [],
+          "warnings": [],
+          "inputs": {"fixes": [], "settings": {"denoise": false, "soften": false, "loudness": true, "target": -14.0, "ceiling": -1.0}}
+        }
+        """
+        let master = try JSONDecoder().decode(MasterFile.self, from: Data(masterJSON.utf8))
+        XCTAssertEqual(master.loudness.max_gr_time_s, 4.5)
+        XCTAssertEqual(master.loudness.gr_peaks?.first?.at, 4.5)
+        XCTAssertEqual(master.loudness.gr_peaks?.first?.db, 2.3)
+        XCTAssertEqual(master.diagnostics?.peak_time_s, 4.5)
+
+        let codecJSON = """
+        {
+          "schema_version": 1, "recipe": 3, "master_file": "master-1.wav", "created": "2026-12-28T00:00:00Z",
+          "sample_rate": 48000, "channels": 2,
+          "master_tp": -1.0, "suggested_ceiling": -1.8,
+          "previous_summary": {"master_file": "master-0.wav", "ceiling": -0.5, "worst_tp": 0.4, "over_ceiling_count": 1, "overs_samples": 0},
+          "versions": [{
+            "preset": "apple", "service": "Apple Music", "codec": "AAC", "kbps": 256, "file": "codec-apple.f32",
+            "tp": -0.2, "peak_margin": -0.8, "peak_time_s": 3.2,
+            "overs": {"samples": 0, "count": 0, "places": []},
+            "tp_peaks": [{"at": 3.2, "tp": -0.2}]
+          }]
+        }
+        """
+        let codec = try JSONDecoder().decode(CodecFile.self, from: Data(codecJSON.utf8))
+        XCTAssertEqual(codec.versions[0].peak_time_s, 3.2)
+        XCTAssertEqual(codec.versions[0].tp_peaks?.first?.at, 3.2)
+        XCTAssertEqual(codec.versions[0].tp_peaks?.first?.tp, -0.2)
+        XCTAssertEqual(codec.previous_summary?.worst_tp, 0.4)
+        let line = try XCTUnwrap(CodecBlock.previousSummaryLine(codec, currentCeiling: -1.0))
+        XCTAssertTrue(line.contains("-0.5") && line.contains("-1.0") && line.contains("0.4") && line.contains("-0.2"))
+
+        // Verify listenMaster(around:) clamps and sets a 2 s loop on the master slot.
+        let d = try makeProject("listen-master-around")
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(0) }
+        try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("master-1.wav"))
+        try JSONSerialization.data(withJSONObject: try JSONSerialization.jsonObject(with: Data(masterJSON.utf8))).write(to: d.appendingPathComponent("master.json"))
+        model.reloadMaster()
+        wait { model.loadedSlots.contains(Player.masterSlot) }
+        model.listenMaster(around: 0.2)
+        XCTAssertEqual(model.activeSlot, Player.masterSlot)
+        XCTAssertTrue(model.looping)
+        XCTAssertEqual(model.selection?.lowerBound ?? -1, 0.0, accuracy: 1e-6)
+        XCTAssertGreaterThan(model.selection?.upperBound ?? 0, 0.5)
+    }
 }

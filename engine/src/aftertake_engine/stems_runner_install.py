@@ -27,6 +27,7 @@ import socket
 import ssl
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -56,6 +57,20 @@ RUNNER_PYTHON = "3.12.13"
 # Every `uv pip install` ignores packages published after this instant (UTC, so the cutoff does not move with
 # the Mac's time zone): the pinned runners and all their dependencies resolve as they did when this was tested.
 PYPI_EXCLUDE_NEWER = "2026-12-19T00:00:00Z"
+PYTORCH_CUDA_TAG = "cu128"
+# PyTorch cu128 wheel index metadata omits PEP 700 upload timestamps, so uv drops +cu128 wheels under
+# --exclude-newer unless torch/torchaudio/torchvision are explicitly exempted.
+_CUDA_EXCLUDE_OVERRIDES = (
+    "--exclude-newer-package", "torch=false",
+    "--exclude-newer-package", "torchaudio=false",
+    "--exclude-newer-package", "torchvision=false",
+)
+_CUDA_APPROX_SIZE_MB: dict[str, int] = {
+    "deformer-m": 4100,
+    "deformer-s": 3650,
+    "audio-separator": 4400,
+    "demucs-cli": 4300,
+}
 # Checked with `uv pip compile --python-version 3.12 --python-platform aarch64-apple-darwin` (macOS 15) under
 # the cutoff: demucs 4.1.0 installs from wheels only (4.0.1 is an sdist on the old torchaudio I/O);
 # audio-separator 0.49.1 needs diffq built from source (no cp312 macOS wheel), so the Xcode Command Line Tools.
@@ -1143,9 +1158,81 @@ def _clean_installer_env() -> dict[str, str]:
     # move them (a package index the user's network needs, UV_INDEX_URL and the like, is left as it is)
     env["UV_NO_CONFIG"] = "1"
     for key in ("UV_EXCLUDE_NEWER", "UV_PYTHON", "UV_PRERELEASE", "UV_RESOLUTION", "UV_OVERRIDE",
-                "UV_CONSTRAINT", "UV_PYTHON_PREFERENCE", "UV_SYSTEM_PYTHON", "UV_PYTHON_DOWNLOADS"):
+                "UV_CONSTRAINT", "UV_PYTHON_PREFERENCE", "UV_SYSTEM_PYTHON", "UV_PYTHON_DOWNLOADS",
+                "UV_TORCH_BACKEND"):
         env.pop(key, None)
     return env
+
+
+def runner_accelerator_info(
+    *,
+    platform: str | None = None,
+    env=None,
+    gpu_detector: Callable[[], dict[str, Any] | None] | None = None,
+) -> dict[str, Any]:
+    """Select the accelerator backend for managed stem runners on this machine.
+
+    Respects ``AFTERTAKE_RUNNER_DEVICE=cpu|cuda`` overrides. On Windows, detects NVIDIA GPUs via
+    ``_os.detect_nvidia_gpu`` so installs pick PyTorch ``cu128`` wheels automatically when available.
+    """
+    plat = sys.platform if platform is None else platform
+    environ = os.environ if env is None else env
+    override = str(environ.get("AFTERTAKE_RUNNER_DEVICE") or "").strip().lower()
+    if override == "cpu":
+        return {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None}
+    if plat == "win32":
+        gpu = _os.detect_nvidia_gpu(platform=plat, env=environ) if gpu_detector is None else gpu_detector()
+        if gpu is not None:
+            return {
+                "accelerator": "cuda",
+                "cuda_tag": PYTORCH_CUDA_TAG,
+                "gpu_name": str(gpu.get("name") or "") or None,
+            }
+        if override == "cuda":
+            return {
+                "accelerator": "cuda",
+                "cuda_tag": PYTORCH_CUDA_TAG,
+                "gpu_name": None,
+            }
+        return {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None}
+    if plat == "darwin" and _os.apple_silicon(plat):
+        return {"accelerator": "mps", "cuda_tag": None, "gpu_name": None}
+    return {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None}
+
+
+def _uv_torch_flags(accel: dict[str, Any]) -> list[str]:
+    if accel.get("accelerator") != "cuda":
+        return []
+    tag = str(accel.get("cuda_tag") or PYTORCH_CUDA_TAG)
+    return ["--torch-backend", tag, *_CUDA_EXCLUDE_OVERRIDES]
+
+
+def _runner_pypi_spec(spec: dict[str, Any], accel: dict[str, Any]) -> str:
+    if spec["id"] == "audio-separator" and accel.get("accelerator") == "cuda":
+        return f"audio-separator[gpu]=={AUDIO_SEPARATOR_VERSION}"
+    return str(spec["pypi_spec"])
+
+
+def _group_accelerators(group: str) -> set[str]:
+    """Return normalized installed accelerators recorded by readable receipts sharing ``group``."""
+    accels: set[str] = set()
+    try:
+        rdir = _receipts_dir()
+    except ProjectError:
+        return accels
+    if not rdir.is_dir():
+        return accels
+    for p in rdir.glob("*.json"):
+        if _os.is_link(p):
+            continue
+        try:
+            data = read_json(p)
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("venv_group") == group:
+            raw = str(data.get("accelerator") or "").strip().lower()
+            accels.add(raw or "cpu")
+    return accels
 
 
 def _managed_uv_ok(local_tool: Path, *, expected_archive_sha256: str | None = None) -> bool:
@@ -1315,6 +1402,7 @@ def list_managed_runners() -> list[dict[str, Any]]:
     """
     allow_nc = nc_runner_install_enabled()
     registry = _registry_by_id()
+    avail = runner_accelerator_info()
     out: list[dict[str, Any]] = []
     for spec in MANAGED_RUNNERS:
         if spec["non_commercial_only"] and not allow_nc:
@@ -1353,6 +1441,20 @@ def list_managed_runners() -> list[dict[str, Any]]:
             if _is_managed_entry(registry.get(reg_id), receipt):
                 registered_id = reg_id
         sys_exe = _detect_system_executable(spec["entrypoint"])
+        installed_accel = (
+            (str(receipt.get("accelerator") or "").strip().lower() or ("mps" if _os.apple_silicon() else "cpu"))
+            if (installed and receipt is not None)
+            else None
+        )
+        gpu_name = (
+            (receipt.get("gpu_name") if (installed and receipt and receipt.get("gpu_name")) else None)
+            or avail["gpu_name"]
+        )
+        approx_size_mb = (
+            _CUDA_APPROX_SIZE_MB.get(rid, spec["approx_size_mb"])
+            if avail["accelerator"] == "cuda"
+            else spec["approx_size_mb"]
+        )
         out.append({
             "id": rid,
             "name": tr(spec["name"]),
@@ -1361,7 +1463,7 @@ def list_managed_runners() -> list[dict[str, Any]]:
             "weights_license": tr(spec["weights_license"]),
             "license_tier": spec["license_tier"],
             "non_commercial_only": bool(spec["non_commercial_only"]),
-            "approx_size_mb": int(spec["approx_size_mb"]),
+            "approx_size_mb": int(approx_size_mb),
             "venv_group": spec["venv_group"],
             "entrypoint": spec["entrypoint"],
             "terms_url": spec["terms_url"],
@@ -1378,6 +1480,9 @@ def list_managed_runners() -> list[dict[str, Any]]:
             "installed_bytes": installed_bytes,
             "installed_at": receipt.get("installed_at") if (installed and receipt) else None,
             "system_executable": sys_exe,
+            "accelerator": installed_accel,
+            "available_accelerator": avail["accelerator"],
+            "gpu_name": gpu_name,
         })
     return out
 
@@ -1410,6 +1515,8 @@ def install_managed_runner(
     _ensure_no_symlink(lock_path)
     with file_lock(lock_path):
         _check_cancel(cancel_check)
+        accel = runner_accelerator_info()
+        torch_flags = _uv_torch_flags(accel)
         uv = ensure_uv(log=log, cancel_check=cancel_check)
         env = _clean_installer_env()
         venv_dir = _venvs_dir() / spec["venv_group"]
@@ -1419,8 +1526,17 @@ def install_managed_runner(
         _ensure_no_symlink(exe_path)
         exclude = ["--exclude-newer", PYPI_EXCLUDE_NEWER]
 
-        if not venv_py.is_file():
-            # missing, or left half-made by a stopped install: start it again from nothing
+        prior_accels = _group_accelerators(spec["venv_group"])
+        target_accel = accel["accelerator"]
+        needs_venv_rebuild = bool(
+            venv_dir.is_dir()
+            and (
+                (target_accel == "cuda" and any(a != "cuda" for a in prior_accels))
+                or (target_accel != "cuda" and "cuda" in prior_accels)
+            )
+        )
+        if not venv_py.is_file() or needs_venv_rebuild:
+            # missing, half-made, or crossing the CPU <-> CUDA wheel boundary: recreate from scratch
             log(tr("격리 가상환경 만드는 중… ({group})", group=spec["venv_group"]))
             venv_dir.parent.mkdir(parents=True, exist_ok=True)
             if venv_dir.is_dir():
@@ -1435,6 +1551,7 @@ def install_managed_runner(
 
         ckpt_path: Path | None = None
         ckpt_sha: str | None = None
+        package_spec = _runner_pypi_spec(spec, accel) if spec["kind"] != "deformer" else f"DeFormer@{DEFORMER_COMMIT}"
         if spec["kind"] == "deformer":
             if not exe_path.is_file():
                 log(tr("DeFormer 공식 소스 내려받는 중…"))
@@ -1455,7 +1572,7 @@ def install_managed_runner(
                         raise ProjectError(tr("DeFormer 소스 압축 구조가 예상과 달라요."))
                     log(tr("DeFormer 패키지 설치 중… (PyTorch 포함으로 몇 분 걸릴 수 있어요)"))
                     _run_streaming(
-                        [str(uv), "pip", "install", "--python", str(venv_py), *exclude, str(roots[0])],
+                        [str(uv), "pip", "install", "--python", str(venv_py), *exclude, *torch_flags, str(roots[0])],
                         env=env,
                         log=log,
                         cancel_check=cancel_check,
@@ -1488,7 +1605,7 @@ def install_managed_runner(
         else:
             log(tr("{name} 설치 중… (몇 분 걸릴 수 있어요)", name=shown_name))
             _run_streaming(
-                [str(uv), "pip", "install", "--python", str(venv_py), *exclude, spec["pypi_spec"]],
+                [str(uv), "pip", "install", "--python", str(venv_py), *exclude, *torch_flags, package_spec],
                 env=env,
                 log=log,
                 cancel_check=cancel_check,
@@ -1530,7 +1647,10 @@ def install_managed_runner(
                 "checkpoint_sha256": ckpt_sha,
                 "source_commit": DEFORMER_COMMIT if spec["kind"] == "deformer" else None,
                 "hf_revision": DEFORMER_HF_REV if spec["kind"] == "deformer" else None,
-                "package_spec": spec.get("pypi_spec") or f"DeFormer@{DEFORMER_COMMIT}",
+                "package_spec": package_spec,
+                "accelerator": accel["accelerator"],
+                "cuda_tag": accel["cuda_tag"],
+                "gpu_name": accel["gpu_name"],
                 "exclude_newer": PYPI_EXCLUDE_NEWER,
                 "python_request": RUNNER_PYTHON,
                 "uv_pinned": UV_VERSION,
@@ -1541,6 +1661,19 @@ def install_managed_runner(
             }
             _receipts_dir().mkdir(parents=True, exist_ok=True)
             write_json(_receipt_path(rid), receipt)
+            if needs_venv_rebuild:
+                for sib in _receipts_dir().glob("*.json"):
+                    if sib.stem == rid or _os.is_link(sib):
+                        continue
+                    try:
+                        sib_data = read_json(sib)
+                    except (OSError, ValueError):
+                        continue
+                    if isinstance(sib_data, dict) and sib_data.get("venv_group") == spec["venv_group"]:
+                        sib_data["accelerator"] = accel["accelerator"]
+                        sib_data["cuda_tag"] = accel["cuda_tag"]
+                        sib_data["gpu_name"] = accel["gpu_name"]
+                        write_json(sib, sib_data)
         log(tr("설치 완료: {name}", name=shown_name))
         return {"runner": registered, "receipt": receipt}
 
