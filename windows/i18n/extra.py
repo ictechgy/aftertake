@@ -603,9 +603,9 @@ T: "dict[str, tuple[str, str, str]]" = {
         "約 %@ GB",
         "约 %@ GB",
     ),
-    "줄어드는 마디에 MIDI 클립이 있어 마디 수를 줄일 수 없어요. 해당 마디의 클립을 먼저 옮기거나 지워 주세요.": (
-        "Can’t shorten this section because MIDI clips start in the bars being removed. Move or delete those clips first.",
-        "短くすると消える小節に MIDI クリップがあるため小節数を減らせません。先にそのクリップを移動するか削除してください。",
-        "要缩短的小节中包含 MIDI 片段，无法减少小节数。请先移动或删除这些片段。",
+    "줄어드는 마디에서 시작하는 MIDI 클립에 음표가 있어 마디 수를 줄일 수 없어요. 피아노 롤에서 해당 클립의 음표를 모두 지운 뒤 다시 줄여 주세요(빈 클립은 함께 정리돼요).": (
+        "Can’t shorten this section because MIDI clips starting in the bars being removed still have notes. Clear all notes from those clips in the piano roll and try again (empty clips are removed automatically).",
+        "短くすると消える小節から始まる MIDI クリップにノートがあるため小節数を減らせません。ピアノロールでそのクリップのノートをすべて消してからもう一度お試しください（空のクリップは自動で整理されます）。",
+        "要缩短的小节中开始的 MIDI 片段仍包含音符，无法减少小节数。请在钢琴卷帘中清除这些片段的全部音符后重试（空片段会自动清理）。",
     ),
 }

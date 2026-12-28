@@ -18,6 +18,7 @@ public sealed partial class MainWindow
     /// <summary>The clip open in the roll, or the instrument a new one is to be made for (its first note makes it).</summary>
     private string? _beatClipId, _beatNewClipTrack;
     private string? _beatNoteId;
+    private bool _beatClipUnselected;
     private int _beatOctave = 4, _beatNoteLength = 2;
 
     private static JsonObject[] Clips(JsonObject beat) => (beat["clips"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
@@ -41,7 +42,7 @@ public sealed partial class MainWindow
         var clips = Clips(beat).Where(c => c["track_id"]?.GetValue<string>() == track).ToArray();
         int here = (BeatGrid.SectionStart(SectionBars(beat), _beatSectionId) ?? 0) + _beatBar;
         if ((clips.FirstOrDefault(c => Covers(c, here)) ?? clips.FirstOrDefault()) is { } clip) ChooseClip(beat, clip);
-        else (_beatClipId, _beatNoteId, _beatNewClipTrack) = (null, null, track);
+        else (_beatClipId, _beatNoteId, _beatNewClipTrack, _beatClipUnselected) = (null, null, track, false);
     }
 
     /// <summary>The clip in the roll, with the bar and the octave moved to where it has something to show.</summary>
@@ -50,7 +51,7 @@ public sealed partial class MainWindow
         var sections = SectionBars(beat);
         int here = (BeatGrid.SectionStart(sections, _beatSectionId) ?? 0) + _beatBar;
         if (!Covers(clip, here) && BeatGrid.SectionAt(sections, Span(clip).Start) is { } place) ChooseSection(place.Id, place.Bar);
-        (_beatClipId, _beatNoteId, _beatNewClipTrack) = (clip["id"]?.GetValue<string>(), null, null);
+        (_beatClipId, _beatNoteId, _beatNewClipTrack, _beatClipUnselected) = (clip["id"]?.GetValue<string>(), null, null, false);
         if ((clip["notes"] as JsonArray)?.OfType<JsonObject>().MinBy(n => n["step"]?.GetValue<double>() ?? 0) is { } first)
             _beatOctave = Math.Clamp((int)(first["pitch"]?.GetValue<double>() ?? 60) / 12 - 1, 0, 7);
     }
@@ -63,12 +64,12 @@ public sealed partial class MainWindow
         int sectionStart = BeatGrid.SectionStart(SectionBars(beat), _beatSectionId) ?? 0, songBar = sectionStart + _beatBar;
 
         if (_beatNewClipTrack is not null && instruments.All(t => t["id"]?.GetValue<string>() != _beatNewClipTrack)) _beatNewClipTrack = null;
-        var clip = _beatNewClipTrack is null ? clips.FirstOrDefault(c => c["id"]?.GetValue<string>() == _beatClipId)
+        var clip = !_beatClipUnselected && _beatNewClipTrack is null ? clips.FirstOrDefault(c => c["id"]?.GetValue<string>() == _beatClipId)
             ?? clips.FirstOrDefault(c => Span(c).Start == songBar) ?? clips.FirstOrDefault(c => Covers(c, songBar)) ?? clips.FirstOrDefault() : null;
-        if (clip is null) _beatNewClipTrack ??= instruments.FirstOrDefault()?["id"]?.GetValue<string>();
-        if (clip is null && _beatNewClipTrack is null) return;
+        if (!_beatClipUnselected && clip is null) _beatNewClipTrack ??= instruments.FirstOrDefault()?["id"]?.GetValue<string>();
+        if (!_beatClipUnselected && clip is null && _beatNewClipTrack is null) return;
         _beatClipId = clip?["id"]?.GetValue<string>();
-        string track = clip?["track_id"]?.GetValue<string>() ?? _beatNewClipTrack!;
+        string? track = clip?["track_id"]?.GetValue<string>() ?? _beatNewClipTrack;
 
         // Which clip: every one there is, and a new one for each instrument.
         string About(JsonObject c) => $"{(c["name"]?.GetValue<string>() is { Length: > 0 } own ? own : TrackName(beat, c["track_id"]?.GetValue<string>()))} · "
@@ -76,11 +77,12 @@ public sealed partial class MainWindow
         string New(string? id) => T("+ %@ 새 클립", TrackName(beat, id));
         string[] choices = [.. clips.Select(About), .. instruments.Select(t => New(t["id"]?.GetValue<string>()))];
         int chosen = clip is not null ? Array.IndexOf(clips, clip)
-            : clips.Length + Array.FindIndex(instruments, t => t["id"]?.GetValue<string>() == _beatNewClipTrack);
+            : _beatNewClipTrack is not null ? clips.Length + Array.FindIndex(instruments, t => t["id"]?.GetValue<string>() == _beatNewClipTrack)
+            : -1;
         var clipBox = Choice(T("클립"), choices, chosen, n => _ = Safe(() => ShowBeatAsync(() =>
         {
             if (n < clips.Length) ChooseClip(beat, clips[n]);
-            else (_beatClipId, _beatNoteId, _beatNewClipTrack) = (null, null, instruments[n - clips.Length]["id"]?.GetValue<string>());
+            else (_beatClipId, _beatNoteId, _beatNewClipTrack, _beatClipUnselected) = (null, null, instruments[n - clips.Length]["id"]?.GetValue<string>(), false);
         })));
         clipBox.MaxWidth = 340;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(clipBox, "Beat.Clip");
@@ -89,7 +91,8 @@ public sealed partial class MainWindow
         if (notes.All(n => n["id"]?.GetValue<string>() != _beatNoteId)) _beatNoteId = null;
         int newStart = BeatGrid.NewClipStart(sectionStart, _beatBar);
         var span = clip is null ? (Start: newStart, Bars: 4, Loop: null) : Span(clip);
-        int? first = BeatGrid.ClipStep(songBar, 0, span.Start, span.Bars, span.Loop);
+        bool canEditRoll = !_beatClipUnselected && (clip is not null || (track is not null && clips.Length < 128));
+        int? first = canEditRoll ? BeatGrid.ClipStep(songBar, 0, span.Start, span.Bars, span.Loop) : null;
 
         var lengths = new (int Steps, string Name)[] { (1, "1/16"), (2, "1/8"), (4, "1/4"), (8, "1/2"), (16, "1/1") };
         var length = Choice(T("음표 길이"), lengths.Select(l => l.Name).ToArray(), Math.Max(0, Array.FindIndex(lengths, l => l.Steps == _beatNoteLength)),
@@ -105,15 +108,16 @@ public sealed partial class MainWindow
         panel.Children.Add(new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") });
         panel.Children.Add(Row(10, Label(T("피아노 롤"), 14, true), clipBox));
         panel.Children.Add(Row(14, Field(T("옥타브"), octave), Field(T("음표 길이"), length), delete));
-        if (first is null)
+        if (clip is not null && first is null)
             panel.Children.Add(Row(10, Label(T("이 마디는 고른 클립 밖이에요. 클립은 %lld–%lld마디에 있어요.", span.Start + 1, span.Start + span.Bars), 12, color: "AfterTakeAccentTextBrush"),
-                OutlineButton(T("클립으로 가기"), () => _ = Safe(() => ShowBeatAsync(() => ChooseClip(beat, clip!))))));
+                OutlineButton(T("클립으로 가기"), () => _ = Safe(() => ShowBeatAsync(() => ChooseClip(beat, clip))))));
 
         panel.Children.Add(Roll(notes, first, (pitch, step, room) =>
         {
+            if (track is null || (clipId is null && clips.Length >= 128)) return;
             string id = clipId ?? "clip-" + Guid.NewGuid().ToString("N");
             _core.BeatSetMidiNote(id, track, "note-" + Guid.NewGuid().ToString("N"), pitch, step, Math.Min(_beatNoteLength, room), 0.85, span.Start);
-            (_beatClipId, _beatNoteId, _beatNewClipTrack) = (id, null, null);
+            (_beatClipId, _beatNoteId, _beatNewClipTrack, _beatClipUnselected) = (id, null, null, false);
         }, span));
         panel.Children.Add(Label(T("빈 칸을 누르면 음표를 넣고, 음표의 첫 칸을 누르면 지워요. 이어진 칸을 누르면 음표를 골라요."), 12, color: "AfterTakeSubBrush"));
     }

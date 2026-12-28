@@ -1711,6 +1711,7 @@ internal sealed class TimelineCanvas
     private async Task ReleaseAsync(Point position)
     {
         MoveTo(position);
+        if (!_dragging) return;
         if (_dragZone == DragZone.Mark && _dragMark is { } dm)
         {
             bool active = dm.Active;

@@ -68,6 +68,7 @@ public sealed partial class MainWindow
     private void StartBeatView()
     {
         _beatSectionId = _beatClipId = _beatNoteId = _beatNewClipTrack = null;
+        _beatClipUnselected = false;
         _beatBar = 0;
         _beatLooping = _beatMetronome = false;
         _beatLoop = null;
@@ -480,6 +481,32 @@ public sealed partial class MainWindow
         {
             _beatClipId = nextClipId;
             _beatNewClipTrack = null;
+            _beatClipUnselected = false;
+        }
+        else
+        {
+            JsonObject? beatAfterEmpty = reply["beat"] as JsonObject;
+            string? prevClip = _beatClipId;
+            string? prevTrack = _beatNewClipTrack
+                ?? (prevClip is not null && beatAfterEmpty is not null
+                    ? Clips(beatAfterEmpty).FirstOrDefault(c => c["id"]?.GetValue<string>() == prevClip)?["track_id"]?.GetValue<string>()
+                    : null);
+            var instruments = beatAfterEmpty is not null ? Instruments(beatAfterEmpty) : [];
+            int clipCount = beatAfterEmpty is not null ? Clips(beatAfterEmpty).Length : 0;
+            string? newTrack = prevTrack is not null && instruments.Any(t => t["id"]?.GetValue<string>() == prevTrack)
+                ? prevTrack
+                : instruments.FirstOrDefault()?["id"]?.GetValue<string>();
+            _beatClipId = null;
+            if (newTrack is not null && clipCount < 128)
+            {
+                _beatNewClipTrack = newTrack;
+                _beatClipUnselected = false;
+            }
+            else
+            {
+                _beatNewClipTrack = null;
+                _beatClipUnselected = true;
+            }
         }
     }
 
@@ -533,7 +560,7 @@ public sealed partial class MainWindow
         {
             if (ex.Code != "invalid_argument" || !ex.Message.Contains("section_shrink_clips_in_removed_bars", StringComparison.Ordinal))
                 return false;
-            Notify(T("줄어드는 마디에 MIDI 클립이 있어 마디 수를 줄일 수 없어요. 해당 마디의 클립을 먼저 옮기거나 지워 주세요."),
+            Notify(T("줄어드는 마디에서 시작하는 MIDI 클립에 음표가 있어 마디 수를 줄일 수 없어요. 피아노 롤에서 해당 클립의 음표를 모두 지운 뒤 다시 줄여 주세요(빈 클립은 함께 정리돼요)."),
                 T("마디 수 바꾸기"), InfoBarSeverity.Warning);
             return true;
         });
@@ -662,7 +689,7 @@ public sealed partial class MainWindow
             add.Items.Add(MenuItem(SoundName(sound), () => ChangeSong(() =>
             {
                 string? id = _core.BeatAddInstrument(SoundName(sound), sound)["id"]?.GetValue<string>();
-                (_beatClipId, _beatNoteId, _beatNewClipTrack) = (null, null, id);
+                (_beatClipId, _beatNoteId, _beatNewClipTrack, _beatClipUnselected) = (null, null, id, false);
             })));
         panel.Children.Add(MenuButton(T("악기 트랙 추가"), add));
         return panel;
