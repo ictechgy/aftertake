@@ -383,6 +383,7 @@ final class AppModel: ObservableObject {
             case remakeStaleFixes
             case retryCodec
             case openSetupGuide
+            case discardPendingRecordingFailure
         }
         struct Action: Identifiable, Equatable {
             let id = UUID()

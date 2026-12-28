@@ -277,6 +277,42 @@ def rename(src, dst, *, tries: int = 40, wait: float = 0.05) -> None:
         time.sleep(wait)
 
 
+def publish_exclusive(src, dst, *, tries: int = 40, wait: float = 0.05) -> bool:
+    """Atomically publish a completed file `src` to `dst` only if `dst` does not exist.
+    Never overwrites or removes `dst`, and refuses links (including dangling symlinks)."""
+    if is_link(dst):
+        raise LinkRefused(errno.ELOOP, "link", str(dst))
+    if IS_WINDOWS:
+        for left in range(max(1, tries) - 1, -1, -1):
+            try:
+                os.rename(src, dst)
+                return True
+            except FileExistsError:
+                if is_link(dst):
+                    raise LinkRefused(errno.ELOOP, "link", str(dst)) from None
+                return False
+            except OSError as exc:
+                if is_link(dst):
+                    raise LinkRefused(errno.ELOOP, "link", str(dst)) from exc
+                if os.path.lexists(dst):
+                    return False
+                if left == 0 or not _held(exc):
+                    raise
+            time.sleep(wait)
+        return False
+    try:
+        os.link(src, dst)
+    except FileExistsError:
+        if is_link(dst):
+            raise LinkRefused(errno.ELOOP, "link", str(dst)) from None
+        return False
+    try:
+        unlink(src)
+    except OSError:
+        pass
+    return True
+
+
 def remove_tree(path, *, tries: int = 40, wait: float = 0.05) -> None:
     """Clean a private staging tree, retrying short Windows sharing violations as for replace()."""
     for left in range(max(1, tries) - 1, -1, -1):

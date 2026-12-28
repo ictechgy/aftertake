@@ -18,7 +18,7 @@ enum BeatMIDIQuantize: Int, CaseIterable, Hashable {
     }
 }
 
-enum BeatMIDIRecordMode: CaseIterable, Hashable {
+enum BeatMIDIRecordMode: String, Codable, CaseIterable, Hashable {
     case overdub, replace
 
     var label: String {
@@ -27,6 +27,34 @@ enum BeatMIDIRecordMode: CaseIterable, Hashable {
         case .replace: String(localized: "교체")
         }
     }
+}
+
+struct PendingMIDIRecording: Codable, Equatable {
+    var clip: MidiClip
+    var mode: BeatMIDIRecordMode
+}
+
+struct BeatRecoveryEnvelope: Codable {
+    var pending_midi_recordings: [PendingMIDIRecording]?
+}
+
+struct BeatRecoveryDocument: Encodable {
+    let beat: BeatDocument
+    let pending_midi_recordings: [PendingMIDIRecording]
+
+    private enum CodingKeys: String, CodingKey { case pending_midi_recordings }
+
+    func encode(to encoder: Encoder) throws {
+        try beat.encode(to: encoder)
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(pending_midi_recordings, forKey: .pending_midi_recordings)
+    }
+}
+
+enum MIDIRecordingCommitFailure: Error, Equatable {
+    case missingTrack
+    case clipLimit
+    case invalidDocument
 }
 
 struct BeatMIDIRoute: Equatable {
@@ -458,6 +486,7 @@ extension BeatModel {
 
     func beginMIDITake(row: String, startBar: Int, limitBars: Int, looping: Bool, stepFrames: Double) {
         midiRecordWhenReady = false
+        if !pendingMIDIRecordings.isEmpty, !retryPendingMIDIRecordings() { return }
         guard isMIDIRow(row), startBar >= 0, limitBars > 0, stepFrames.isFinite, stepFrames > 0 else { return }
         var take = BeatMIDITake(row: row, startBar: startBar, limitBars: min(64, limitBars), looping: looping,
                                stepFrames: stepFrames, quantize: midiQuantize, mode: midiRecordMode)
@@ -482,36 +511,69 @@ extension BeatModel {
         }
     }
 
-    @discardableResult
-    func stopMIDIRecording(atStep step: Double? = nil) -> Bool {
-        midiRecordWhenReady = false
-        guard var take = midiTake else { return true }
-        let end = step ?? midiRecordStep() ?? 0
-        midiTake = nil
-        midiRecordingTrackID = nil
-        stopRecordingPlayback()
-        guard let recorded = take.finish(at: end, name: trackName(for: take.row)) else { return true }
-        var clips = doc.effectiveClips
+    static func sanitizePendingMIDIRecordings(_ raw: [PendingMIDIRecording]) -> [PendingMIDIRecording] {
+        raw.compactMap { entry in
+            var clip = entry.clip
+            let cid = clip.id.trimmingCharacters(in: .whitespaces)
+            clip.id = cid.isEmpty ? "clip-" + BeatDocument.newID() : cid
+            clip.start_bar = max(0, clip.start_bar)
+            clip.bars = min(64, max(1, clip.bars))
+            clip.loop_bars = clip.loop_bars.flatMap { l -> Int? in
+                let clamped = min(clip.bars, max(1, l))
+                return clamped >= clip.bars ? nil : clamped
+            }
+            let maxNoteStep = Double((clip.loop_bars ?? clip.bars) * 16)
+            var noteIDs = Set<String>()
+            let cleanNotes: [MidiNote] = clip.notes.compactMap { nt -> MidiNote? in
+                guard nt.step.isFinite, nt.len.isFinite, nt.vel.isFinite else { return nil }
+                let st = max(0, nt.step)
+                guard st < maxNoteStep else { return nil }
+                var nid = nt.id.trimmingCharacters(in: .whitespaces)
+                if nid.isEmpty || !noteIDs.insert(nid).inserted {
+                    repeat { nid = BeatDocument.newID() } while !noteIDs.insert(nid).inserted
+                }
+                return MidiNote(
+                    id: nid,
+                    pitch: min(108, max(21, nt.pitch)),
+                    step: (st * 1000).rounded() / 1000,
+                    len: min(64, max(0.25, (nt.len * 1000).rounded() / 1000)),
+                    vel: min(1.0, max(0.05, (nt.vel * 1000).rounded() / 1000))
+                )
+            }.sorted { ($0.step, $0.pitch) < ($1.step, $1.pitch) }
+            guard !cleanNotes.isEmpty else { return nil }
+            clip.notes = cleanNotes
+            return PendingMIDIRecording(clip: clip, mode: entry.mode)
+        }
+    }
+
+    func applyMIDIRecording(_ pending: PendingMIDIRecording,
+                            to base: BeatDocument) -> Result<(clips: [MidiClip], selection: String), MIDIRecordingCommitFailure> {
+        var recorded = pending.clip
+        let row = recorded.track_id
+        guard row == "keys" || row == "bass" || base.instrument(row) != nil else {
+            return .failure(.missingTrack)
+        }
+        var clips = base.effectiveClips
         let range = recorded.start_bar..<(recorded.start_bar + recorded.bars)
         var selection = recorded.id
-        if take.mode == .overdub,
-           let index = clips.firstIndex(where: { $0.track_id == take.row && $0.muted != true
+        if pending.mode == .overdub,
+           let index = clips.firstIndex(where: { $0.track_id == row && $0.muted != true
                && $0.start_bar <= range.lowerBound && $0.start_bar + $0.bars >= range.upperBound }) {
-            let base = expandedMIDIClip(clips[index], in: clips[index].start_bar..<(clips[index].start_bar + clips[index].bars))
-            let offset = Double((recorded.start_bar - base.start_bar) * 16)
-            clips[index] = base
+            let existing = expandedMIDIClip(clips[index], in: clips[index].start_bar..<(clips[index].start_bar + clips[index].bars))
+            let offset = Double((recorded.start_bar - existing.start_bar) * 16)
+            clips[index] = existing
             clips[index].notes += recorded.notes.map { note in
                 var note = note
                 note.step += offset
                 return note
             }
             clips[index].notes.sort { ($0.step, $0.pitch) < ($1.step, $1.pitch) }
-            selection = base.id
+            selection = existing.id
         } else {
-            if take.mode == .replace {
+            if pending.mode == .replace {
                 clips = clips.flatMap { clip -> [MidiClip] in
                     let end = clip.start_bar + clip.bars
-                    guard clip.track_id == take.row, clip.start_bar < range.upperBound, end > range.lowerBound else { return [clip] }
+                    guard clip.track_id == row, clip.start_bar < range.upperBound, end > range.lowerBound else { return [clip] }
                     var pieces: [MidiClip] = []
                     if clip.start_bar < range.lowerBound {
                         pieces.append(expandedMIDIClip(clip, in: clip.start_bar..<range.lowerBound))
@@ -525,21 +587,70 @@ extension BeatModel {
                 }
             }
             guard clips.count < BeatDocument.maxClips else {
-                uncommittedMIDIClip = recorded
-                recordingCommitFailed = true
-                showSoundWarnings([String(localized: "MIDI 클립은 최대 \(BeatDocument.maxClips)개까지 넣을 수 있어요")])
-                giveKeysBack()
-                return false
+                return .failure(.clipLimit)
+            }
+            if clips.contains(where: { $0.id == recorded.id }) {
+                recorded.id = "clip-" + BeatDocument.newID()
+                selection = recorded.id
             }
             clips.append(recorded)
         }
-        change(String(localized: "MIDI 녹음")) { $0.clips = clips }
-        uncommittedMIDIClip = nil
-        recordingCommitFailed = false
-        selectedClipID = selection
-        editorTab = .pianoRoll
+        var candidate = base
+        candidate.clips = clips
+        let sanitized = candidate.sanitized(soundBank: soundBank)
+        guard sanitized.clip(selection) != nil,
+              sanitized.effectiveClips.count == clips.count else {
+            return .failure(.invalidDocument)
+        }
+        return .success((clips, selection))
+    }
+
+    func commitSingleMIDIRecording(_ pending: PendingMIDIRecording) -> Bool {
+        guard !unreadable, !recordingBusy else { return false }
+        switch applyMIDIRecording(pending, to: doc) {
+        case .success(let (clips, selection)):
+            change(String(localized: "MIDI 녹음")) { $0.clips = clips }
+            guard doc.clip(selection) != nil else { return false }
+            selectedClipID = selection
+            editorTab = .pianoRoll
+            return true
+        case .failure(.clipLimit):
+            showSoundWarnings([String(localized: "MIDI 클립은 최대 \(BeatDocument.maxClips)개까지 넣을 수 있어요")])
+            return false
+        case .failure(.missingTrack):
+            showSoundWarnings([String(localized: "녹음한 악기 트랙이 삭제되어 MIDI 테이크를 반영하지 못했어요. 실행 취소(⌘Z)로 트랙을 되돌리거나 복구 사본을 저장하세요")])
+            return false
+        case .failure(.invalidDocument):
+            showSoundWarnings([String(localized: "MIDI 녹음을 비트 문서에 반영하지 못했어요. 복구 사본을 저장해 두세요")])
+            return false
+        }
+    }
+
+    @discardableResult
+    func stopMIDIRecording(atStep step: Double? = nil) -> Bool {
+        midiRecordWhenReady = false
+        guard var take = midiTake else { return !hasPendingRecordingFailure }
+        let end = step ?? midiRecordStep() ?? 0
+        midiTake = nil
+        midiRecordingTrackID = nil
+        stopRecordingPlayback()
+        guard let recorded = take.finish(at: end, name: trackName(for: take.row)) else {
+            giveKeysBack()
+            return !hasPendingRecordingFailure
+        }
+        let pending = PendingMIDIRecording(clip: recorded, mode: take.mode)
+        if !pendingMIDIRecordings.isEmpty, !retryPendingMIDIRecordings() {
+            pendingMIDIRecordings.append(pending)
+            giveKeysBack()
+            return false
+        }
+        guard commitSingleMIDIRecording(pending) else {
+            pendingMIDIRecordings.append(pending)
+            giveKeysBack()
+            return false
+        }
         giveKeysBack()
-        return true
+        return !audioRecordingCommitFailed
     }
 
     private func expandedMIDIClip(_ clip: MidiClip, in bars: Range<Int>) -> MidiClip {

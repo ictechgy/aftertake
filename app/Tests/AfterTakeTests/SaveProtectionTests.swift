@@ -611,7 +611,8 @@ final class SaveProtectionTests: ProjectTestCase {
         for mode in ["close", "flush"] {
             let dBeat = try makeBeatFolder("beat-rec-\(mode)")
             let app = AppModel()
-            app.undoManager = UndoManager()
+            let undo = UndoManager()
+            app.undoManager = undo
             app.open(dBeat)
             let beat = try XCTUnwrap(app.beat)
             beat.player.headless = true
@@ -643,50 +644,200 @@ final class SaveProtectionTests: ProjectTestCase {
         }
     }
 
-    /// MIDI clip limit failure and audio recorder finish failure must block close/switch until retried or force-discarded.
+    /// MIDI clip limit failure, recovery copy round-trip, deleted track rejection, queued recordings,
+    /// replace-mode retry semantics, and sticky audio failure must all hold without silent loss.
     func testRecordingCommitFailureBlocksCloseAndSwitchUntilRetryOrForce() throws {
+        func makeTake(row: String, startBar: Int = 0, limitBars: Int = 4,
+                      mode: BeatMIDIRecordMode = .overdub, pitch: UInt8) -> BeatMIDITake {
+            var take = BeatMIDITake(row: row, startBar: startBar, limitBars: limitBars, looping: false,
+                                    stepFrames: 6000, quantize: .off, mode: mode)
+            take.receive(BeatMIDIEvent(channel: 0, message: .noteOn(pitch, 100)),
+                         port: .init(source: 1, channel: 0), step: 0)
+            take.receive(BeatMIDIEvent(channel: 0, message: .noteOff(pitch)),
+                         port: .init(source: 1, channel: 0), step: 4)
+            return take
+        }
+
+        // 1. Valid 128-clip limit (Finding E) + recovery copy save & reopen round-trip.
         let dBeat = try makeBeatFolder("beat-rec-full")
+        let dRecovery = try makeBeatFolder("beat-rec-recovery")
         let dSong = try makeProject("beat-rec-switch-song")
         let app = AppModel()
-        app.undoManager = UndoManager()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        app.undoManager = undo
+        func separateUndo(_ body: () -> Void) {
+            undo.beginUndoGrouping()
+            defer { undo.endUndoGrouping() }
+            body()
+        }
         app.open(dBeat)
         let beat = try XCTUnwrap(app.beat)
         beat.player.headless = true
         beat.previewOnPick = false
-        let row = try XCTUnwrap(beat.addInstrumentTrack(createStarterClip: false))
+        var createdRow: String?
+        separateUndo { createdRow = beat.addInstrumentTrack(createStarterClip: false) }
+        let row = try XCTUnwrap(createdRow)
         let filler = (0..<BeatDocument.maxClips).map { i in
-            MidiClip(id: "filler-\(i)", track_id: "other-track", name: "F", start_bar: 0, bars: 1, notes: [])
+            MidiClip(id: "filler-\(i)", track_id: "bass", name: "F", start_bar: 0, bars: 1, notes: [])
         }
-        beat.change("fill") { $0.clips = filler }
+        separateUndo { beat.change("fill") { $0.clips = filler } }
         XCTAssertTrue(beat.flush())
         XCTAssertFalse(beat.isDirty)
 
-        var take = BeatMIDITake(row: row, startBar: 0, limitBars: 4, looping: false,
-                                stepFrames: 6000, quantize: .off, mode: .overdub)
-        take.receive(BeatMIDIEvent(channel: 0, message: .noteOn(64, 100)),
-                     port: .init(source: 1, channel: 0), step: 0)
-        take.receive(BeatMIDIEvent(channel: 0, message: .noteOff(64)),
-                     port: .init(source: 1, channel: 0), step: 4)
-        beat.midiTake = take
+        beat.midiTake = makeTake(row: row, pitch: 64)
         beat.midiRecordingTrackID = row
-
         XCTAssertFalse(beat.close())
-        XCTAssertNotNil(beat.uncommittedMIDIClip)
-        XCTAssertTrue(beat.recordingCommitFailed)
+        XCTAssertEqual(beat.pendingMIDIRecordings.count, 1)
+        XCTAssertTrue(beat.hasPendingRecordingFailure)
         XCTAssertTrue(app.hasUnsavedEdits)
         XCTAssertFalse(app.flush())
         XCTAssertFalse(app.open(dSong))
         XCTAssertEqual(app.root, dBeat)
 
-        // Making room lets retry commit and persist the pending MIDI take.
-        beat.change("free-slot") { $0.clips?.removeLast() }
-        XCTAssertTrue(app.flush())
-        XCTAssertNil(beat.uncommittedMIDIClip)
-        XCTAssertFalse(beat.recordingCommitFailed)
-        let saved = try XCTUnwrap(ProjectFiles(root: dBeat).read(BeatDocument.self, "beat.json"))
-        XCTAssertTrue(saved.effectiveClips.contains { $0.track_id == row && $0.notes.contains { $0.pitch == 64 } })
+        // Save recovery copy and reopen from it: all 128 bass clips AND pending take A survive.
+        let recoveryURL = dBeat.appendingPathComponent("beat.recovery.json")
+        XCTAssertTrue(app.saveRecoveryCopy(to: recoveryURL))
+        let recoveryData = try Data(contentsOf: recoveryURL)
+        try recoveryData.write(to: dRecovery.appendingPathComponent("beat.json"), options: .atomic)
+        let reopened = BeatModel(root: dRecovery, title: "Recovery")
+        reopened.player.headless = true
+        reopened.previewOnPick = false
+        XCTAssertEqual(reopened.doc.effectiveClips.count, BeatDocument.maxClips)
+        XCTAssertEqual(reopened.pendingMIDIRecordings.count, 1)
+        XCTAssertEqual(reopened.pendingMIDIRecordings.first?.clip.notes.first?.pitch, 64)
+        XCTAssertEqual(reopened.pendingMIDIRecordings.first?.mode, .overdub)
+        reopened.change("tempo-while-pending") { $0.tempo = 104 }
+        XCTAssertTrue(reopened.flush())
+        XCTAssertFalse(reopened.close())
+        XCTAssertTrue(reopened.close(force: true))
+        let reopenedAfterFlush = BeatModel(root: dRecovery, title: "RecoveryAfterFlush")
+        reopenedAfterFlush.player.headless = true
+        reopenedAfterFlush.previewOnPick = false
+        XCTAssertEqual(reopenedAfterFlush.doc.tempo, 104)
+        XCTAssertEqual(reopenedAfterFlush.pendingMIDIRecordings.count, 1)
+        XCTAssertEqual(reopenedAfterFlush.pendingMIDIRecordings.first?.clip.notes.first?.pitch, 64)
+        reopenedAfterFlush.change("free-slot") { $0.clips?.removeLast() }
+        XCTAssertTrue(reopenedAfterFlush.close())
+        let reloadedFromRecovery = BeatModel(root: dRecovery, title: "Recovery2")
+        reloadedFromRecovery.player.headless = true
+        reloadedFromRecovery.previewOnPick = false
+        XCTAssertEqual(reloadedFromRecovery.doc.effectiveClips.count, BeatDocument.maxClips)
+        XCTAssertTrue(reloadedFromRecovery.pendingMIDIRecordings.isEmpty)
+        XCTAssertTrue(reloadedFromRecovery.doc.effectiveClips.contains {
+            $0.track_id == row && $0.notes.contains { $0.pitch == 64 }
+        })
+        XCTAssertTrue(reloadedFromRecovery.close(force: true))
 
-        // Audio recorder finish() failure (overrun with zero completed passes) also blocks close/switch.
+        // 2. Deleted target track rejects retry until Undo restores the track (Finding E).
+        separateUndo { beat.removeInstrumentTrack(row) }
+        separateUndo { beat.change("free-slot-after-delete") { $0.clips?.removeLast() } }
+        XCTAssertFalse(beat.retryPendingRecordingCommit())
+        XCTAssertFalse(app.flush())
+        XCTAssertEqual(beat.pendingMIDIRecordings.count, 1)
+        beat.undo()
+        beat.undo()
+        XCTAssertNotNil(beat.doc.instrument(row))
+        XCTAssertEqual(beat.doc.effectiveClips.count, BeatDocument.maxClips)
+        XCTAssertFalse(beat.retryPendingRecordingCommit())
+
+        // 3. Second recording never discards take A (Finding B).
+        // B1: Still at 128 clips -> toggleRecording() is blocked; direct stopMIDIRecording queues [A, B].
+        beat.midiArmedTrackID = row
+        beat.toggleRecording()
+        XCTAssertFalse(beat.recordingBusy)
+        XCTAssertEqual(beat.pendingMIDIRecordings.count, 1)
+        beat.midiTake = makeTake(row: row, startBar: 1, pitch: 67)
+        beat.midiRecordingTrackID = row
+        var stoppedB1 = true
+        separateUndo { stoppedB1 = beat.stopMIDIRecording() }
+        XCTAssertFalse(stoppedB1)
+        XCTAssertEqual(beat.pendingMIDIRecordings.map { $0.clip.notes.first?.pitch }, [64, 67])
+
+        // B2: Free 1 slot -> direct take C commits A first, then queues [B, C] (never losing A!).
+        separateUndo { beat.change("free-one-slot") { $0.clips?.removeLast() } }
+        beat.midiTake = makeTake(row: row, startBar: 2, pitch: 69)
+        beat.midiRecordingTrackID = row
+        var stoppedB2 = true
+        separateUndo { stoppedB2 = beat.stopMIDIRecording() }
+        XCTAssertFalse(stoppedB2)
+        XCTAssertTrue(beat.doc.effectiveClips.contains {
+            $0.track_id == row && $0.notes.contains { $0.pitch == 64 }
+        })
+        XCTAssertEqual(beat.pendingMIDIRecordings.map { $0.clip.notes.first?.pitch }, [67, 69])
+
+        // Free two more slots so B and C both flush and survive reload.
+        separateUndo {
+            beat.change("free-two-slots") {
+                $0.clips?.removeAll { $0.id == "filler-0" || $0.id == "filler-1" }
+            }
+        }
+        var flushedBC = false
+        separateUndo { flushedBC = app.flush() }
+        XCTAssertTrue(flushedBC)
+        XCTAssertTrue(beat.pendingMIDIRecordings.isEmpty)
+        XCTAssertFalse(beat.hasPendingRecordingFailure)
+        let saved = try XCTUnwrap(ProjectFiles(root: dBeat).read(BeatDocument.self, "beat.json"))
+        for pitch in [64, 67, 69] {
+            XCTAssertTrue(saved.effectiveClips.contains {
+                $0.track_id == row && $0.notes.contains { $0.pitch == pitch }
+            })
+        }
+
+        // 4. Replace mode retry preserves .replace split semantics (Finding D).
+        let dReplace = try makeBeatFolder("beat-rec-replace")
+        let replaceApp = AppModel()
+        let replaceUndo = UndoManager()
+        replaceApp.undoManager = replaceUndo
+        replaceApp.open(dReplace)
+        let rBeat = try XCTUnwrap(replaceApp.beat)
+        rBeat.player.headless = true
+        rBeat.previewOnPick = false
+        let rRow = try XCTUnwrap(rBeat.addInstrumentTrack(createStarterClip: false))
+        let bass126 = (0..<(BeatDocument.maxClips - 2)).map { i in
+            MidiClip(id: "b-\(i)", track_id: "bass", name: "B", start_bar: 0, bars: 1, notes: [])
+        }
+        let fourBarClip = MidiClip(
+            id: "orig-4bar",
+            track_id: rRow,
+            name: "Orig",
+            start_bar: 0,
+            bars: 4,
+            notes: [
+                MidiNote(pitch: 60, step: 0, len: 1, vel: 0.8),
+                MidiNote(pitch: 62, step: 16, len: 1, vel: 0.8),
+                MidiNote(pitch: 64, step: 32, len: 1, vel: 0.8),
+                MidiNote(pitch: 65, step: 48, len: 1, vel: 0.8),
+            ]
+        )
+        rBeat.change("setup-replace") { $0.clips = bass126 + [fourBarClip] }
+        XCTAssertEqual(rBeat.doc.effectiveClips.count, BeatDocument.maxClips - 1)
+        XCTAssertTrue(rBeat.flush())
+
+        rBeat.midiTake = makeTake(row: rRow, startBar: 1, limitBars: 1, mode: .replace, pitch: 72)
+        rBeat.midiRecordingTrackID = rRow
+        XCTAssertFalse(rBeat.stopMIDIRecording())
+        XCTAssertEqual(rBeat.pendingMIDIRecordings.count, 1)
+        XCTAssertEqual(rBeat.pendingMIDIRecordings.first?.mode, .replace)
+        // Two consecutive flushes must BOTH return false (never degrading .replace to .overdub).
+        XCTAssertFalse(replaceApp.flush())
+        XCTAssertFalse(replaceApp.flush())
+
+        rBeat.change("free-bass-slot") { $0.clips?.removeAll { $0.id == "b-0" } }
+        XCTAssertTrue(replaceApp.flush())
+        let rSaved = try XCTUnwrap(ProjectFiles(root: dReplace).read(BeatDocument.self, "beat.json"))
+        XCTAssertEqual(rSaved.effectiveClips.count, BeatDocument.maxClips)
+        let rowClips = rSaved.effectiveClips.filter { $0.track_id == rRow }.sorted { $0.start_bar < $1.start_bar }
+        XCTAssertEqual(rowClips.map(\.start_bar), [0, 1, 2])
+        XCTAssertEqual(rowClips.map(\.bars), [1, 1, 2])
+        XCTAssertEqual(rowClips[0].notes.map(\.pitch), [60])
+        XCTAssertEqual(rowClips[1].notes.map(\.pitch), [72])
+        XCTAssertEqual(rowClips[2].notes.map(\.pitch), [64, 65])
+        XCTAssertTrue(replaceApp.closeProject(force: true))
+
+        // 5. Audio recorder finish() failure stays sticky across no-op toggleRecording() until discarded (Finding F).
+        beat.midiArmedTrackID = nil
+        beat.armedAudioTracks.removeAll()
         let rec = try BeatRecorder(root: dBeat,
                                    selections: [.init(id: "mic", channel: 0, records: true, monitors: false)],
                                    rate: 48_000, passFrames: 180, passes: 2, latencyMS: 0,
@@ -697,10 +848,41 @@ final class SaveProtectionTests: ProjectTestCase {
         beat.recordAnchor = (0, nil, 96_000)
         beat.recordingState = .recording
         XCTAssertFalse(beat.close())
-        XCTAssertTrue(beat.recordingCommitFailed)
+        XCTAssertTrue(beat.audioRecordingCommitFailed)
         XCTAssertTrue(app.hasUnsavedEdits)
+
+        // Pressing Record with no armed tracks must NOT clear audioRecordingCommitFailed.
+        beat.toggleRecording()
+        XCTAssertTrue(beat.audioRecordingCommitFailed)
+        XCTAssertFalse(app.flush())
+
+        // While audioRecordingCommitFailed is true, unblocking a pending MIDI take still commits MIDI alone.
+        beat.midiTake = makeTake(row: row, startBar: 3, pitch: 74)
+        beat.midiRecordingTrackID = row
+        var stoppedWithAudioFail = true
+        separateUndo { stoppedWithAudioFail = beat.stopMIDIRecording() }
+        XCTAssertFalse(stoppedWithAudioFail)
+        XCTAssertEqual(beat.pendingMIDIRecordings.map { $0.clip.notes.first?.pitch }, [74])
+        separateUndo { beat.change("free-slot-during-audio-fail") { $0.clips?.removeAll { $0.id == "filler-2" } } }
+        var midiRetried = false
+        separateUndo { midiRetried = beat.retryPendingMIDIRecordings() }
+        XCTAssertTrue(midiRetried)
+        XCTAssertTrue(beat.pendingMIDIRecordings.isEmpty)
+        XCTAssertTrue(beat.doc.effectiveClips.contains {
+            $0.track_id == row && $0.notes.contains { $0.pitch == 74 }
+        })
+        XCTAssertTrue(beat.flush())
+        XCTAssertTrue(beat.audioRecordingCommitFailed)
+        XCTAssertFalse(app.flush())
+
         XCTAssertFalse(app.open(dSong))
         XCTAssertEqual(app.root, dBeat)
+        let discardAction = try XCTUnwrap(app.activeError?.actions.first {
+            $0.kind == .discardPendingRecordingFailure
+        })
+        app.performErrorAction(discardAction)
+        XCTAssertFalse(beat.audioRecordingCommitFailed)
+        XCTAssertTrue(app.flush())
         XCTAssertTrue(app.closeProject(force: true))
         XCTAssertNil(app.root)
     }

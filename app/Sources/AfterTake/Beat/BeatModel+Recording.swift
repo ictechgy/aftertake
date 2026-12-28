@@ -153,7 +153,9 @@ extension BeatModel {
     func toggleRecording() {
         if recordingBusy { stopRecording(); return }
         guard !unreadable, !isPreviewingProposal, !showVibePicker, !bridgingSong, !importingAudio else { return }
-        if uncommittedMIDIClip == nil { recordingCommitFailed = false }
+        if !pendingMIDIRecordings.isEmpty, !retryPendingMIDIRecordings() {
+            return
+        }
         if midiArmedTrackID != nil {
             midiRecordWhenReady = true
             startMIDIRecordingWhenReady()
@@ -251,7 +253,7 @@ extension BeatModel {
                 recordWhenReady = false
                 inputGeneration &+= 1
             }
-            return !recordingCommitFailed
+            return !hasPendingRecordingFailure
         }
         if recordingState != .saving {
             stopRecordingPlayback()
@@ -270,7 +272,7 @@ extension BeatModel {
 
     @discardableResult
     private func completeRecording(_ session: BeatRecorder, result: Result<BeatRecorder.Result, Error>, refreshMonitor: Bool) -> Bool {
-        guard recorder === session else { return !recordingCommitFailed }
+        guard recorder === session else { return !hasPendingRecordingFailure }
         let anchor = recordAnchor
         recordAnchor = nil
         recorder = nil
@@ -278,21 +280,19 @@ extension BeatModel {
         var committed = true
         if let anchor, case .success(let captured) = result, captured.longestPassFrames > 0 {
             committed = commitRecording(captured, start: anchor.startBar, loopBars: anchor.loopBars, barFrames: anchor.barFrames)
-            recordingCommitFailed = !committed
+            if !committed { audioRecordingCommitFailed = true }
             if let fault = captured.fault {
                 NSLog("AfterTake: recording interrupted after saving takes: \(fault)")
                 showError(String(localized: "녹음이 중단됐어요. 저장된 테이크는 남겨 두었어요"))
             }
         } else if case .failure(let error) = result {
-            recordingCommitFailed = true
+            audioRecordingCommitFailed = true
             committed = false
             NSLog("AfterTake: recording failed: \(error)")
             showError(String(localized: "녹음을 저장하지 못했어요"))
-        } else {
-            recordingCommitFailed = false
         }
         if refreshMonitor { refreshInput() }
-        return committed
+        return committed && !hasPendingRecordingFailure
     }
 
     private func recordingClip(track: String, startBar: Double) -> AudioClip? {

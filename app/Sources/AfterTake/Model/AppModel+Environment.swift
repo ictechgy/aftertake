@@ -163,6 +163,8 @@ extension AppModel {
         case .openSetupGuide:
             refreshEnvironmentStatus(force: true)
             showSetupGuide = true
+        case .discardPendingRecordingFailure:
+            beat?.discardPendingRecordingFailure()
         }
     }
 

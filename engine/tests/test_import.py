@@ -648,25 +648,99 @@ def test_force_rollback_preserves_absent_file_overwritten_after_seed_creation(tm
     src = tmp_path / "song.wav"
     encode(np.zeros((SR, 2), dtype=np.float32), src, SR)
     dst = import_song(src, slug="existing")
+    old_meta = read_json(dst / "project.json")
     for name in ("marks.json", "candidates.json"):
         (dst / name).unlink()
+    original_create = importer._create_json_exclusive
     original_write = importer.write_json
-    real_mkdir = Path.mkdir
-    app_marks = {"schema_version": 1, "marks": [{"id": "written-after-seed"}]}
-    eng_cands = {"schema_version": 1, "candidates": [{"id": "cand-after-seed"}]}
+    app_marks = {"schema_version": 1, "marks": [{"id": "mac-lockless-save"}]}
 
-    def overwrite_after_seed_then_fail(self, *args, **kwargs):
-        if self == dst / "candidates":
-            original_write(dst / "marks.json", app_marks)
-            original_write(dst / "candidates.json", eng_cands)
-            raise OSError("failed after concurrent overwrite")
-        return real_mkdir(self, *args, **kwargs)
+    def mac_overwrite_then_fail_candidates(path, data):
+        created = original_create(path, data)
+        if path.name == "marks.json":
+            # Simulate a lock-free Mac write immediately replacing the newly seeded file.
+            original_write(path, app_marks)
+            return created
+        if path.name == "candidates.json":
+            raise OSError("failed while seeding candidates")
+        return created
 
-    monkeypatch.setattr(Path, "mkdir", overwrite_after_seed_then_fail)
-    with pytest.raises(OSError, match="failed after concurrent overwrite"):
+    monkeypatch.setattr(importer, "_create_json_exclusive", mac_overwrite_then_fail_candidates)
+    with pytest.raises(OSError, match="failed while seeding candidates"):
         import_song(src, slug="existing", force=True)
+    assert read_json(dst / "project.json") == old_meta
     assert read_json(dst / "marks.json") == app_marks
-    assert read_json(dst / "candidates.json") == eng_cands
+
+
+def test_create_json_exclusive_publishes_complete_bytes_and_preserves_existing_on_mode_error(tmp_path, monkeypatch):
+    from aftertake_engine import _os, importer
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    src = tmp_path / "song.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), src, SR)
+    dst = import_song(src, slug="existing")
+    for name in ("marks.json", "candidates.json"):
+        (dst / name).unlink()
+
+    observed = []
+    real_publish = _os.publish_exclusive
+
+    def spy_publish(tmp, target):
+        target_p = Path(target)
+        if target_p.name in ("marks.json", "candidates.json"):
+            assert not target_p.exists()
+            staged = json.loads(Path(tmp).read_text(encoding="utf-8"))
+            result = real_publish(tmp, target)
+            assert json.loads(target_p.read_text(encoding="utf-8")) == staged
+            observed.append(target_p.name)
+            return result
+        return real_publish(tmp, target)
+
+    monkeypatch.setattr(_os, "publish_exclusive", spy_publish)
+    import_song(src, slug="existing", force=True)
+    assert observed == ["marks.json", "candidates.json"]
+
+    # publish_mode failure on the private temp file must leave existing marks.json untouched and clean tmp files.
+    existing = {"schema_version": 1, "marks": [{"id": "keep-me"}]}
+    importer.write_json(dst / "marks.json", existing)
+
+    def fail_mode(path, mode=0o644):
+        raise OSError("chmod failed")
+
+    monkeypatch.setattr(_os, "publish_mode", fail_mode)
+    with pytest.raises(OSError, match="chmod failed"):
+        importer._create_json_exclusive(dst / "marks.json", {"schema_version": 1, "marks": []})
+    assert read_json(dst / "marks.json") == existing
+    assert not list(dst.glob(".marks.json.*.tmp"))
+
+
+def test_force_rollback_does_not_mask_original_error_when_app_write_lock_is_symlink(tmp_path, monkeypatch):
+    from aftertake_engine import importer
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    src = tmp_path / "song.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), src, SR)
+    dst = import_song(src, slug="existing")
+    old_meta = read_json(dst / "project.json")
+    for name in ("marks.json", "candidates.json"):
+        (dst / name).unlink()
+    outside = tmp_path / "lock-target"
+    outside.write_text("keep\n", encoding="utf-8")
+    original_write = importer.write_json
+
+    def swap_lock_and_fail(path, data):
+        if path.name == "project.json":
+            lock = dst / ".app-write.lock"
+            lock.unlink(missing_ok=True)
+            symlink(lock, outside)
+            raise OSError("original import failure")
+        return original_write(path, data)
+
+    monkeypatch.setattr(importer, "write_json", swap_lock_and_fail)
+    with pytest.raises(OSError, match="original import failure"):
+        import_song(src, slug="existing", force=True)
+    assert read_json(dst / "project.json") == old_meta
+    assert outside.read_text(encoding="utf-8") == "keep\n"
 
 
 def test_force_import_rejects_marks_symlink_swapped_after_precheck(tmp_path, monkeypatch):

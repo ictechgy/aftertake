@@ -37,8 +37,7 @@ extension AppModel {
         (files != nil && (marksDirty || marks != marksOnDisk))
             || beat?.isDirty == true
             || beat?.recordingBusy == true
-            || beat?.recordingCommitFailed == true
-            || beat?.uncommittedMIDIClip != nil
+            || beat?.hasPendingRecordingFailure == true
     }
 
     /// On quit and on leaving the project for another: cancel the debounced writes and write the current state now.
@@ -69,12 +68,14 @@ extension AppModel {
 
     @discardableResult
     func saveRecoveryCopy(to url: URL) -> Bool {
-        if let b = beat, b.isDirty || b.recordingCommitFailed || b.uncommittedMIDIClip != nil {
-            var recovery = b.doc
-            if let pending = b.uncommittedMIDIClip {
-                recovery.clips = recovery.effectiveClips + [pending]
+        if let b = beat, b.isDirty || b.hasPendingRecordingFailure {
+            let data: Data?
+            if !b.pendingMIDIRecordings.isEmpty {
+                data = ProjectFiles.encoded(BeatRecoveryDocument(beat: b.doc, pending_midi_recordings: b.pendingMIDIRecordings))
+            } else {
+                data = ProjectFiles.encoded(b.doc)
             }
-            guard let data = ProjectFiles.encoded(recovery) else { return false }
+            guard let data else { return false }
             return (try? data.write(to: url, options: .atomic)) != nil
         }
         if files != nil {
@@ -86,6 +87,24 @@ extension AppModel {
     }
 
     func presentUnsavedLeaveError() {
+        if let b = beat, b.audioRecordingCommitFailed {
+            let actions = (b.pendingMIDIRecordings.isEmpty && !b.isDirty)
+                ? [AppError.Action(label: String(localized: "실패한 녹음 무시"), primary: false, kind: .discardPendingRecordingFailure)]
+                : []
+            presentError(
+                title: String(localized: "오디오 녹음을 저장하지 못했어요"),
+                summary: String(localized: "실패한 오디오 녹음은 복구 가능한 오디오 파일이 없어 문서 사본에 포함되지 않아요. 무시하고 닫거나 문서를 별도로 저장할 수 있어요."),
+                actions: actions
+            )
+            return
+        }
+        if let b = beat, !b.pendingMIDIRecordings.isEmpty {
+            presentError(
+                title: String(localized: "MIDI 녹음을 아직 반영하지 못했어요"),
+                summary: String(localized: "대기 중인 MIDI 녹음 \(b.pendingMIDIRecordings.count)건이 있어요. 클립 자리를 비우거나 삭제한 트랙을 되돌린 뒤 다시 시도하고, 필요하면 복구 사본을 저장하세요.")
+            )
+            return
+        }
         presentError(
             title: String(localized: "편집 내용을 저장하지 못했어요"),
             summary: String(localized: "변경 사항이 아직 저장되지 않아 화면을 닫지 않았어요. 저장 권한을 확인한 뒤 다시 시도하거나 복구 사본을 저장하세요.")

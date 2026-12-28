@@ -1,7 +1,6 @@
 """Import a song folder or Suno ZIP as a copy in an AfterTake project."""
 from __future__ import annotations
 
-import errno
 import json
 import os
 import re
@@ -487,46 +486,30 @@ def _rollback_on_failure(dst: Path, paths: list[Path]):
         shutil.rmtree(backup, ignore_errors=True)
 
 
-def _create_json_exclusive(path: Path, data) -> bytes | None:
-    """Create a JSON file only if absent and never follow a symlink. Returns written bytes, or None if already present."""
+def _create_json_exclusive(path: Path, data) -> bool:
+    """Create a complete JSON file only if absent, publishing atomically without following links."""
     if _os.is_link(path):
         raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=path))
     payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    flags = (os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_CLOEXEC", 0)
-             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
-        fd = os.open(path, flags, 0o600)
-    except FileExistsError:
-        if _os.is_link(path):
-            raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=path)) from None
-        return None
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=path)) from exc
-        raise
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(payload)
-        _os.publish_mode(path)
-    except BaseException:
-        _os.unlink(path)
-        raise
-    return payload
-
-
-def _cleanup_created_json(dst: Path, created: dict[Path, bytes], failure: BaseException) -> None:
-    """Remove only absent files this import created if they still contain the exact bytes we wrote."""
-    lock_names = {"marks.json": ".app-write.lock", "candidates.json": ".engine.lock"}
-    for path, expected in created.items():
-        lock_name = lock_names.get(path.name)
-        if lock_name is None:
-            continue
         try:
-            with file_lock(dst / lock_name):
-                if not _os.is_link(path) and path.is_file() and path.read_bytes() == expected:
-                    _os.unlink(path)
-        except OSError as err:
-            failure.add_note(f"Could not verify/clean {path.name} created by failed import: {err}")
+            f = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            f.write(payload)
+        _os.publish_mode(tmp)
+        try:
+            return _os.publish_exclusive(tmp, path)
+        except _os.LinkRefused as exc:
+            raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=path)) from exc
+    finally:
+        try:
+            _os.unlink(tmp)
+        except OSError:
+            pass
 
 
 @contextmanager
@@ -542,19 +525,19 @@ def _import_destination(dst: Path, force: bool, target: Path, with_stems: bool, 
     else:
         created_dir = True
 
-    created_by_import: dict[Path, bytes] = {}
     try:
         # Separate from .engine.lock, which stems and MIDI acquire themselves.
         with file_lock(dst / ".import.lock"):
             if created_dir:
-                yield None, created_by_import
+                yield None
                 return
             for check_p in (target, dst / "project.json", dst / "lyrics.json", dst / "suno-alignment.json",
                             dst / "marks.json", dst / "candidates.json", dst / "candidates"):
                 if _os.is_link(check_p):
                     raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=check_p))
-            # marks.json and candidates.json are never snapshotted for rollback: existing ones belong to
-            # other writers, and newly created ones are cleaned only if still byte-identical to our empty seed.
+            # marks.json and candidates.json are never snapshotted or unlinked on rollback: other writers
+            # (such as the Mac app) update marks.json without holding .app-write.lock, so empty seeds are
+            # published exclusively only at the very end after all other import steps succeed.
             paths = [target, dst / "lyrics.json", dst / "suno-alignment.json"]
             old_meta = read_json(dst / "project.json")
             if not isinstance(old_meta, dict):
@@ -576,12 +559,8 @@ def _import_destination(dst: Path, force: bool, target: Path, with_stems: bool, 
             if with_stems or with_midi:
                 paths.append(dst / "melody.json")
             paths.extend([dst / "stems.json", dst / "project.json"])
-            try:
-                with _rollback_on_failure(dst, paths):
-                    yield old_audio_sha, created_by_import
-            except BaseException as failure:
-                _cleanup_created_json(dst, created_by_import, failure)
-                raise
+            with _rollback_on_failure(dst, paths):
+                yield old_audio_sha
     except BaseException:
         if created_dir:
             shutil.rmtree(dst, ignore_errors=True)
@@ -646,7 +625,7 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
         if check_p.is_symlink():
             raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=check_p))
 
-    with _import_destination(dst, force, target, bool(stem_files), bool(midis)) as (old_audio_sha, created_by_import):
+    with _import_destination(dst, force, target, bool(stem_files), bool(midis)) as old_audio_sha:
         fd, tmp_audio = tempfile.mkstemp(prefix=".audio.", suffix=".part", dir=dst)
         os.close(fd)
         try:
@@ -689,15 +668,6 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
             "sample_rate": sr, "channels": ch, "duration": round(duration, 4), "audio_sha256": new_audio_sha,
             "source": {"song_dir": str(archive or src), "audio": audio.name, "imported_at": now_iso()},
         })
-        for name, lock_name, empty in (
-            ("marks.json", ".app-write.lock", {"schema_version": SCHEMA_VERSION, "marks": []}),
-            ("candidates.json", ".engine.lock", {"schema_version": SCHEMA_VERSION, "candidates": []}),
-        ):
-            target_json = dst / name
-            with file_lock(dst / lock_name):
-                written = _create_json_exclusive(target_json, empty)
-            if written is not None:
-                created_by_import[target_json] = written
         (dst / "candidates").mkdir(exist_ok=True)
         if stem_files:
             stems.import_stems(
@@ -723,6 +693,15 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
         if midis:
             from . import melody
             melody.import_midi(Project(dst), midis, log=log, skipped=skipped)
+        for name in ("marks.json", "candidates.json"):
+            if _os.is_link(dst / name):
+                raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=dst / name))
+        for name, lock_name, empty in (
+            ("marks.json", ".app-write.lock", {"schema_version": SCHEMA_VERSION, "marks": []}),
+            ("candidates.json", ".engine.lock", {"schema_version": SCHEMA_VERSION, "candidates": []}),
+        ):
+            with file_lock(dst / lock_name):
+                _create_json_exclusive(dst / name, empty)
         log(f"프로젝트: {dst}")
     return dst
 

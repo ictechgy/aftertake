@@ -450,6 +450,78 @@ def test_unlink_says_whether_the_file_went(tmp_path, monkeypatch):
         _os.unlink(f, wait=0)
 
 
+def test_publish_exclusive_posix_and_mocked_windows(tmp_path, monkeypatch):
+    # POSIX: atomic link publish removes src and leaves complete dst.
+    src = tmp_path / "seed.tmp"
+    dst = tmp_path / "marks.json"
+    src.write_bytes(b'{"ok": true}\n')
+    assert _os.publish_exclusive(src, dst) is True
+    assert not src.exists()
+    assert dst.read_bytes() == b'{"ok": true}\n'
+
+    # Existing destination is preserved and publish_exclusive returns False.
+    src2 = tmp_path / "seed2.tmp"
+    src2.write_bytes(b'{"new": true}\n')
+    assert _os.publish_exclusive(src2, dst) is False
+    assert dst.read_bytes() == b'{"ok": true}\n'
+    assert src2.exists()
+
+    # Symlink (including dangling symlink) is refused without touching target.
+    target = tmp_path / "outside.json"
+    target.write_bytes(b"keep")
+    link = tmp_path / "link.json"
+    symlink(link, target)
+    with pytest.raises(_os.LinkRefused):
+        _os.publish_exclusive(src2, link)
+    assert target.read_bytes() == b"keep"
+
+    dangling = tmp_path / "dangling.json"
+    symlink(dangling, tmp_path / "missing-target.json")
+    with pytest.raises(_os.LinkRefused):
+        _os.publish_exclusive(src2, dangling)
+    assert not (tmp_path / "missing-target.json").exists()
+
+    # Mocked Windows: retry transient sharing violations when dst absent, stop if dst appears.
+    monkeypatch.setattr(_os, "IS_WINDOWS", True)
+    monkeypatch.setattr(_os.time, "sleep", lambda _: None)
+    win_dst = tmp_path / "win-marks.json"
+    real_rename = os.rename
+    attempts = 0
+
+    def flaky_rename(s, d):
+        nonlocal attempts
+        attempts += 1
+        if attempts < 2:
+            raise _held(32)
+        real_rename(s, d)
+
+    monkeypatch.setattr(_os.os, "rename", flaky_rename)
+    assert _os.publish_exclusive(src2, win_dst, tries=3, wait=0) is True
+    assert attempts == 2 and win_dst.read_bytes() == b'{"new": true}\n'
+
+    src3 = tmp_path / "seed3.tmp"
+    src3.write_bytes(b'{"race": true}\n')
+    race_calls = 0
+
+    def appear_during_rename(s, d):
+        nonlocal race_calls
+        race_calls += 1
+        Path(d).write_bytes(b'{"winner": true}\n')
+        raise _held(32)
+
+    win_race = tmp_path / "win-race.json"
+    monkeypatch.setattr(_os.os, "rename", appear_during_rename)
+    assert _os.publish_exclusive(src3, win_race, tries=3, wait=0) is False
+    assert race_calls == 1 and win_race.read_bytes() == b'{"winner": true}\n'
+
+    src4 = tmp_path / "seed4.tmp"
+    src4.write_bytes(b'{"exists": true}\n')
+    monkeypatch.setattr(_os.os, "rename", lambda s, d: (_ for _ in ()).throw(FileExistsError(errno.EEXIST, "exists")))
+    assert _os.publish_exclusive(src4, win_dst, tries=3, wait=0) is False
+    with pytest.raises(_os.LinkRefused):
+        _os.publish_exclusive(src4, link, tries=3, wait=0)
+
+
 def test_read_json_retries_transient_windows_sharing_violation(tmp_path, monkeypatch):
     from aftertake_engine.project import read_json
 
