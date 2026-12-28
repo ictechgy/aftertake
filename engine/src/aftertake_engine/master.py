@@ -876,10 +876,17 @@ def _stem_part_of(c: dict) -> str | None:
     return None
 
 
+_MAX_I64 = (1 << 63) - 1
+
+
 def _finite_float(val) -> float | None:
-    if type(val) in (int, float) and math.isfinite(val):
-        return float(val)
-    return None
+    if type(val) not in (int, float):
+        return None
+    try:
+        out = float(val)
+    except (OverflowError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
 
 
 def _snapshot_previous_codec_summary(project: Project, old: dict) -> dict | None:
@@ -895,15 +902,19 @@ def _snapshot_previous_codec_summary(project: Project, old: dict) -> dict | None
     if not isinstance(old_codec, dict):
         return None
     schema_v = old_codec.get("schema_version")
-    if schema_v is not None and (type(schema_v) is not int or schema_v != _codec.SCHEMA_VERSION):
+    if type(schema_v) is not int or schema_v != _codec.SCHEMA_VERSION:
         return None
     recipe = old_codec.get("recipe")
-    if recipe is not None and (type(recipe) is not int or recipe != _codec.RECIPE):
+    if type(recipe) is not int or recipe != _codec.RECIPE:
         return None
     if old_codec.get("master_file") != old.get("file"):
         return None
     old_versions = old_codec.get("versions")
     if not isinstance(old_versions, list):
+        return None
+    raw_master_tp = old_codec.get("master_tp")
+    old_master_tp = _finite_float(raw_master_tp)
+    if raw_master_tp is not None and old_master_tp is None:
         return None
     old_inputs = old.get("inputs") if isinstance(old.get("inputs"), dict) else {}
     old_settings = old_inputs.get("settings") if isinstance(old_inputs.get("settings"), dict) else {}
@@ -919,13 +930,18 @@ def _snapshot_previous_codec_summary(project: Project, old: dict) -> dict | None
             v_samples = 0
         elif isinstance(overs, dict):
             raw_samples = overs.get("samples", 0)
-            if type(raw_samples) is not int or raw_samples < 0:
+            if type(raw_samples) is not int or raw_samples < 0 or raw_samples > _MAX_I64:
                 return None
             v_samples = raw_samples
         else:
             return None
         overs_samples += v_samples
-        tp_val = _finite_float(v.get("tp"))
+        if overs_samples > _MAX_I64:
+            return None
+        raw_tp = v.get("tp")
+        tp_val = _finite_float(raw_tp)
+        if raw_tp is not None and tp_val is None:
+            return None
         if tp_val is not None:
             old_tps.append(tp_val)
         if (old_ceiling is not None and tp_val is not None and tp_val > old_ceiling) or v_samples > 0:
@@ -934,7 +950,6 @@ def _snapshot_previous_codec_summary(project: Project, old: dict) -> dict | None
     old_loud = old.get("loudness") if isinstance(old.get("loudness"), dict) else {}
     old_after = old_loud.get("after") if isinstance(old_loud.get("after"), dict) else {}
     old_master_i = _finite_float(old_after.get("i"))
-    old_master_tp = _finite_float(old_codec.get("master_tp"))
     return {
         "master_file": old_codec.get("master_file"),
         "ceiling": old_ceiling,

@@ -3259,6 +3259,7 @@ fn master_and_codec_enriched_state_and_listen_master_around() {
     m_long.deck.player().set_source(crate::audio::MASTER_SLOT, Some(pcm));
     m_long.app.poll_files(&mut m_long.deck);
     m_long.app.loaded.insert(crate::audio::MASTER_SLOT);
+    assert_eq!(m_long.app.state_json(&m_long.deck)["master"]["duration"], serde_json::json!(7.0));
     m_long.app.listen_master_around(Some((6.0, 6.0)), &mut m_long.deck);
     assert_eq!(m_long.deck.active_slot(), crate::audio::MASTER_SLOT);
     assert!(m_long.deck.looping());

@@ -1213,41 +1213,108 @@ def _runner_pypi_spec(spec: dict[str, Any], accel: dict[str, Any]) -> str:
     return str(spec["pypi_spec"])
 
 
+_TORCH_CUDA_TAG_RE = re.compile(r"\+(cu\d+)", re.IGNORECASE)
+
+
+def _parse_torch_cuda_tag(version: str | None) -> str | None:
+    if not version:
+        return None
+    m = _TORCH_CUDA_TAG_RE.search(str(version))
+    return m.group(1).lower() if m else None
+
+
 def _detect_venv_torch_accel(uv: Path, venv_py: Path, env: dict[str, str]) -> str | None:
-    """Inspect the installed ``torch`` version in ``venv_py``; returns ``"cuda"``, ``"cpu"``, or ``None``."""
+    """Inspect the installed ``torch`` version in ``venv_py``; returns ``"cuda:<tag>"``, ``"cpu"``, or ``None``."""
     freeze = _capture([str(uv), "pip", "freeze", "--python", str(venv_py)], env)
     if not freeze:
         return None
     for line in freeze.splitlines():
         name, sep, version = line.strip().partition("==")
         if sep and name.lower() == "torch" and version:
-            return "cuda" if "+cu" in version.lower() else "cpu"
+            tag = _parse_torch_cuda_tag(version)
+            return f"cuda:{tag}" if tag is not None else "cpu"
     return None
 
 
-def _sweep_stale_venv_backups(venvs_dir: Path, group: str) -> None:
-    if _os.is_link(venvs_dir) or not venvs_dir.is_dir():
-        return
-    prefix = f".{group}.bak-"
+def _switch_journal_path(group: str) -> Path:
+    return _venvs_dir() / f".{group}.switch.json"
+
+
+def _recover_interrupted_switch(group: str) -> bool:
+    """Recover an interrupted venv switch recorded by ``.{group}.switch.json`` (caller holds ``.install.lock``)."""
+    vdir = _venvs_dir()
+    if _os.is_link(vdir) or not vdir.is_dir():
+        return False
+    journal_p = _switch_journal_path(group)
+    if _os.is_link(journal_p) or not journal_p.is_file():
+        return False
     try:
-        entries = list(venvs_dir.iterdir())
-    except OSError:
-        return
-    for entry in entries:
-        if not entry.name.startswith(prefix) or _os.is_link(entry):
-            continue
-        pid_raw = entry.name[len(prefix):]
-        try:
-            pid = int(pid_raw)
-        except ValueError:
-            pid = 0
-        if pid > 0 and pid != os.getpid() and _os.pid_alive(pid):
-            continue
-        if entry.is_dir():
+        data = read_json(journal_p)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("venv_group") != group:
+        return False
+    backup_name = data.get("backup_name")
+    pid = data.get("pid")
+    if (
+        not isinstance(backup_name, str)
+        or not re.fullmatch(rf"\.{re.escape(group)}\.bak-\d+", backup_name)
+        or type(pid) is not int
+    ):
+        return False
+    if pid > 0 and pid != os.getpid() and _os.pid_alive(pid):
+        return False
+    bak = vdir / backup_name
+    venv_dir = vdir / group
+    if _os.is_link(bak) or _os.is_link(venv_dir):
+        return False
+    if data.get("committed") is True:
+        if bak.is_dir():
             try:
-                _os.remove_tree(entry)
+                _os.remove_tree(bak)
             except OSError:
-                pass
+                return False
+        try:
+            _os.unlink(journal_p)
+        except OSError:
+            pass
+        return True
+    if bak.is_dir():
+        try:
+            if venv_dir.is_dir():
+                _os.remove_tree(venv_dir)
+            elif venv_dir.exists() or _os.is_link(venv_dir):
+                _os.unlink(venv_dir)
+            _os.rename(bak, venv_dir)
+        except OSError:
+            return False
+    try:
+        _os.unlink(journal_p)
+    except OSError:
+        pass
+    return True
+
+
+def recover_interrupted_runner_switches() -> None:
+    """Fast-path check for any ``.{group}.switch.json`` journals left by killed/cancelled runner switches."""
+    vdir = _venvs_dir()
+    if _os.is_link(vdir) or not vdir.is_dir():
+        return
+    journals = [p for p in vdir.glob(".*.switch.json") if not _os.is_link(p) and p.is_file()]
+    if not journals:
+        return
+    root = runners_root()
+    lock_path = root / ".install.lock"
+    _ensure_no_symlink(lock_path)
+    with file_lock(lock_path):
+        for jp in list(vdir.glob(".*.switch.json")):
+            if _os.is_link(jp) or not jp.is_file():
+                continue
+            name = jp.name
+            if name.startswith(".") and name.endswith(".switch.json"):
+                group = name[1:-len(".switch.json")]
+                if group:
+                    _recover_interrupted_switch(group)
 
 
 def _candidate_registered_ids(rid: str, receipt: dict[str, Any] | None) -> list[str]:
@@ -1451,6 +1518,10 @@ def list_managed_runners() -> list[dict[str, Any]]:
     `partial`: something of this runner is on disk (its venv, checkpoint, a half-downloaded `.tmp`, a broken
     receipt) without a complete install: the app offers 복구·재설치 / 잔여 파일 정리 for it.
     """
+    try:
+        recover_interrupted_runner_switches()
+    except (OSError, ProjectError):
+        pass
     allow_nc = nc_runner_install_enabled()
     registry = _registry_by_id()
     avail = runner_accelerator_info()
@@ -1566,6 +1637,7 @@ def install_managed_runner(
     _ensure_no_symlink(lock_path)
     with file_lock(lock_path):
         _check_cancel(cancel_check)
+        _recover_interrupted_switch(spec["venv_group"])
         accel = runner_accelerator_info()
         torch_flags = _uv_torch_flags(accel)
         uv = ensure_uv(log=log, cancel_check=cancel_check)
@@ -1580,10 +1652,14 @@ def install_managed_runner(
         prior = _read_receipt(rid)
         prior_accels = _group_accelerators(spec["venv_group"])
         target_accel = accel["accelerator"]
+        want_cuda_tag = str(accel.get("cuda_tag") or PYTORCH_CUDA_TAG).lower() if target_accel == "cuda" else None
         actual_accel = _detect_venv_torch_accel(uv, venv_py, env) if (venv_dir.is_dir() and venv_py.is_file()) else None
         if venv_dir.is_dir() and venv_py.is_file():
             if actual_accel is not None:
-                needs_venv_rebuild = (target_accel == "cuda") != (actual_accel == "cuda")
+                if want_cuda_tag is not None:
+                    needs_venv_rebuild = actual_accel != f"cuda:{want_cuda_tag}"
+                else:
+                    needs_venv_rebuild = actual_accel.startswith("cuda:")
             else:
                 needs_venv_rebuild = bool(
                     (target_accel == "cuda" and (not prior_accels or any(a != "cuda" for a in prior_accels)))
@@ -1593,23 +1669,34 @@ def install_managed_runner(
             needs_venv_rebuild = False
         venv_recreated = (not venv_py.is_file()) or needs_venv_rebuild
 
-        _sweep_stale_venv_backups(venv_dir.parent, spec["venv_group"])
+        journal_p = _switch_journal_path(spec["venv_group"])
         backup_venv: Path | None = None
+        journal_written = False
         committed_registered: dict[str, Any] | None = None
-        committed_preserved = False
-        prior_receipt_bytes: bytes | None = None
+        committed_previous: dict[str, Any] | None = None
         receipt_p = _receipt_path(rid)
-        sibling_snapshots: list[tuple[Path, bytes]] = []
-        wrote_receipts = False
+        pre_files: list[Path] = []
+        swapped_receipts: list[tuple[Path, Path | None]] = []
+        sibling_paths: list[Path] = []
+        succeeded = False
 
         try:
             if venv_recreated:
                 log(tr("격리 가상환경 만드는 중… ({group})", group=spec["venv_group"]))
                 venv_dir.parent.mkdir(parents=True, exist_ok=True)
                 if venv_dir.exists() or _os.is_link(venv_dir):
-                    candidate_bak = venv_dir.with_name(f".{spec['venv_group']}.bak-{os.getpid()}")
+                    backup_name = f".{spec['venv_group']}.bak-{os.getpid()}"
+                    candidate_bak = venv_dir.with_name(backup_name)
                     if candidate_bak.exists():
                         _os.remove_tree(candidate_bak)
+                    write_json(journal_p, {
+                        "schema_version": 1,
+                        "venv_group": spec["venv_group"],
+                        "backup_name": backup_name,
+                        "pid": os.getpid(),
+                        "committed": False,
+                    })
+                    journal_written = True
                     _os.rename(venv_dir, candidate_bak)
                     backup_venv = candidate_bak
                 _run_streaming(
@@ -1689,12 +1776,16 @@ def install_managed_runner(
             resolved = _resolved_versions(uv, venv_py, env)
             pkgs = resolved.get("packages") if isinstance(resolved.get("packages"), dict) else {}
             torch_ver = pkgs.get("torch")
-            if torch_ver is not None:
-                is_cuda_torch = "+cu" in str(torch_ver).lower()
-                if (target_accel == "cuda") != is_cuda_torch:
+            if want_cuda_tag is not None:
+                found_tag = _parse_torch_cuda_tag(str(torch_ver)) if torch_ver is not None else None
+                if found_tag != want_cuda_tag:
                     raise ProjectError(
-                        tr("CUDA 가속 PyTorch 패키지를 확인하지 못했어요 ({ver}). 네트워크 상태를 확인한 뒤 다시 시도해 주세요.", ver=torch_ver)
+                        tr("CUDA 가속 PyTorch 패키지를 확인하지 못했어요 ({ver}). 네트워크 상태를 확인한 뒤 다시 시도해 주세요.", ver=torch_ver or "missing")
                     )
+            elif torch_ver is not None and _parse_torch_cuda_tag(str(torch_ver)) is not None:
+                raise ProjectError(
+                    tr("CUDA 가속 PyTorch 패키지를 확인하지 못했어요 ({ver}). 네트워크 상태를 확인한 뒤 다시 시도해 주세요.", ver=torch_ver)
+                )
 
             args = _default_args(spec, ckpt_path)
             default_raw = {
@@ -1710,32 +1801,42 @@ def install_managed_runner(
             prior_reg_id = str(prior.get("registered_id") or rid).strip().lower() if isinstance(prior, dict) else None
             prior_exe = str(prior.get("executable") or "").strip() if isinstance(prior, dict) else None
 
-            if not _os.is_link(receipt_p) and receipt_p.is_file():
-                prior_receipt_bytes = receipt_p.read_bytes()
+            # B1: pre-allocate backup copies on disk BEFORE mutating any live receipt or registry entry
+            # so rollback under persistent ENOSPC only calls os.replace() / os.unlink() (zero extra writes).
             rdir = _receipts_dir()
+            rdir.mkdir(parents=True, exist_ok=True)
+            pre_primary: Path | None = None
+            if not _os.is_link(receipt_p) and receipt_p.is_file():
+                pre_primary = receipt_p.with_name(f".{receipt_p.name}.pre.{os.getpid()}.tmp")
+                shutil.copy2(receipt_p, pre_primary)
+                pre_files.append(pre_primary)
+            sibling_plan: list[tuple[Path, Path]] = []
             if venv_recreated and rdir.is_dir():
                 for sib in rdir.glob("*.json"):
                     if sib.stem == rid or _os.is_link(sib) or not sib.is_file():
                         continue
                     try:
-                        sib_raw = sib.read_bytes()
                         sib_data = read_json(sib)
                     except (OSError, ValueError):
                         continue
                     if isinstance(sib_data, dict) and sib_data.get("venv_group") == spec["venv_group"]:
-                        sibling_snapshots.append((sib, sib_raw))
+                        pre_sib = sib.with_name(f".{sib.name}.pre.{os.getpid()}.tmp")
+                        shutil.copy2(sib, pre_sib)
+                        pre_files.append(pre_sib)
+                        sibling_plan.append((sib, pre_sib))
+                        sibling_paths.append(sib)
 
             _check_cancel(cancel_check)
             with _os.defer_terminate():
-                registered, preserved = stems_custom.upsert_managed_runner(
+                registered, previous_entry = stems_custom.upsert_managed_runner(
                     default_raw,
                     prior_id=prior_reg_id,
                     prior_executable=prior_exe,
                     candidate_ids=candidate_ids,
                 )
                 committed_registered = registered
-                committed_preserved = preserved
-                if registered["id"] != rid and not preserved:
+                committed_previous = previous_entry
+                if registered["id"] != rid and previous_entry is None:
                     log(tr("직접 등록한 러너 ‘{id}’는 그대로 두고 ‘{new}’로 등록해요.", id=rid, new=registered["id"]))
                 receipt = {
                     "schema_version": 1,
@@ -1759,46 +1860,43 @@ def install_managed_runner(
                     "accepted_noncommercial": bool(accept_noncommercial) if spec["non_commercial_only"] else False,
                     "installed_at": now_iso(),
                 }
-                wrote_receipts = True
-                rdir.mkdir(parents=True, exist_ok=True)
                 write_json(receipt_p, receipt)
-                if venv_recreated:
-                    for sib, _ in sibling_snapshots:
-                        sib_data = read_json(sib)
-                        if isinstance(sib_data, dict) and sib_data.get("venv_group") == spec["venv_group"]:
-                            sib_data["accelerator"] = accel["accelerator"]
-                            sib_data["cuda_tag"] = accel["cuda_tag"]
-                            sib_data["gpu_name"] = accel["gpu_name"]
-                            for k in ("uv_version", "python_version", "packages"):
-                                if k in resolved:
-                                    sib_data[k] = resolved[k]
-                                else:
-                                    sib_data.pop(k, None)
-                            write_json(sib, sib_data)
+                swapped_receipts.append((receipt_p, pre_primary))
+                for sib, pre_sib in sibling_plan:
+                    sib_data = read_json(sib)
+                    if isinstance(sib_data, dict) and sib_data.get("venv_group") == spec["venv_group"]:
+                        sib_data["accelerator"] = accel["accelerator"]
+                        sib_data["cuda_tag"] = accel["cuda_tag"]
+                        sib_data["gpu_name"] = accel["gpu_name"]
+                        for k in ("uv_version", "python_version", "packages"):
+                            if k in resolved:
+                                sib_data[k] = resolved[k]
+                            else:
+                                sib_data.pop(k, None)
+                        write_json(sib, sib_data)
+                        swapped_receipts.append((sib, pre_sib))
+                if journal_written:
+                    write_json(journal_p, {
+                        "schema_version": 1,
+                        "venv_group": spec["venv_group"],
+                        "backup_name": backup_venv.name if backup_venv is not None else None,
+                        "pid": os.getpid(),
+                        "committed": True,
+                    })
+                succeeded = True
         except BaseException:
             with _os.defer_terminate():
-                if wrote_receipts:
-                    for sib, sib_raw in sibling_snapshots:
-                        try:
-                            tmp_sib = sib.with_name(f".{sib.name}.restore.{os.getpid()}.tmp")
-                            tmp_sib.write_bytes(sib_raw)
-                            _os.replace(tmp_sib, sib)
-                        except OSError:
-                            pass
+                for target_p, pre_p in reversed(swapped_receipts):
                     try:
-                        if prior_receipt_bytes is not None:
-                            tmp_rec = receipt_p.with_name(f".{receipt_p.name}.restore.{os.getpid()}.tmp")
-                            tmp_rec.write_bytes(prior_receipt_bytes)
-                            _os.replace(tmp_rec, receipt_p)
-                        else:
-                            _os.unlink(receipt_p)
+                        if pre_p is not None and pre_p.is_file():
+                            _os.replace(pre_p, target_p)
+                        elif pre_p is None:
+                            _os.unlink(target_p)
                     except OSError:
                         pass
-                if committed_registered is not None and not committed_preserved:
+                if committed_registered is not None:
                     try:
-                        stems_custom.remove_runner_if_matches(
-                            committed_registered["id"], expected_executable=str(exe_path)
-                        )
+                        stems_custom.rollback_managed_runner(committed_registered, committed_previous)
                     except (OSError, ProjectError):
                         pass
                 if backup_venv is not None and backup_venv.exists():
@@ -1810,13 +1908,30 @@ def install_managed_runner(
                         _os.rename(backup_venv, venv_dir)
                     except OSError:
                         pass
+                if journal_written:
+                    try:
+                        _os.unlink(journal_p)
+                    except OSError:
+                        pass
             raise
+        finally:
+            for pre_p in pre_files:
+                try:
+                    _os.unlink(pre_p)
+                except OSError:
+                    pass
 
-        if backup_venv is not None and backup_venv.exists():
-            try:
-                _os.remove_tree(backup_venv)
-            except OSError:
-                pass
+        if succeeded:
+            if backup_venv is not None and backup_venv.exists():
+                try:
+                    _os.remove_tree(backup_venv)
+                except OSError:
+                    pass
+            if journal_written:
+                try:
+                    _os.unlink(journal_p)
+                except OSError:
+                    pass
         log(tr("설치 완료: {name}", name=shown_name))
         return {"runner": registered, "receipt": receipt}
 
@@ -1833,6 +1948,7 @@ def uninstall_managed_runner(runner_id: str, *, log: Callable[[str], None] = pri
     lock_path = root / ".install.lock"
     _ensure_no_symlink(lock_path)
     with file_lock(lock_path):
+        _recover_interrupted_switch(spec["venv_group"])
         receipt = _read_receipt(rid)
         receipt_p = _receipt_path(rid)
         venv_group = spec["venv_group"]

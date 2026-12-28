@@ -709,12 +709,11 @@ def upsert_managed_runner(
     prior_id: str | None,
     prior_executable: str | None,
     candidate_ids: list[str],
-) -> tuple[dict, bool]:
+) -> tuple[dict, dict | None]:
     """Atomically register or refresh a managed runner while preserving user edits when still owned.
 
-    Returns ``(runner, preserved)``: ``preserved=True`` when ``prior_id`` still points to ``prior_executable``,
-    in which case user-edited ``name``, ``args``, ``timeout_seconds``, ``sample_locked``, ``terms_url``, and
-    ``commercial_cleared`` are kept untouched.
+    Returns ``(runner, previous_entry)``: ``previous_entry`` is the prior dict when an existing owned entry
+    was updated (so rollback can restore exact previous fields/executable), or ``None`` when newly inserted.
     """
     path = runners_path()
     _ensure_no_symlink(path)
@@ -728,12 +727,13 @@ def upsert_managed_runner(
         pexe = (prior_executable or "").strip()
         existing = by_id.get(pid) if pid else None
         if existing is not None and pexe and str(existing.get("executable") or "").strip() == pexe:
+            previous = dict(existing)
             merged = dict(existing)
             merged["executable"] = default_raw["executable"]
             clean = validate_runner(merged, existing_ids=set(by_id))
             updated = [clean if item["id"] == clean["id"] else item for item in current]
             write_json(path, {"schema_version": SCHEMA_VERSION, "runners": updated})
-            return clean, True
+            return clean, previous
         chosen_id = next((c for c in candidate_ids if c not in by_id), None)
         if chosen_id is None:
             raise ProjectError(tr("외부 러너를 등록할 빈 ID를 찾지 못했어요: {id}", id=candidate_ids[0] if candidate_ids else ""))
@@ -741,7 +741,34 @@ def upsert_managed_runner(
         clean = validate_runner(payload, existing_ids=set(by_id))
         updated = [*current, clean]
         write_json(path, {"schema_version": SCHEMA_VERSION, "runners": updated})
-        return clean, False
+        return clean, None
+
+
+def rollback_managed_runner(expected_current: dict, previous_entry: dict | None) -> bool:
+    """Atomically revert a managed runner commit only if the full entry still equals ``expected_current``.
+
+    Never overwrites or deletes concurrent edits made by another window after the upsert returned.
+    """
+    rid = str(expected_current.get("id") or "").strip().lower()
+    if not rid:
+        return False
+    path = runners_path()
+    _ensure_no_symlink(path)
+    if not path.exists():
+        return False
+    lock_path = path.parent / ".stem_runners.lock"
+    _ensure_no_symlink(lock_path)
+    with file_lock(lock_path):
+        current = load_runners()
+        idx = next((i for i, r in enumerate(current) if r["id"] == rid), None)
+        if idx is None or current[idx] != expected_current:
+            return False
+        if previous_entry is None:
+            updated = [r for i, r in enumerate(current) if i != idx]
+        else:
+            updated = [previous_entry if i == idx else r for i, r in enumerate(current)]
+        write_json(path, {"schema_version": SCHEMA_VERSION, "runners": updated})
+        return True
 
 
 def remove_runner(runner_id: str) -> bool:
@@ -920,6 +947,13 @@ def run_custom_stem_runner(
         sl_mode = str(sample_locked_override).strip().lower()
         if sl_mode not in SAMPLE_LOCKED_MODES:
             raise ProjectError(tr("sample_locked는 auto, require 또는 off여야 해요: {value}", value=sl_mode))
+
+    try:
+        from .stems_runner_install import recover_interrupted_runner_switches
+
+        recover_interrupted_runner_switches()
+    except (OSError, ProjectError):
+        pass
 
     exe = resolve_executable(runner["executable"])
     audio_path = project.audio_path

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -1544,18 +1546,25 @@ def test_cuda_accelerator_flags_specs_and_cpu_to_cuda_rebuild(
     # First install on CPU, then upgrade to CUDA: venv must rebuild with cu128 flags + [gpu] extra.
     recorded_cmds: list[list[str]] = []
     real_run = installer._run_streaming
+    target_torch = {"ver": "2.11.0"}
 
     def _spy_run(argv, **kwargs):
         recorded_cmds.append(list(argv))
         return real_run(argv, **kwargs)
 
     monkeypatch.setattr(installer, "_run_streaming", _spy_run)
+    monkeypatch.setattr(
+        installer,
+        "_resolved_versions",
+        lambda uv, py, env: {"uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": target_torch["ver"]}},
+    )
     monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
     cpu_res = installer.install_managed_runner("audio-separator", accept_terms=True)
     assert cpu_res["receipt"]["accelerator"] == "cpu"
     assert cpu_res["receipt"]["package_spec"].startswith("audio-separator[cpu]==")
 
     recorded_cmds.clear()
+    target_torch["ver"] = "2.11.0+cu128"
     monkeypatch.setattr(
         installer,
         "runner_accelerator_info",
@@ -1584,6 +1593,7 @@ def test_cuda_accelerator_flags_specs_and_cpu_to_cuda_rebuild(
         "schema_version": 1, "id": "deformer-s", "venv_group": "audio-separator",
         "accelerator": "cpu", "cuda_tag": None, "gpu_name": None,
     })
+    target_torch["ver"] = "2.11.0"
     monkeypatch.setattr(
         installer,
         "runner_accelerator_info",
@@ -1593,6 +1603,7 @@ def test_cuda_accelerator_flags_specs_and_cpu_to_cuda_rebuild(
     sib_after = installer.read_json(sib_path)
     assert sib_after["accelerator"] == "cpu"
     assert sib_after["cuda_tag"] is None
+    target_torch["ver"] = "2.11.0+cu128"
     monkeypatch.setattr(
         installer,
         "runner_accelerator_info",
@@ -1611,6 +1622,12 @@ def test_cuda_switch_rollback_preserves_venv_receipts_and_user_edits(
 ) -> None:
     _setup_isolated_env(tmp_path, monkeypatch)
     _fake_pypi_env(tmp_path, monkeypatch)
+    target_torch = {"ver": "2.11.0"}
+    monkeypatch.setattr(
+        installer,
+        "_resolved_versions",
+        lambda uv, py, env: {"uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": target_torch["ver"]}},
+    )
 
     # P1-04: CUDA reinstall on owned managed runner preserves user-edited name, args, and timeout_seconds.
     monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
@@ -1621,6 +1638,7 @@ def test_cuda_switch_rollback_preserves_venv_receipts_and_user_edits(
     edited["args"] = ["--model_filename", "my.onnx", "--output_dir", "{output_dir}", "{input}"]
     stems_custom.upsert_runner(edited)
 
+    target_torch["ver"] = "2.11.0+cu128"
     monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cuda", "cuda_tag": "cu128", "gpu_name": "RTX 4080"})
     cuda_sep = installer.install_managed_runner("audio-separator", accept_terms=True)
     assert cuda_sep["runner"]["id"] == "audio-separator"
@@ -1689,8 +1707,114 @@ def test_cuda_switch_rollback_preserves_venv_receipts_and_user_edits(
     assert sep_exe.is_file() and "cuda-marker" in sep_exe.read_text(encoding="utf-8")
     assert installer._read_receipt("audio-separator")["accelerator"] == "cuda"
 
-    # P2-01: Fresh runner with mismatched torch==2.0+cpu under CUDA target leaves no receipt.
+    # P2-01 / B2: Fresh runner with mismatched torch==2.0+cpu or +cu121 under cu128 target leaves no receipt.
     monkeypatch.setattr(installer, "_detect_venv_torch_accel", lambda uv, py, env: None)
     with pytest.raises(ProjectError, match="CUDA"):
         installer.install_managed_runner("demucs-cli", accept_terms=True, accept_noncommercial=True)
     assert not installer._receipt_path("demucs-cli").exists()
+
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {
+        "uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": "2.0.0+cu121"},
+    })
+    with pytest.raises(ProjectError, match="CUDA"):
+        installer.install_managed_runner("demucs-cli", accept_terms=True, accept_noncommercial=True)
+    assert not installer._receipt_path("demucs-cli").exists()
+
+    # A1: Subprocess hard-exit (simulating Windows TerminateJobObject) mid-switch is recovered via .switch.json
+    # while unrelated .bak- and .bak-archived folders stay untouched.
+    unrel_empty = installer._venvs_dir() / ".deformer.bak-"
+    unrel_arch = installer._venvs_dir() / ".deformer.bak-archived"
+    unrel_empty.mkdir(parents=True, exist_ok=True)
+    unrel_arch.mkdir(parents=True, exist_ok=True)
+    child_code = (
+        "import os, pathlib, sys; "
+        f"sys.path.insert(0, {str(Path(installer.__file__).resolve().parents[1])!r}); "
+        "from aftertake_engine import stems_runner_install as inst; "
+        "fake_uv = pathlib.Path(sys.argv[1]); "
+        "inst.ensure_uv = lambda **kw: fake_uv; "
+        "inst._os.mac_build_tools_ready = lambda: True; "
+        "inst.runner_accelerator_info = lambda: {'accelerator': 'cpu', 'cuda_tag': None, 'gpu_name': None}; "
+        "inst._run_streaming = lambda *a, **kw: os._exit(77); "
+        "inst.install_managed_runner('audio-separator', accept_terms=True)"
+    )
+    fake_uv = tmp_path / "bin" / "uv"
+    proc = subprocess.run([sys.executable, "-c", child_code, str(fake_uv)], env=dict(os.environ))
+    assert proc.returncode == 77
+    assert not sep_exe.exists()
+    assert installer._switch_journal_path("audio-separator").is_file()
+    listed_after = {r["id"]: r for r in installer.list_managed_runners()}
+    assert listed_after["audio-separator"]["installed"] is True
+    assert sep_exe.is_file() and "cuda-marker" in sep_exe.read_text(encoding="utf-8")
+    assert not installer._switch_journal_path("audio-separator").exists()
+    assert unrel_empty.is_dir() and unrel_arch.is_dir()
+
+    # A2: Concurrent edit between upsert_managed_runner and receipt write error is preserved (not deleted).
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {
+        "uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"torch": "2.11.0+cu128"},
+    })
+    monkeypatch.setattr(installer, "runner_accelerator_info", lambda: {"accelerator": "cuda", "cuda_tag": "cu128", "gpu_name": "RTX 4080"})
+    real_write_json = installer.write_json
+
+    def _edit_then_fail_receipt(path, data):
+        if Path(path) == installer._receipt_path("demucs-cli"):
+            cur = stems_custom.get_runner("demucs-cli")
+            cur["name"] = "concurrent-edit"
+            cur["timeout_seconds"] = 302
+            stems_custom.upsert_runner(cur)
+            raise OSError("receipt write boom")
+        return real_write_json(path, data)
+
+    monkeypatch.setattr(installer, "write_json", _edit_then_fail_receipt)
+    with pytest.raises(OSError, match="receipt write boom"):
+        installer.install_managed_runner("demucs-cli", accept_terms=True, accept_noncommercial=True)
+    preserved_entry = stems_custom.get_runner("demucs-cli")
+    assert preserved_entry["name"] == "concurrent-edit" and preserved_entry["timeout_seconds"] == 302
+    assert not installer._receipt_path("demucs-cli").exists()
+
+    # A2: When prior_executable changes and receipt write fails without concurrent edits, exact previous entry is restored.
+    old_exe_path = str(tmp_path / "old-sep" / "audio-separator")
+    Path(old_exe_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(old_exe_path).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    rec_sep = installer._read_receipt("audio-separator")
+    rec_sep["executable"] = old_exe_path
+    real_write_json(installer._receipt_path("audio-separator"), rec_sep)
+    cur_sep = stems_custom.get_runner("audio-separator")
+    cur_sep["executable"] = old_exe_path
+    stems_custom.upsert_runner(cur_sep)
+
+    def _fail_sep_receipt(path, data):
+        if Path(path) == installer._receipt_path("audio-separator"):
+            raise OSError("sep receipt boom")
+        return real_write_json(path, data)
+
+    monkeypatch.setattr(installer, "write_json", _fail_sep_receipt)
+    with pytest.raises(OSError, match="sep receipt boom"):
+        installer.install_managed_runner("audio-separator", accept_terms=True)
+    assert stems_custom.get_runner("audio-separator")["executable"] == old_exe_path
+    monkeypatch.setattr(installer, "write_json", real_write_json)
+
+    # B1: Persistent ENOSPC on sibling receipt write rolls back primary receipt with zero extra writes.
+    sib_p = installer._receipt_path("deformer-s")
+    real_write_json(sib_p, {
+        "schema_version": 1, "id": "deformer-s", "venv_group": "audio-separator",
+        "accelerator": "cpu", "cuda_tag": None, "gpu_name": None,
+    })
+    rec_sep["executable"] = str(sep_exe)
+    rec_sep["accelerator"] = "cpu"
+    rec_sep["cuda_tag"] = None
+    real_write_json(installer._receipt_path("audio-separator"), rec_sep)
+    cur_sep["executable"] = str(sep_exe)
+    stems_custom.upsert_runner(cur_sep)
+    monkeypatch.setattr(installer, "_detect_venv_torch_accel", lambda uv, py, env: "cpu")
+
+    def _enospc_on_sibling(path, data):
+        if Path(path) == sib_p:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write_json(path, data)
+
+    monkeypatch.setattr(installer, "write_json", _enospc_on_sibling)
+    with pytest.raises(OSError):
+        installer.install_managed_runner("audio-separator", accept_terms=True)
+    assert installer._read_receipt("audio-separator")["accelerator"] == "cpu"
+    assert installer._read_receipt("deformer-s")["accelerator"] == "cpu"
+    assert not list(installer._receipts_dir().glob("*.pre.*.tmp"))

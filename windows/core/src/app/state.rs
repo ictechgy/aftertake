@@ -364,6 +364,7 @@ impl SongApp {
             });
             json!({
                 "file": m.file,
+                "duration": m.duration,
                 "loaded": self.loaded.contains(&MASTER_SLOT),
                 "out_of_date": self.master_out_of_date(),
                 "loudness": loudness,

@@ -1169,3 +1169,25 @@ def test_corrupt_previous_codec_json_never_blocks_master_rebuild(song, bad_codec
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(Path, "unlink", _refuse_codec)
         C.clear(song)
+
+
+@pytest.mark.parametrize("bad_codec_template", [
+    '{{"schema_version": 1, "recipe": 3, "master_file": "{mf}", "versions": [{{"tp": {huge}, "overs": {{"samples": 0}}}}]}}',
+    '{{"schema_version": 1, "recipe": 3, "master_file": "{mf}", "versions": [{{"tp": -0.5, "overs": {{"samples": {i64_over}}}}}]}}',
+    '{{"schema_version": 1, "recipe": 3, "master_file": "{mf}", "versions": [{{"tp": -0.5, "overs": {{"samples": {half}}}}}, {{"tp": -0.4, "overs": {{"samples": {half}}}}}]}}',
+    '{{"schema_version": 1, "master_file": "{mf}", "versions": [{{"tp": -0.7, "overs": {{"samples": 0}}}}]}}',
+    '{{"schema_version": 1, "recipe": null, "master_file": "{mf}", "versions": [{{"tp": -0.7, "overs": {{"samples": 0}}}}]}}',
+    '{{"recipe": 3, "master_file": "{mf}", "versions": [{{"tp": -0.7, "overs": {{"samples": 0}}}}]}}',
+])
+def test_oversized_and_unversioned_codec_json_never_blocks_master_rebuild(song, bad_codec_template):
+    first = M.build(song)
+    payload = bad_codec_template.format(
+        mf=first["file"],
+        huge=10 ** 400,
+        i64_over=1 << 63,
+        half=1 << 62,
+    )
+    (song.root / "codec.json").write_text(payload, encoding="utf-8")
+    rebuilt = M.build(song)
+    assert "previous_codec_summary" not in rebuilt
+    assert rebuilt["file"] != first["file"]
