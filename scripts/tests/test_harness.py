@@ -48,10 +48,14 @@ class Folder(unittest.TestCase):
         for path, text in files.items():
             self.put(path, text)
         self.git("init", "-q")
+        with open(self.root / ".git/config", "a", encoding="utf-8", newline="\n") as config:
+            config.write("[user]\n\tname = Test User\n\temail = test@example.com\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n")
 
     def git(self, *args: str) -> None:
-        subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", *args], cwd=self.root, check=True,
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        done = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", *args], cwd=self.root,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if done.returncode != 0:
+            raise AssertionError(f"git {' '.join(args)}: {done.stderr.decode('utf-8', 'replace').strip()}")
 
     def assertFinds(self, problems, *words: str) -> None:
         for word in words:
@@ -165,6 +169,120 @@ class Privacy(Folder):
         problems, warnings, _ = h.privacy(self.root)
         self.assertEqual(problems, [])
         self.assertFinds(warnings, "app/Sources/.omc/")
+
+    def test_history_tests_ignore_host_git_identity_and_signing(self):
+        with tempfile.TemporaryDirectory(prefix="aftertake-gitconfig-") as cfg_dir:
+            cfg = Path(cfg_dir) / "gitconfig"
+            cfg.write_text("[user]\n\tuseConfigOnly = true\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = nonexistent-gpg-for-test\n",
+                           encoding="utf-8")
+            env_clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env_clean["GIT_CONFIG_NOSYSTEM"] = "1"
+            env_clean["GIT_CONFIG_GLOBAL"] = str(cfg)
+            with mock.patch.dict(os.environ, env_clean, clear=True):
+                self.repository(**{"a.txt": "base\n"})
+                self.git("add", "a.txt")
+                self.git("commit", "-q", "-m", "base")
+                self.git("checkout", "-q", "-b", "side")
+                self.put("side.txt", "side\n")
+                self.git("add", "side.txt")
+                self.git("commit", "-q", "-m", "side")
+                self.git("checkout", "-q", "-")
+                self.put("main.txt", "main\n")
+                self.git("add", "main.txt")
+                self.git("commit", "-q", "-m", "main")
+                self.git("merge", "-q", "--no-ff", "--no-commit", "side")
+                self.git("commit", "-q", "-m", "merge side")
+                self.assertEqual(h.privacy(self.root)[0], [])
+
+    def test_privacy_counts_and_git_scan_errors_are_distinguished(self):
+        secret = "sk-" + "ant-" + "f6" * 20
+        self.repository(**{"note.txt": f"k={secret}\n"})
+        self.git("add", "note.txt")
+        (self.root / "note.txt").unlink()
+        problems, _, counts = h.privacy(self.root)
+        self.assertFinds(problems, "note.txt (staged): holds an API key")
+        self.assertEqual(counts, h.PrivacyCounts(worktree_files=0, git_blobs=1, skipped_oversized=0))
+
+        self.put("big.txt", "x" * 32)
+        self.git("rm", "-q", "--cached", "note.txt")
+        self.git("add", "big.txt")
+        with mock.patch.object(h, "PRIVACY_MAX_BYTES", 16):
+            problems_big, _, counts_big = h.privacy(self.root)
+        self.assertEqual(problems_big, [])
+        self.assertEqual(counts_big, h.PrivacyCounts(worktree_files=0, git_blobs=0, skipped_oversized=2))
+
+        self.put("small.txt", "ok\n")
+        self.git("add", "small.txt")
+        self.git("commit", "-q", "-m", "init")
+        real_git = h.completion.git
+
+        def fail_ls(*args, **kwargs):
+            if args[:2] == ("ls-files", "-s"):
+                raise LookupError("index unreadable")
+            return real_git(*args, **kwargs)
+
+        with mock.patch.object(h.completion, "git", side_effect=fail_ls):
+            self.assertFinds(h.privacy(self.root)[0], "git index scan failed (privacy check incomplete)")
+
+        sha = "1" * 40
+
+        def missing_obj(*args, **kwargs):
+            if args and args[0] == "cat-file" and "--batch-check=%(objectname) %(objecttype) %(objectsize)" in args:
+                return f"{sha} missing\n".encode("ascii")
+            return real_git(*args, **kwargs)
+
+        with mock.patch.object(h, "_staged_text_blobs", return_value=[(sha, "small.txt")]):
+            with mock.patch.object(h.completion, "git", side_effect=missing_obj):
+                self.assertFinds(h.privacy(self.root)[0], "could not find 1 staged/history object(s) (privacy check incomplete)")
+
+        def fail_log(*args, **kwargs):
+            if args and args[0] == "log":
+                raise LookupError("log broke")
+            return real_git(*args, **kwargs)
+
+        with mock.patch.object(h.completion, "git", side_effect=fail_log):
+            self.assertFinds(h.privacy(self.root)[0], "git history scan failed (privacy check incomplete)")
+
+    def test_git_blobs_are_batched_by_byte_budget(self):
+        blobs = {f"{i:040x}": bytes([65 + i]) * 64 for i in range(1, 5)}
+        wanted = [(sha, len(data)) for sha, data in blobs.items()]
+        calls: list[list[str]] = []
+
+        def fake_git(*args, root, stdin=None, **kwargs):
+            self.assertEqual(args, ("cat-file", "--batch"))
+            shas = [line for line in stdin.decode("ascii").splitlines() if line]
+            calls.append(shas)
+            return b"".join(f"{s} blob {len(blobs[s])}\n".encode("ascii") + blobs[s] + b"\n" for s in shas)
+
+        with mock.patch.object(h.completion, "git", side_effect=fake_git):
+            got = {sha: bytes(chunk) for sha, chunk in h._iter_git_blobs(self.root, wanted, batch_bytes=128)}
+        self.assertEqual([len(c) for c in calls], [2, 2])
+        self.assertEqual(got, blobs)
+
+    def test_privacy_base_error_handling_explicit_vs_auto(self):
+        secret = "sk-" + "ant-" + "78" * 20
+        self.repository(**{"note.txt": f"k={secret}\n"})
+        self.git("add", "note.txt")
+        self.git("commit", "-q", "-m", "secret commit")
+        self.put("note.txt", "clean\n")
+        self.git("add", "note.txt")
+        self.git("commit", "-q", "-m", "clean commit")
+
+        with self.assertRaises(h.PrivacyBaseError):
+            h.privacy(self.root, base="refs/heads/does-not-exist")
+
+        err = io.StringIO()
+        with mock.patch.object(h, "ROOT", self.root), contextlib.redirect_stderr(err):
+            code = h.main(["privacy-check", "--base", "refs/heads/does-not-exist"])
+        self.assertEqual(code, h.FAILED)
+        err_text = err.getvalue().strip()
+        self.assertEqual(len(err_text.splitlines()), 1)
+        self.assertIn("does-not-exist", err_text)
+        self.assertNotIn("Traceback", err_text)
+
+        self.assertFinds(h.privacy(self.root)[0], "holds an API key")
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/heads/feature", "GITHUB_EVENT_PATH": ""}):
+            self.assertFinds(h.privacy(self.root)[0], "holds an API key")
 
     def test_a_run_has_its_own_folders(self):
         env = h.sandbox_env(self.root, {"PATH": "x", "AFTERTAKE_PROJECTS": "/somewhere/real", "AFTERTAKE_FFMPEG": "mine"})

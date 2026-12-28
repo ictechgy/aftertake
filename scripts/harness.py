@@ -40,6 +40,7 @@ completion-status and previous-release go online, through gh.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import datetime
 import hashlib
@@ -221,6 +222,20 @@ RECORDS = re.compile(r"^contract/.*\.json$|(^|/)(qa-result|ui-smoke|mac-ui-smoke
 TEXT = re.compile(r"\.(py|swift|cs|rs|c|cpp|h|sh|ps1|yml|yaml|json|toml|md|txt|plist|csproj|xaml|resw|xcstrings|iss|manifest|props|cfg|ini)$|(^|/)[^./]+$")
 
 
+PRIVACY_MAX_BYTES = 8 << 20
+PRIVACY_BATCH_BYTES = 4 << 20
+
+
+class PrivacyCounts(NamedTuple):
+    worktree_files: int = 0
+    git_blobs: int = 0
+    skipped_oversized: int = 0
+
+
+class PrivacyBaseError(LookupError):
+    """An explicit --base ref could not be resolved."""
+
+
 def private_path(path: str) -> Optional[str]:
     return next((why for pattern, why in FORBIDDEN if pattern.search(path)), None)
 
@@ -237,42 +252,82 @@ def private_text(path: str, text: str) -> list[str]:
     return found
 
 
-def _read_git_blobs(root: Path, shas: list[str], max_bytes: int = 8 << 20) -> dict[str, bytes]:
-    """Batch-read only git blob objects up to max_bytes."""
+def _plan_git_blobs(root: Path, shas: Iterable[str], max_bytes: int = PRIVACY_MAX_BYTES) -> tuple[list[tuple[str, int]], int, list[str]]:
+    """Inspect object types and sizes via cat-file --batch-check before reading blob contents."""
     unique = list(dict.fromkeys(s for s in shas if completion.FIXED.match(s)))
     if not unique:
-        return {}
+        return [], 0, []
     req = ("\n".join(unique) + "\n").encode("ascii")
-    checked = completion.git("cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)", root=root, stdin=req)
-    wanted: list[str] = []
-    for line in checked.decode("ascii", "replace").splitlines():
+    try:
+        checked = completion.git("cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)", root=root, stdin=req)
+    except LookupError as e:
+        return [], 0, [f"git cat-file --batch-check failed (privacy check incomplete): {e}"]
+    lines = checked.decode("ascii", "replace").splitlines()
+    wanted: list[tuple[str, int]] = []
+    oversized = 0
+    missing = 0
+    for line in lines:
         parts = line.split()
-        if len(parts) == 3 and parts[1] == "blob" and int(parts[2]) <= max_bytes:
-            wanted.append(parts[0])
-    if not wanted:
-        return {}
-    raw = completion.git("cat-file", "--batch", root=root, stdin=("\n".join(wanted) + "\n").encode("ascii"))
-    found: dict[str, bytes] = {}
-    pos = 0
-    for sha in wanted:
-        nl = raw.index(b"\n", pos)
-        hdr = raw[pos:nl].split()
-        pos = nl + 1
-        if len(hdr) >= 3 and hdr[1] == b"blob":
-            size = int(hdr[2])
-            found[sha] = raw[pos:pos + size]
-            pos += size + 1
-        else:
-            pos = raw.index(b"\n", pos) + 1 if pos < len(raw) else len(raw)
-    return found
+        if len(parts) == 3 and parts[1] == "blob" and parts[2].isdigit():
+            size = int(parts[2])
+            if size <= max_bytes:
+                wanted.append((parts[0], size))
+            else:
+                oversized += 1
+        elif len(parts) >= 2 and parts[1] == "missing":
+            missing += 1
+    errors: list[str] = []
+    if len(lines) != len(unique):
+        errors.append(f"git cat-file --batch-check returned {len(lines)} lines for {len(unique)} objects (privacy check incomplete)")
+    if missing:
+        errors.append(f"git cat-file could not find {missing} staged/history object(s) (privacy check incomplete)")
+    return wanted, oversized, errors
+
+
+def _iter_git_blobs(root: Path, wanted: list[tuple[str, int]], batch_bytes: int = PRIVACY_BATCH_BYTES):
+    """Yield (sha, memoryview) across bounded-byte cat-file --batch requests."""
+    batches: list[list[str]] = []
+    cur: list[str] = []
+    cur_bytes = 0
+    for sha, size in wanted:
+        if cur and cur_bytes + size > batch_bytes:
+            batches.append(cur)
+            cur = []
+            cur_bytes = 0
+        cur.append(sha)
+        cur_bytes += size
+    if cur:
+        batches.append(cur)
+    for batch in batches:
+        raw = completion.git("cat-file", "--batch", root=root, stdin=("\n".join(batch) + "\n").encode("ascii"))
+        raw_len = len(raw)
+        pos = 0
+        with memoryview(raw) as mv:
+            for sha in batch:
+                nl = raw.find(b"\n", pos)
+                if nl < 0:
+                    raise LookupError(f"truncated git cat-file --batch stream before {sha[:12]}")
+                hdr = raw[pos:nl].split()
+                pos = nl + 1
+                if len(hdr) >= 3 and hdr[0] == sha.encode("ascii") and hdr[1] == b"blob" and hdr[2].isdigit():
+                    size = int(hdr[2])
+                    if pos + size > raw_len:
+                        raise LookupError(f"truncated git cat-file --batch payload for {sha[:12]}")
+                    with mv[pos:pos + size] as chunk:
+                        yield sha, chunk
+                    pos += size
+                    if pos < raw_len and raw[pos:pos + 1] == b"\n":
+                        pos += 1
+                elif len(hdr) >= 2 and hdr[1] == b"missing":
+                    raise LookupError(f"git cat-file --batch reported missing object {sha[:12]}")
+                else:
+                    raise LookupError(f"unexpected git cat-file --batch header for {sha[:12]}")
+        del raw
 
 
 def _staged_text_blobs(root: Path) -> list[tuple[str, str]]:
     """Staged regular text entries (sha, path) from the git index."""
-    try:
-        raw = completion.git("ls-files", "-s", "-z", root=root)
-    except LookupError:
-        return []
+    raw = completion.git("ls-files", "-s", "-z", root=root)
     entries: list[tuple[str, str]] = []
     for item in raw.split(b"\0"):
         if not item:
@@ -292,12 +347,25 @@ def _staged_text_blobs(root: Path) -> list[tuple[str, str]]:
 
 def _history_entries(root: Path, base: Optional[str] = None) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
     """Scan commit range for forbidden paths and text blobs (root, normal, and merge commits)."""
+    start = ""
+    if base is not None:
+        try:
+            start = completion.start_of(base, root).base
+        except LookupError as e:
+            raise PrivacyBaseError(str(e)) from e
     try:
         head = completion.commit_of("HEAD", root)
     except LookupError:
-        return [], []
+        try:
+            completion.git("symbolic-ref", "-q", "HEAD", root=root)
+            return [], []  # unborn branch (no commits yet)
+        except LookupError:
+            raise
     if base is not None:
-        began = completion.began(completion.start_of(base, root).base, head, root)
+        try:
+            began = completion.began(start, head, root)
+        except LookupError as e:
+            raise PrivacyBaseError(str(e)) from e
     elif os.environ.get("GITHUB_ACTIONS") == "true":
         try:
             began = completion.began(completion.start_of("auto", root).base, head, root)
@@ -348,8 +416,8 @@ def _history_entries(root: Path, base: Optional[str] = None) -> tuple[list[tuple
     return forbidden_hits, text_blobs
 
 
-def privacy(root: Path = ROOT, base: Optional[str] = None) -> tuple[Problems, list[str], int]:
-    """Problems (in working tree, staged index, or commit history), warnings (not in git), and how many text objects were read."""
+def privacy(root: Path = ROOT, base: Optional[str] = None) -> tuple[Problems, list[str], PrivacyCounts]:
+    """Problems (in working tree, staged index, or commit history), warnings (not in git), and scan counts."""
     problems, warnings = Problems(), []
     reported_paths: set[tuple[str, str]] = set()
     reported_text: set[tuple[str, str]] = set()
@@ -364,38 +432,62 @@ def privacy(root: Path = ROOT, base: Optional[str] = None) -> tuple[Problems, li
         why = private_path(path)
         if why:
             warnings.append(f"{path}: not in git and not ignored ({why})")
-    texts = 0
+    worktree_files = 0
+    git_blobs = 0
+    skipped_oversized = 0
     for path in tracked + loose:
         file = root / path
-        if private_path(path) or not TEXT.search(path) or file.is_symlink() or not file.is_file() or file.stat().st_size > 8 << 20:
+        if private_path(path) or not TEXT.search(path) or file.is_symlink() or not file.is_file():
             continue
-        texts += 1
+        if file.stat().st_size > PRIVACY_MAX_BYTES:
+            skipped_oversized += 1
+            continue
+        worktree_files += 1
         for what in private_text(path, file.read_bytes().decode("utf-8", "replace")):
             reported_text.add((path, what))
             problems.append(f"{path}: holds {what}")
-    staged_entries = _staged_text_blobs(root)
-    forbidden_history, history_blobs = _history_entries(root, base=base)
-    blob_cache = _read_git_blobs(root, [sha for sha, _ in staged_entries] + [sha for sha, _, _ in history_blobs])
-    for sha, path in staged_entries:
-        data = blob_cache.get(sha)
-        if data is None:
-            continue
-        for what in private_text(path, data.decode("utf-8", "replace")):
-            if (path, what) not in reported_text:
-                reported_text.add((path, what))
-                problems.append(f"{path} (staged): holds {what}")
+    try:
+        staged_entries = _staged_text_blobs(root)
+    except LookupError as e:
+        staged_entries = []
+        problems.append(f"git index scan failed (privacy check incomplete): {e}")
+    try:
+        forbidden_history, history_blobs = _history_entries(root, base=base)
+    except PrivacyBaseError:
+        raise
+    except LookupError as e:
+        forbidden_history, history_blobs = [], []
+        problems.append(f"git history scan failed (privacy check incomplete): {e}")
     for short, path, why in forbidden_history:
         if (path, why) not in reported_paths:
             reported_paths.add((path, why))
             problems.append(f"{path} (commit {short}): must not be in git ({why})")
+    targets: dict[str, list[tuple[str, str]]] = {}
+    seen_targets: set[tuple[str, str, str]] = set()
+    for sha, path in staged_entries:
+        if (sha, path, "staged") not in seen_targets:
+            seen_targets.add((sha, path, "staged"))
+            targets.setdefault(sha, []).append((path, "staged"))
     for sha, path, short in history_blobs:
-        data = blob_cache.get(sha)
-        if data is None:
-            continue
-        for what in private_text(path, data.decode("utf-8", "replace")):
-            if (path, what) not in reported_text:
-                reported_text.add((path, what))
-                problems.append(f"{path} (commit {short}): holds {what}")
+        where = f"commit {short}"
+        if (sha, path, where) not in seen_targets:
+            seen_targets.add((sha, path, where))
+            targets.setdefault(sha, []).append((path, where))
+    wanted, oversized_blobs, plan_errors = _plan_git_blobs(root, targets.keys(), max_bytes=PRIVACY_MAX_BYTES)
+    skipped_oversized += oversized_blobs
+    problems.extend(plan_errors)
+    try:
+        for sha, chunk in _iter_git_blobs(root, wanted, batch_bytes=PRIVACY_BATCH_BYTES):
+            git_blobs += 1
+            text = codecs.decode(chunk, "utf-8", "replace")
+            for path, where in targets[sha]:
+                for what in private_text(path, text):
+                    if (path, what) not in reported_text:
+                        reported_text.add((path, what))
+                        problems.append(f"{path} ({where}): holds {what}")
+            del text
+    except LookupError as e:
+        problems.append(f"git cat-file --batch failed (privacy check incomplete): {e}")
     # An AI tool started in a source folder leaves its files there. git ignores them; a script that packs the folder may not.
     for top in ("app", "engine", "windows", "ios", "scripts", "contract"):
         stray = []
@@ -404,14 +496,19 @@ def privacy(root: Path = ROOT, base: Optional[str] = None) -> tuple[Problems, li
             folders[:] = [f for f in folders if not f.startswith(".") and f not in ("build", "target", "bin", "obj", "node_modules", "__pycache__")]
         if stray:
             warnings.append(f"{stray[0]}/" + (f" and {len(stray) - 1} more under {top}/" if len(stray) > 1 else "") + ": an AI tool's files inside the source (not in git)")
-    return problems, warnings, texts
+    return problems, warnings, PrivacyCounts(worktree_files, git_blobs, skipped_oversized)
+
+
+def _privacy_counts_text(counts: PrivacyCounts) -> str:
+    return (f"{counts.worktree_files} worktree files, {counts.git_blobs} git blobs read"
+            + (f", {counts.skipped_oversized} oversized skipped" if counts.skipped_oversized else ""))
 
 
 def privacy_step(root: Path = ROOT) -> Outcome:
-    problems, warnings, texts = privacy(root)
+    problems, warnings, counts = privacy(root)
     for w in warnings:
         print(f"    warning: {w}")
-    return problems.outcome(f"{texts} text files read" + (f", {len(warnings)} warnings" if warnings else ""))
+    return problems.outcome(_privacy_counts_text(counts) + (f", {len(warnings)} warnings" if warnings else ""))
 
 
 # -- the product contract against the source ----------------------------------------------------------------------
@@ -1705,12 +1802,17 @@ def tree_before(args: argparse.Namespace) -> str:
 
 
 def cmd_privacy(args: argparse.Namespace) -> int:
-    problems, warnings, texts = privacy(ROOT, base=getattr(args, "base", None))
+    try:
+        problems, warnings, counts = privacy(ROOT, base=getattr(args, "base", None))
+    except LookupError as e:
+        reason = " ".join(str(e).splitlines()).strip()
+        print(f"privacy: cannot resolve --base {args.base!r}: {reason}", file=sys.stderr)
+        return FAILED
     for w in warnings:
         print(f"warning: {w}")
     for p in problems:
         print(f"PRIVATE: {p}")
-    print(f"privacy: {texts} text files read, {len(problems)} problems, {len(warnings)} warnings")
+    print(f"privacy: {_privacy_counts_text(counts)}, {len(problems)} problems, {len(warnings)} warnings")
     return FAILED if problems else OK
 
 
