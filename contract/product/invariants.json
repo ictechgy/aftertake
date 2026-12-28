@@ -141,6 +141,13 @@
       "ui_smoke": ["W5.master"],
       "mac_ui_smoke": ["M.master"],
       "tests": ["engine/tests/test_master.py#test_limiter_peak_moments_and_previous_codec_summary"]
+    },
+    {
+      "id": "MAC-SETTINGS-WINDOW",
+      "platform": "mac",
+      "rule": "Opening Settings (Command-,) from the Mac app menu opens a visible settings window cleanly without crashing.",
+      "mac_ui_smoke": ["M.settings"],
+      "tests": ["scripts/tests/test_harness.py#test_what_a_run_says"]
     }
   ]
 }

@@ -310,6 +310,7 @@ struct MasterSection: View {
                                     .foregroundStyle(Color(Theme.sub))
                                 Button(Fmt.time(pt)) { model.listenMaster(around: pt) }
                                     .buttonStyle(TextButtonStyle(size: 12, accent: true))
+                                    .smokeHook("Master.PlainPeak", text: Fmt.time(pt))
                                     .help("이곳을 완성본으로 반복해 들어요")
                             }
                         }
@@ -333,9 +334,10 @@ struct MasterSection: View {
                             Text("가장 많이 눌린 곳")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(Color(Theme.sub))
-                            ForEach(Array(peaks.enumerated()), id: \.offset) { _, p in
+                            ForEach(Array(peaks.enumerated()), id: \.offset) { idx, p in
                                 Button(Fmt.time(p.at)) { model.listenMaster(around: p.at) }
                                     .buttonStyle(TextButtonStyle(size: 12, accent: true))
+                                    .smokeHook("Master.GrPeak.\(idx)", text: Fmt.time(p.at))
                                     .help("이곳을 완성본으로 반복해 들어요")
                             }
                         }

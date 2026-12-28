@@ -688,22 +688,27 @@ def check_e2e_coverage(root: Path, features_spec: dict, invariants_spec: dict) -
     found = Problems()
     mac_present = (root / MAC_UI_SMOKE).is_file()
     win_present = (root / UI_SMOKE).is_file()
-    mac_checks = mac_smoke_checks(root)
+    found.need(mac_present, f"{MAC_UI_SMOKE} is not there")
+    found.need(win_present, f"{UI_SMOKE} is not there")
+    mac_checks = mac_smoke_checks(root) if mac_present else []
     win_checks = smoke_checks(root) if win_present else []
     if mac_present:
-        found.need(bool(mac_checks), f"{MAC_UI_SMOKE}: CHECKS tuple cannot be read")
+        found.need(bool(mac_checks) and all(isinstance(c, str) and bool(c.strip()) for c in mac_checks),
+                   f"{MAC_UI_SMOKE}: CHECKS tuple cannot be read")
         found.need(len(set(mac_checks)) == len(mac_checks), f"{MAC_UI_SMOKE}: CHECKS has duplicate check IDs")
     if win_present:
-        found.need(bool(win_checks), f"{UI_SMOKE}: its list of checks cannot be read")
+        found.need(bool(win_checks) and all(isinstance(c, str) and bool(c.strip()) for c in win_checks),
+                   f"{UI_SMOKE}: its list of checks cannot be read")
+        found.need(len(set(win_checks)) == len(win_checks), f"{UI_SMOKE}: duplicate check IDs")
     mac_set, win_set = set(mac_checks), set(win_checks)
     claimed_mac: set[str] = set()
     claimed_inv_mac: dict[str, str] = {}
 
     for inv in invariants_spec.get("invariants") or []:
         iid = inv.get("id", "?")
-        inv_mac = inv.get("mac_ui_smoke")
-        if inv_mac is None:
+        if "mac_ui_smoke" not in inv:
             continue
+        inv_mac = inv.get("mac_ui_smoke")
         if not found.need(isinstance(inv_mac, list) and all(isinstance(c, str) and bool(c.strip()) for c in inv_mac),
                           f"e2e: {iid}.mac_ui_smoke must be a list of non-empty check IDs"):
             continue
@@ -711,7 +716,7 @@ def check_e2e_coverage(root: Path, features_spec: dict, invariants_spec: dict) -
             found.need(check not in claimed_inv_mac, f"e2e: {check} is in both {claimed_inv_mac.get(check)} and {iid}")
             claimed_inv_mac[check] = iid
             claimed_mac.add(check)
-            if mac_present and mac_set:
+            if mac_set:
                 found.need(check in mac_set, f"e2e: {iid} names {check} which {MAC_UI_SMOKE} does not run")
 
     for feature in features_spec.get("features") or []:
@@ -722,7 +727,7 @@ def check_e2e_coverage(root: Path, features_spec: dict, invariants_spec: dict) -
         for side, known in (("mac", mac_set), ("windows", win_set)):
             status = (feature.get(side) or {}).get("status")
             checks = e2e.get(side)
-            if not found.need(isinstance(checks, list) and all(isinstance(c, str) and c for c in checks),
+            if not found.need(isinstance(checks, list) and all(isinstance(c, str) and bool(c.strip()) for c in checks),
                               f"e2e: {fid}.e2e.{side} must be a list of check IDs"):
                 continue
             found.need(len(set(checks)) == len(checks), f"e2e: {fid}.e2e.{side} has duplicate check IDs")
@@ -739,7 +744,7 @@ def check_e2e_coverage(root: Path, features_spec: dict, invariants_spec: dict) -
                 found.need(isinstance(reason, str) and bool(reason.strip()),
                            f"e2e: {fid} ({side}) is {status} with no E2E check; add e2e.{side}_reason or e2e.reason")
 
-    if mac_present and mac_set:
+    if mac_set:
         for orphan in sorted(mac_set - claimed_mac):
             found.append(f"e2e: {orphan} ({MAC_UI_SMOKE}) is claimed by no feature or invariant")
     return found
@@ -807,7 +812,9 @@ def check_invariants(root: Path, spec: dict) -> Problems:
             checks[check] = iid
         for rule in item.get("lint", []):
             rules[rule] = iid
-    made = set(smoke_checks(root))
+    raw_checks = smoke_checks(root)
+    found.need(len(set(raw_checks)) == len(raw_checks), f"{UI_SMOKE}: duplicate check IDs")
+    made = set(raw_checks)
     found.need(made, f"{UI_SMOKE}: its list of checks cannot be read")
     for check in sorted(made ^ set(checks)):
         found.append(f"{check}: " + (f"{UI_SMOKE} runs it and no invariant has it" if check in made else f"{checks[check]} names it and {UI_SMOKE} does not run it"))

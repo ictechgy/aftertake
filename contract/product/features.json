@@ -136,7 +136,7 @@
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawSections", "app/Sources/AfterTake/UI/TimelineView.swift#drawBars"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawSections", "windows/WinUI/Views/TimelineCanvas.cs#DrawBars"]},
-      "e2e": {"mac": ["M.projects"], "windows": ["W2.lanes"]}
+      "e2e": {"mac": [], "windows": ["W2.lanes"], "mac_reason": "Song section/bar/tempo rendering on Mac is covered by app-tests; M.projects only verifies beat sections."}
     },
     {
       "id": "timeline.beat-analysis",
@@ -200,7 +200,7 @@
       "claims": [],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppModel+Slots.swift#AppModel"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SongTopBar.cs#AbSwitch"]},
-      "e2e": {"mac": ["M.master"], "windows": ["P1.playback", "W5.master"]}
+      "e2e": {"mac": [], "windows": ["W2.lanes"], "mac_reason": "Original-vs-fix A/B switching on Mac is covered by ModelStateTests; M.master only switches master/codec slots."}
     },
     {
       "id": "requests",
@@ -376,7 +376,7 @@
       },
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppLanguage.swift#AppLanguage"]},
       "windows": {"status": "shipped", "anchors": ["windows/WinUI/Core/UiLogic.cs#AppLanguages"]},
-      "e2e": {"mac": ["M.settings"], "windows": ["I18N.locales"]}
+      "e2e": {"mac": [], "windows": ["I18N.locales"], "mac_reason": "Mac multi-locale translation integrity is covered by LocalizationTests and tier0 translations; M.settings only checks that the Settings window opens."}
     },
     {
       "id": "theme",

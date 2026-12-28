@@ -385,21 +385,21 @@ internal static class UiSmoke
                 ["rate"] = rate, ["stream"] = new JsonObject { ["rate"] = rate, ["channels"] = 2 },
                 ["delay_measured"] = 0, ["delay_applied"] = 0, ["tail_trimmed"] = 0,
                 ["size_bytes"] = raw.Length, ["file"] = "codec-youtube-smoke.f32",
-                ["peak_db"] = 0.12, ["tp"] = 0.31, ["i"] = -14.0,
+                ["peak_db"] = 0.12, ["tp"] = 0.3, ["i"] = -14.0,
                 ["overs"] = new JsonObject
                 {
                     ["samples"] = 8, ["count"] = 1,
                     ["places"] = new JsonArray(new JsonArray(4.0, 4.01)),
                 },
-                ["peak_margin"] = -1.31, ["peak_time_s"] = 4.0,
-                ["tp_peaks"] = new JsonArray(new JsonObject { ["at"] = 4.0, ["tp"] = 0.31 }),
+                ["peak_margin"] = -1.3, ["peak_time_s"] = 4.0,
+                ["tp_peaks"] = new JsonArray(new JsonObject { ["at"] = 4.0, ["tp"] = 0.3 }),
             }),
             ["skipped"] = new JsonArray(),
             ["suggested_ceiling"] = -1.5,
             ["previous_summary"] = new JsonObject
             {
                 ["master_file"] = "master-old.wav", ["ceiling"] = -0.5, ["master_i"] = -14.0, ["master_tp"] = -0.5,
-                ["worst_tp"] = 0.85, ["over_ceiling_count"] = 3, ["overs_samples"] = 24,
+                ["worst_tp"] = 0.9, ["over_ceiling_count"] = 3, ["overs_samples"] = 24,
             },
         });
     }
@@ -713,15 +713,22 @@ public sealed partial class MainWindow
                 "master/codec peak controls did not appear");
             await SmokeSettle();
 
+            string prevSummary = Find<TextBlock>("Codec.PreviousSummary").Text;
+            foreach (string token in new[] { "-0.5 dBTP", "-1.0 dBTP", "0.9 dBTP", "0.3 dBTP", "→" })
+                Must(prevSummary.Contains(token, StringComparison.Ordinal),
+                    $"Codec.PreviousSummary missing {token}: {prevSummary}");
+
             Press(Find<Button>("Master.GrPeak.0"));
-            await SmokeUntil(() => _state?["audio"]?["active_slot"]?.GetValue<int>() == 11
-                && _core.TrySnapshot(out var now) && now.Time >= 1.5 && now.Time <= 4.5,
-                "GR peak button did not jump master around 3.0 s");
+            await SmokeUntil(() => _core.TrySnapshot(out var now)
+                && now.ActiveSlot == 11 && now.IsPlaying && now.IsLooping
+                && Math.Abs(now.LoopStart - 2.0) < 0.05 && Math.Abs(now.LoopEnd - 4.0) < 0.05,
+                "GR peak button did not play and loop master 2.0..4.0 s");
 
             Press(Find<Button>("Codec.Peak.youtube_0"));
-            await SmokeUntil(() => _state?["audio"]?["active_slot"]?.GetValue<int>() == 13
-                && _core.TrySnapshot(out var now) && now.Time >= 2.5 && now.Time <= 5.5,
-                "codec peak button did not jump youtube around 4.0 s");
+            await SmokeUntil(() => _core.TrySnapshot(out var now)
+                && now.ActiveSlot == 13 && now.IsPlaying && now.IsLooping
+                && Math.Abs(now.LoopStart - 3.5) < 0.05 && Math.Abs(now.LoopEnd - 4.51) < 0.05,
+                "codec peak button did not play and loop youtube 3.5..4.51 s");
 
             Press(Find<Button>("Codec.LowerCeiling"));
             await SmokeUntil(() => Math.Abs((_state?["master_settings"]?["ceiling"]?.GetValue<double>() ?? 0.0) - (-1.5)) < 0.01,
@@ -844,38 +851,40 @@ public sealed partial class MainWindow
         await UiSmoke.CheckAsync("W5.lyrics", async () =>
         {
             await SmokeOpen(UiSmoke.SecondSong);
+            Must(_detailStage, "detail stage must be open for lyrics check");
+            Must(_state?["folds"]?["has_lyrics"]?.GetValue<bool>() == false, "song two should start without lyrics");
+            Must(!_timeline.Drawn.Contains("Lyrics") && !_timeline.Drawn.Contains("Words"), "timeline drew lyrics before attach");
             string srtPath = Path.Combine(UiSmoke.RunRoot, "smoke-attach.srt");
             File.WriteAllText(srtPath, "1\n00:00:00,500 --> 00:00:02,000\n첫째 줄\n\n2\n00:00:02,500 --> 00:00:04,500\n둘째 줄\n", new UTF8Encoding(false));
             await AttachLyricsFileAsync(srtPath, _projectDir!, _projectVersion);
             Must(_lyricsAttachJob is not null, "attach-lyrics job did not start");
-            await SmokeUntil(() => _lyricsAttachJob is null && !_jobs.Busy && File.Exists(Path.Combine(_projectDir!, "lyrics.json")),
-                "attached SRT lyrics did not finish", 60000);
-            await SmokeSettle();
+            await SmokeUntil(() => _lyricsAttachJob is null && !_jobs.Busy && _state?["folds"]?["has_lyrics"]?.GetValue<bool>() == true,
+                "attached SRT lyrics did not update state folds.has_lyrics", 60000);
+            _timeline.ScrollLanes(0);
+            await SmokeUntil(() => _timeline.Drawn.Contains("Lyrics") || _timeline.Drawn.Contains("Words"),
+                "timeline did not draw attached SRT lyrics", 15000);
             string lyrFile = Path.Combine(_projectDir!, "lyrics.json");
             Must(File.Exists(lyrFile), "lyrics.json was not written");
-            var lyrDoc = JsonNode.Parse(File.ReadAllText(lyrFile))!.AsObject();
-            Must(lyrDoc["source"]?.GetValue<string>() == "srt" && lyrDoc["lines"]?.AsArray().Count == 2,
-                $"unexpected lyrics.json after attach: {lyrDoc["source"]}, {lyrDoc["lines"]?.AsArray().Count}");
-            JsonNode? coreLyr = _core.ReadJson("lyrics.json");
-            Must(coreLyr?["source"]?.GetValue<string>() == "srt" && coreLyr?["lines"]?.AsArray().Count == 2,
-                $"core lyrics.json mismatch after attach: {coreLyr?["source"]}, {coreLyr?["lines"]?.AsArray().Count}");
-            Must(_state?["folds"]?["has_lyrics"]?.GetValue<bool>() == true,
-                "state folds.has_lyrics did not become true after attach");
-            return "attached 2-line SRT onto smoke song two";
+            VerifySmokeSrt(JsonNode.Parse(File.ReadAllText(lyrFile)), "disk");
+            VerifySmokeSrt(_core.ReadJson("lyrics.json"), "core");
+            return "attached 2-line SRT onto smoke song two and verified state, timeline, and timestamps";
         }, SmokeTrouble);
 
         await UiSmoke.CheckAsync("W5.archive", async () =>
         {
             string archivePath = Path.Combine(UiSmoke.RunRoot, "smoke-exported.aftertake");
             string songDir = _projectDir!;
+            string origVocalsSha = FileSha256(Path.Combine(songDir, "stems", "vocals.wav"));
+            string origInstSha = FileSha256(Path.Combine(songDir, "stems", "instrumental.wav"));
+            string[] requiredEntries = ["aftertake-archive.json", "project.json", "marks.json", "lyrics.json", "stems.json", "stems/vocals.wav", "stems/instrumental.wav"];
             await ExportProjectArchiveToPathAsync(archivePath, songDir, _projectVersion);
             Must(_archiveExportJob is not null, "export-project job did not start");
             await SmokeUntil(() => _archiveExportJob is null && !_jobs.Busy && File.Exists(archivePath),
                 "project archive export did not finish", 60000);
             using (var zip = ZipFile.OpenRead(archivePath))
             {
-                Must(zip.GetEntry("aftertake-archive.json") is not null,
-                    "exported .aftertake is missing aftertake-archive.json");
+                string[] missing = requiredEntries.Where(entry => zip.GetEntry(entry) is null).ToArray();
+                Must(missing.Length == 0, $"exported .aftertake is missing entries: {string.Join(", ", missing)}");
             }
             await SmokeBack();
             for (int attempt = 1; ; attempt++)
@@ -901,12 +910,19 @@ public sealed partial class MainWindow
                 && Marks().Count() == 1,
                 "re-imported .aftertake did not restore song and marker", 60000);
             await SmokeSettle();
-            JsonNode? restoredCoreLyr = _core.ReadJson("lyrics.json");
-            Must(restoredCoreLyr?["source"]?.GetValue<string>() == "srt" && restoredCoreLyr?["lines"]?.AsArray().Count == 2,
-                $"restored core lyrics.json mismatch: {restoredCoreLyr?["source"]}, {restoredCoreLyr?["lines"]?.AsArray().Count}");
-            Must(File.Exists(Path.Combine(_projectDir!, "stems", "vocals.wav")), "restored stems/vocals.wav missing");
+            JsonObject[] restoredMarks = Marks().ToArray();
+            Must(restoredMarks.Length == 1
+                && restoredMarks[0]["id"]?.GetValue<string>() == "m1"
+                && Math.Abs((restoredMarks[0]["start"]?.GetValue<double>() ?? -1) - 1.5) < 0.01
+                && Math.Abs((restoredMarks[0]["end"]?.GetValue<double>() ?? -1) - 4.0) < 0.01,
+                $"re-imported mark mismatch: {string.Join(", ", restoredMarks.Select(m => m.ToJsonString()))}");
+            VerifySmokeSrt(JsonNode.Parse(File.ReadAllText(Path.Combine(_projectDir!, "lyrics.json"))), "restored disk");
+            VerifySmokeSrt(_core.ReadJson("lyrics.json"), "restored core");
+            Must(File.Exists(Path.Combine(_projectDir!, "stems.json")), "restored stems.json missing");
+            Must(FileSha256(Path.Combine(_projectDir!, "stems", "vocals.wav")) == origVocalsSha, "restored stems/vocals.wav SHA-256 mismatch");
+            Must(FileSha256(Path.Combine(_projectDir!, "stems", "instrumental.wav")) == origInstSha, "restored stems/instrumental.wav SHA-256 mismatch");
             await SmokeBack();
-            return "exported, removed, and re-imported .aftertake with marker, stems, and SRT lyrics";
+            return "exported, removed, and re-imported .aftertake with marker m1, stem hashes, and SRT lyrics";
         }, SmokeTrouble);
 
         await UiSmoke.CheckAsync("END.quiet", async () =>
@@ -939,6 +955,29 @@ public sealed partial class MainWindow
     private static void Must(bool ok, string otherwise)
     {
         if (!ok) throw new UiSmoke.SmokeFailure(otherwise);
+    }
+
+    private static string FileSha256(string path)
+    {
+        Must(File.Exists(path), $"missing file for sha256: {path}");
+        return Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+    }
+
+    private static void VerifySmokeSrt(JsonNode? doc, string where)
+    {
+        Must(doc?["source"]?.GetValue<string>() == "srt", $"{where}: lyrics source is {doc?["source"]}, not srt");
+        JsonArray? lines = doc?["lines"] as JsonArray;
+        Must(lines is not null && lines.Count == 2, $"{where}: expected 2 SRT lines, got {lines?.Count}");
+        (string Text, double Start, double End)[] expected = [("첫째 줄", 0.5, 2.0), ("둘째 줄", 2.5, 4.5)];
+        for (int i = 0; i < expected.Length; i++)
+        {
+            JsonObject? item = lines![i] as JsonObject;
+            string? text = item?["text"]?.GetValue<string>();
+            double start = item?["start"]?.GetValue<double>() ?? -1;
+            double end = item?["end"]?.GetValue<double>() ?? -1;
+            Must(text == expected[i].Text && Math.Abs(start - expected[i].Start) < 0.01 && Math.Abs(end - expected[i].End) < 0.01,
+                $"{where}[{i}]: expected ({expected[i].Text}, {expected[i].Start}, {expected[i].End}), got ({text}, {start}, {end})");
+        }
     }
 
     /// <summary>What went wrong without anyone being told: the app catches much, writes it down and says so in a bar or a dialog.</summary>

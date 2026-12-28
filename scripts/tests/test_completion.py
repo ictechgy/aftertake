@@ -1905,6 +1905,11 @@ class HarnessHardening(Repository):
         old_inv = {"invariants": [{"id": "E2E-1", "rule": "r", "tests": ["t.py#test_a"], "ui_smoke": ["W5.master"], "mac_ui_smoke": ["M.master"]}]}
         new_inv = {"invariants": [{"id": "E2E-1", "rule": "r", "tests": ["t.py#test_a"], "ui_smoke": ["W5.master"], "mac_ui_smoke": []}]}
         self.assertTrue(any("M.master 빠짐" in m for m in c.weaker_product("invariants", old_inv, new_inv)))
+        null_inv = {"invariants": [{"id": "E2E-1", "rule": "r", "tests": ["t.py#test_a"], "ui_smoke": ["W5.master"], "mac_ui_smoke": None}]}
+        self.assertTrue(any("mac_ui_smoke 형식 바뀜" in m for m in c.weaker_product("invariants", old_inv, null_inv)))
+        null_e2e = copy.deepcopy(old_e2e)
+        null_e2e["features"][0]["e2e"]["mac"] = None
+        self.assertTrue(any("e2e 형식 바뀜" in m for m in c.weaker_product("features", old_e2e, null_e2e)))
 
     def test_live_qa_steps_from_gates_json_fail_closed_and_proof_revalidation(self):
         base_gates = json.loads((self.root / "contract/product/gates.json").read_text(encoding="utf-8"))

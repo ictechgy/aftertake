@@ -41,7 +41,7 @@ import harness  # noqa: E402  (the folder and the environment of a test run)
 
 ROOT = harness.ROOT
 BUNDLE_ID = "com.coden.AfterTake.uismoke.dev"
-CHECKS = ("M.launch", "M.marker", "M.panel", "M.master", "M.projects", "M.lyrics", "M.archive", "M.settings", "M.quiet")
+CHECKS = ("M.launch", "M.master", "M.marker", "M.panel", "M.projects", "M.lyrics", "M.archive", "M.settings", "M.quiet")
 # In DebugScript's log: a step that did not do what it says.
 FAILURES = re.compile(r"^(FAILED:|bad:|unknown step:|clicktext: no\b)")
 CRASHES = re.compile(r"Terminating app due to uncaught exception|Fatal error:|EXC_[A-Z]+|Assertion failed|precondition failed", re.I)
@@ -74,6 +74,28 @@ def write_song(projects: Path, slug: str, title: str, tone: float, mark: tuple) 
         "created": "2026-12-22T00:00:00Z", "updated": "2026-12-22T00:00:00Z",
     }]})
     return folder
+
+
+def write_stems(folder: Path) -> None:
+    """Attach synthetic vocals and instrumental stems matching Windows WriteSongs."""
+    stems_dir = folder / "stems"
+    stems_dir.mkdir(exist_ok=True)
+    for name, tone in (("vocals", 246.94), ("instrumental", 110.0)):
+        with wave.open(str(stems_dir / f"{name}.wav"), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            samples = (int(0.2 * 32767 * math.sin(2 * math.pi * tone * n / RATE)) for n in range(RATE * SECONDS))
+            w.writeframes(b"".join(struct.pack("<hh", s, s) for s in samples))
+    sha = hashlib.sha256((folder / "audio.wav").read_bytes()).hexdigest()
+    def part(key: str, label: str) -> dict:
+        return {"part": key, "name": label, "file": f"stems/{key}.wav", "fix": True, "pitch_ok": True, "sample_locked": True}
+    write_json(folder / "stems.json", {
+        "schema_version": 1,
+        "audio_sha256": sha,
+        "source": {"provider": "aftertake-beat", "license_tier": "cleared", "commercial_safe": True, "sample_locked": True, "residual_rms_db": -140.0},
+        "parts": [part("vocals", "Vocals"), part("instrumental", "Instrumental")],
+    })
 
 
 def write_master_and_codec(folder: Path, seconds: int) -> None:
@@ -120,11 +142,11 @@ def write_master_and_codec(folder: Path, seconds: int) -> None:
     yt = dict(next(v for v in codec["versions"] if v["preset"] == "youtube"))
     yt["file"] = "codec-youtube-smoke.f32"
     yt["size_bytes"] = frames * 8
-    yt["tp"] = 0.31
-    yt["peak_margin"] = -1.31
+    yt["tp"] = 0.3
+    yt["peak_margin"] = -1.3
     yt["peak_time_s"] = 4.0
     yt["overs"] = {"samples": 8, "count": 1, "places": [[4.0, 4.01]]}
-    yt["tp_peaks"] = [{"at": 4.0, "tp": 0.31}]
+    yt["tp_peaks"] = [{"at": 4.0, "tp": 0.3}]
     codec["recipe"] = 3
     codec["master_file"] = master_wav.name
     codec["master_tp"] = -1.0
@@ -140,7 +162,7 @@ def write_master_and_codec(folder: Path, seconds: int) -> None:
         "ceiling": -0.5,
         "master_i": -14.0,
         "master_tp": -0.5,
-        "worst_tp": 0.85,
+        "worst_tp": 0.9,
         "over_ceiling_count": 3,
         "overs_samples": 24,
     }
@@ -175,6 +197,26 @@ until duration={SECONDS} {patience}
 window 1280 940
 state {folder}/launch.json
 shot {shots}/launch.png
+log == M.master
+pane master
+until master_loaded=true {patience}
+until codec_loaded=true {patience}
+wait 0.4
+state {folder}/master.json
+shot {shots}/master.png
+clickid Master.GrPeak.0
+until active_slot=11 {patience}
+state {folder}/master-gr.json
+clickid Codec.Peak.youtube_0
+until active_slot=13 {patience}
+state {folder}/master-codec.json
+clickid Codec.LowerCeiling
+until master_ceiling=-1.5 {patience}
+state {folder}/master-ceiling.json
+key space
+key 0
+key home
+pane close
 log == M.marker
 key m
 until marks=2 {patience}
@@ -185,28 +227,11 @@ until marks=2 {patience}
 key delete
 until marks=1 {patience}
 log == M.panel
+key home
 key down
 until selected_mark=m1 {patience}
 shot {shots}/panel.png
 key esc
-log == M.master
-pane master
-until master_loaded=true {patience}
-until codec_loaded=true {patience}
-wait 0.4
-state {folder}/master.json
-shot {shots}/master.png
-listenmaster 3.0
-until active_slot=11 {patience}
-state {folder}/master-gr.json
-listencodec youtube 4.0 4.01
-until active_slot=13 {patience}
-state {folder}/master-codec.json
-lowerceiling
-until master_ceiling=-1.5 {patience}
-state {folder}/master-ceiling.json
-key 0
-pane close
 log == M.projects
 open {two}
 until project={two.name} {patience}
@@ -278,6 +303,28 @@ def picture(image: Path) -> tuple:
     return pixels, len({pixels[n:n + size] for n in range(0, len(pixels) - size + 1, size)})
 
 
+def _check_srt_lines(lines: object, label: str, out: harness.Problems) -> None:
+    expected = (("첫째 줄", 0.5, 2.0), ("둘째 줄", 2.5, 4.5))
+    if not isinstance(lines, list) or len(lines) != len(expected):
+        out.append(f"{label}: expected {len(expected)} SRT lines, got {lines!r}")
+        return
+    for idx, (text, start, end) in enumerate(expected):
+        item = lines[idx]
+        if not isinstance(item, dict):
+            out.append(f"{label}[{idx}]: expected object, got {item!r}")
+            return
+        try:
+            got_s = float(item["start"])
+            got_e = float(item["end"])
+        except (KeyError, TypeError, ValueError):
+            out.append(f"{label}[{idx}]: missing or non-numeric timestamps: {item!r}")
+            return
+        out.need(
+            item.get("text") == text and abs(got_s - start) < 0.01 and abs(got_e - end) < 0.01,
+            f"{label}[{idx}]: expected ({text!r}, {start}, {end}), got ({item.get('text')!r}, {got_s}, {got_e})",
+        )
+
+
 def judge(folder: Path, log: str, said: str, code: Optional[int], names: tuple, reports: list) -> dict:
     """check: what went wrong in it (nothing is a pass)."""
     parts = sections(log)
@@ -295,24 +342,48 @@ def judge(folder: Path, log: str, said: str, code: Optional[int], names: tuple, 
         found[check].need(colours >= 16, f"{shot}.png: {colours} colours, nothing is drawn")
     for shot, check in (("panel", "M.panel"), ("master", "M.master"), ("beat", "M.projects")):
         found[check].need(seen[shot] != seen["launch"], f"{shot}.png is the picture of the song before it")
+    found["M.master"].need(seen["master"] != seen["panel"], "master.png is the same picture as panel.png")
     master_st = json_of(folder / "master.json")
     found["M.master"].need(master_st.get("master_loaded") is True and master_st.get("codec_loaded") is True,
                            f"master/codec did not load: {master_st.get('master_loaded')!r}, {master_st.get('codec_loaded')!r}")
-    found["M.master"].need(any(abs(float(x) - 3.0) < 0.01 for x in master_st.get("master_gr_peaks") or []),
-                           f"master_gr_peaks missing 3.0: {master_st.get('master_gr_peaks')!r}")
-    found["M.master"].need(any(abs(float(x) - 4.0) < 0.01 for x in master_st.get("codec_youtube_overs") or []),
-                           f"codec_youtube_overs missing 4.0: {master_st.get('codec_youtube_overs')!r}")
-    found["M.master"].need("Previous:" in str(master_st.get("codec_prev_summary") or ""),
-                           f"codec_prev_summary missing Previous:: {master_st.get('codec_prev_summary')!r}")
-    sc = master_st.get("codec_suggested_ceiling")
-    found["M.master"].need(isinstance(sc, (int, float)) and abs(float(sc) - (-1.5)) < 0.01,
-                           f"codec_suggested_ceiling mismatch: {sc!r}")
+    hooks = master_st.get("hooks") if isinstance(master_st.get("hooks"), dict) else {}
+    for hid in ("Master.GrPeak.0", "Codec.Peak.youtube_0", "Codec.PreviousSummary", "Codec.LowerCeiling"):
+        h = hooks.get(hid)
+        found["M.master"].need(isinstance(h, dict) and h.get("visible") is True, f"hook {hid} is missing or not visible")
+    for bid in ("Master.GrPeak.0", "Codec.Peak.youtube_0", "Codec.LowerCeiling"):
+        h = hooks.get(bid)
+        found["M.master"].need(isinstance(h, dict) and h.get("enabled") is True, f"button hook {bid} is disabled")
+    if isinstance(hooks.get("Master.GrPeak.0"), dict):
+        found["M.master"].need(hooks["Master.GrPeak.0"].get("text") == "0:03.0",
+                               f"Master.GrPeak.0 text mismatch: {hooks['Master.GrPeak.0'].get('text')!r}")
+    if isinstance(hooks.get("Codec.Peak.youtube_0"), dict):
+        found["M.master"].need(hooks["Codec.Peak.youtube_0"].get("text") == "0:04.0",
+                               f"Codec.Peak.youtube_0 text mismatch: {hooks['Codec.Peak.youtube_0'].get('text')!r}")
+    if isinstance(hooks.get("Codec.LowerCeiling"), dict):
+        found["M.master"].need("-1.5 dBTP" in str(hooks["Codec.LowerCeiling"].get("text") or ""),
+                               f"Codec.LowerCeiling text missing -1.5 dBTP: {hooks['Codec.LowerCeiling'].get('text')!r}")
+    if isinstance(hooks.get("Codec.PreviousSummary"), dict):
+        prev_text = str(hooks["Codec.PreviousSummary"].get("text") or "")
+        for token in ("-0.5 dBTP", "-1.0 dBTP", "0.9 dBTP", "0.3 dBTP", "→"):
+            found["M.master"].need(token in prev_text, f"Codec.PreviousSummary missing {token!r}: {prev_text!r}")
     gr = json_of(folder / "master-gr.json")
-    found["M.master"].need(gr.get("active_slot") == 11 and gr.get("loop_start", 99) <= 3.0 <= gr.get("loop_end", -1),
-                           f"GR peak jump did not select master around 3.0 s: {gr.get('active_slot')}, {gr.get('loop_start')}..{gr.get('loop_end')}")
+    found["M.master"].need(
+        gr.get("active_slot") == 11
+        and gr.get("playing") is True
+        and gr.get("looping") is True
+        and abs(float(gr.get("loop_start", -1)) - 2.0) < 0.05
+        and abs(float(gr.get("loop_end", -1)) - 4.0) < 0.05,
+        f"GR peak jump mismatch: slot={gr.get('active_slot')!r} playing={gr.get('playing')!r} looping={gr.get('looping')!r} {gr.get('loop_start')}..{gr.get('loop_end')}",
+    )
     codec_st = json_of(folder / "master-codec.json")
-    found["M.master"].need(codec_st.get("active_slot") == 13 and codec_st.get("loop_start", 99) <= 4.0 <= codec_st.get("loop_end", -1),
-                           f"codec peak jump did not select youtube around 4.0 s: {codec_st.get('active_slot')}, {codec_st.get('loop_start')}..{codec_st.get('loop_end')}")
+    found["M.master"].need(
+        codec_st.get("active_slot") == 13
+        and codec_st.get("playing") is True
+        and codec_st.get("looping") is True
+        and abs(float(codec_st.get("loop_start", -1)) - 3.5) < 0.05
+        and abs(float(codec_st.get("loop_end", -1)) - 4.51) < 0.05,
+        f"codec peak jump mismatch: slot={codec_st.get('active_slot')!r} playing={codec_st.get('playing')!r} looping={codec_st.get('looping')!r} {codec_st.get('loop_start')}..{codec_st.get('loop_end')}",
+    )
     ceil_st = json_of(folder / "master-ceiling.json")
     found["M.master"].need(abs(float(ceil_st.get("master_ceiling", 0.0)) - (-1.5)) < 0.01,
                            f"lower ceiling did not set -1.5: {ceil_st.get('master_ceiling')!r}")
@@ -323,26 +394,61 @@ def judge(folder: Path, log: str, said: str, code: Optional[int], names: tuple, 
     lyr_state = json_of(folder / "lyrics.json")
     found["M.lyrics"].need(lyr_state.get("lyrics_count") == 2 and lyr_state.get("lyrics_source") == "srt",
                            f"attached lyrics state mismatch: {lyr_state.get('lyrics_count')!r}, {lyr_state.get('lyrics_source')!r}")
+    _check_srt_lines(lyr_state.get("lyrics"), "lyrics state", found["M.lyrics"])
     disk_lyr = json_of(folder / "projects" / two / "lyrics.json")
-    found["M.lyrics"].need(disk_lyr.get("source") == "srt" and len(disk_lyr.get("lines") or []) == 2,
-                           "on-disk lyrics.json did not persist 2 SRT lines")
+    found["M.lyrics"].need(disk_lyr.get("source") == "srt", f"on-disk lyrics.json source mismatch: {disk_lyr.get('source')!r}")
+    _check_srt_lines(disk_lyr.get("lines"), "on-disk lyrics.json", found["M.lyrics"])
+    required_zip = {"aftertake-archive.json", "project.json", "marks.json", "lyrics.json", "stems.json", "stems/vocals.wav", "stems/instrumental.wav"}
     arc_path = folder / "exported-song.aftertake"
-    arc_ok = False
+    missing_zip: set[str] = set(required_zip)
     if arc_path.is_file():
         try:
             with zipfile.ZipFile(arc_path, "r") as zf:
-                arc_ok = "aftertake-archive.json" in zf.namelist()
+                missing_zip = required_zip - set(zf.namelist())
         except (zipfile.BadZipFile, OSError):
-            arc_ok = False
-    found["M.archive"].need(arc_ok, "exported-song.aftertake is missing or invalid")
+            missing_zip = set(required_zip)
+    found["M.archive"].need(not missing_zip, f"exported-song.aftertake missing entries: {sorted(missing_zip)}")
     arc_state = json_of(folder / "archive.json")
     found["M.archive"].need(
         arc_state.get("project") == "smoke-song-two-copy"
-        and len(arc_state.get("marks") or []) == 1
         and arc_state.get("lyrics_count") == 2
         and arc_state.get("lyrics_source") == "srt",
-        f"re-imported archive state mismatch: {arc_state.get('project')!r}, marks={len(arc_state.get('marks') or [])}, lyrics={arc_state.get('lyrics_count')!r}/{arc_state.get('lyrics_source')!r}",
+        f"re-imported archive state mismatch: {arc_state.get('project')!r}, lyrics={arc_state.get('lyrics_count')!r}/{arc_state.get('lyrics_source')!r}",
     )
+    arc_marks = arc_state.get("marks") if isinstance(arc_state.get("marks"), list) else []
+    found["M.archive"].need(
+        len(arc_marks) == 1
+        and arc_marks[0].get("id") == "m1"
+        and abs(float(arc_marks[0].get("start", -1)) - 1.5) < 0.01
+        and abs(float(arc_marks[0].get("end", -1)) - 4.0) < 0.01,
+        f"re-imported archive state marks mismatch: {arc_marks!r}",
+    )
+    _check_srt_lines(arc_state.get("lyrics"), "archive state lyrics", found["M.archive"])
+    restored = folder / "projects" / "smoke-song-two-copy"
+    orig_dir = folder / "projects" / two
+    restored_meta = json_of(restored / "project.json")
+    found["M.archive"].need(restored_meta.get("title") == "Smoke Song Two",
+                            f"restored project title mismatch: {restored_meta.get('title')!r}")
+    restored_marks = json_of(restored / "marks.json").get("marks")
+    found["M.archive"].need(
+        isinstance(restored_marks, list) and len(restored_marks) == 1
+        and restored_marks[0].get("id") == "m1"
+        and abs(float(restored_marks[0].get("start", -1)) - 1.5) < 0.01
+        and abs(float(restored_marks[0].get("end", -1)) - 4.0) < 0.01,
+        f"restored marks.json mismatch: {restored_marks!r}",
+    )
+    restored_lyr = json_of(restored / "lyrics.json")
+    found["M.archive"].need(restored_lyr.get("source") == "srt",
+                            f"restored lyrics.json source mismatch: {restored_lyr.get('source')!r}")
+    _check_srt_lines(restored_lyr.get("lines"), "restored lyrics.json", found["M.archive"])
+    found["M.archive"].need((restored / "stems.json").is_file(), "restored stems.json is missing")
+    for stem_rel in ("stems/vocals.wav", "stems/instrumental.wav"):
+        src_stem = orig_dir / stem_rel
+        dst_stem = restored / stem_rel
+        found["M.archive"].need(
+            src_stem.is_file() and dst_stem.is_file() and harness.sha256(src_stem) == harness.sha256(dst_stem),
+            f"restored {stem_rel} missing or SHA-256 mismatch",
+        )
     found["M.settings"].need(len(json_of(folder / "settings.json").get("windows", [])) >= 2, "설정 did not open a window of its own")
     now = json_of(folder / "beat.json")
     found["M.projects"].need((now.get("beat") or {}).get("sections"), "the beat has no sections")
@@ -434,6 +540,7 @@ def main() -> int:
         one = write_song(projects, "smoke-song-one", "Smoke Song One", 220.0, (1.0, 2.5))
         write_master_and_codec(one, SECONDS)
         two = write_song(projects, "smoke-song-two", "Smoke Song Two", 247.0, (1.5, 4.0))
+        write_stems(two)
         beat = write_beat(projects)
         srt = run_dir / "smoke.srt"
         srt.write_text("1\n00:00:00,500 --> 00:00:02,000\n첫째 줄\n\n2\n00:00:02,500 --> 00:00:04,500\n둘째 줄\n", encoding="utf-8")

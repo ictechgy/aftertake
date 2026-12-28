@@ -1,3 +1,4 @@
+import SwiftUI
 #if DEBUG || AFTERTAKE_TESTHOOKS
 import AppKit
 
@@ -215,34 +216,22 @@ enum DebugScript {
             guard split.count == 2 else { return log("bad: \(line)") }
             model.importSong(URL(fileURLWithPath: split[1]), slug: split[0])
             log("importslug \(split[0]) \(split[1])")
-        case "listenmaster":
-            guard let t = Double(rest), t.isFinite else { return log("bad: \(line)") }
-            model.listenMaster(around: t)
-            log("listenmaster \(t)")
-        case "listencodec":
-            let parts = rest.split(separator: " ").map(String.init)
-            guard parts.count >= 2, parts.count <= 3,
-                  let start = Double(parts[1]), start.isFinite,
-                  let v = model.codec?.versions.first(where: { $0.preset == parts[0] }) else {
-                return log("FAILED: listencodec \(rest)")
+        case "clickid":
+            guard let v = liveHooks().first(where: { $0.hookID == rest }),
+                  let w = v.window, !v.isHiddenOrHasHiddenAncestor,
+                  v.bounds.width > 1, v.bounds.height > 1, v.hookEnabled else {
+                return log("FAILED: clickid \(rest) (missing or disabled)")
             }
-            let end: Double
-            if parts.count == 3 {
-                guard let parsedEnd = Double(parts[2]), parsedEnd.isFinite else {
-                    return log("FAILED: listencodec \(rest)")
-                }
-                end = parsedEnd
-            } else {
-                end = start
+            v.scrollToVisible(v.bounds.insetBy(dx: -8, dy: -24))
+            await sleep(0.15)
+            let visible = v.bounds.intersection(v.visibleRect)
+            guard !visible.isNull, visible.width > 1, visible.height > 1 else {
+                return log("FAILED: clickid \(rest) (offscreen)")
             }
-            model.listenCodec(v, around: [start, end])
-            log("listencodec \(parts[0]) \(start)")
-        case "lowerceiling":
-            guard let s = model.codec?.suggested_ceiling, s.isFinite, s < model.masterSettings.ceiling - 0.05 else {
-                return log("FAILED: lowerceiling no suggestion")
-            }
-            model.setMaster { $0.ceiling = s }
-            log("lowerceiling \(s)")
+            let winRect = v.convert(visible, to: nil)
+            let local = localRect(w.convertToScreen(winRect))
+            await click(CGPoint(x: local.midX, y: local.midY), right: false, count: 1, mods: [])
+            log("clickid \(rest) at \(Int(local.midX)),\(Int(local.midY))")
         case "log":
             log(rest)
         case "quit":
@@ -385,6 +374,7 @@ enum DebugScript {
     private static let namedKeys: [String: (UInt16, String)] = [
         "space": (49, " "), "return": (36, "\r"), "esc": (53, "\u{1B}"), "tab": (48, "\t"), "delete": (51, "\u{7F}"),
         "left": (123, "\u{F702}"), "right": (124, "\u{F703}"), "down": (125, "\u{F701}"), "up": (126, "\u{F700}"),
+        "home": (115, "\u{F729}"),
     ]
 
     private static func key(_ name: String, mods: NSEvent.ModifierFlags) async {
@@ -487,19 +477,21 @@ enum DebugScript {
             "rendering": model.renderingMarkID ?? "",
             "lyrics_count": model.lines.count,
             "lyrics_source": model.files?.read(LyricsFile.self, "lyrics.json")?.source ?? "",
+            "lyrics": model.lines.map { ["text": $0.text, "start": $0.start, "end": $0.end] as [String: Any] },
             "busy": !model.activeJobs.isEmpty || model.isImportingOrCreating,
             "master_loaded": model.loadedSlots.contains(Player.masterSlot),
             "codec_loaded": model.codec != nil && Player.codecSlots.contains { model.loadedSlots.contains($0) },
             "master_ceiling": model.masterSettings.ceiling,
-            "master_gr_peaks": model.master?.loudness.gr_peaks?.map(\.at) ?? [],
-            "codec_youtube_overs": model.codec?.versions.first(where: { $0.preset == "youtube" })?.overs.places.compactMap(\.first) ?? [],
-            "codec_prev_summary": model.codec.flatMap { CodecBlock.previousSummaryLine($0, currentCeiling: model.master?.loudness.ceiling ?? model.masterSettings.ceiling) } ?? "",
             "loop_start": model.loopRange?.lowerBound ?? -1.0,
             "loop_end": model.loopRange?.upperBound ?? -1.0,
+            "hooks": liveHooks().reduce(into: [String: Any]()) { out, h in
+                out[h.hookID] = [
+                    "text": h.hookText,
+                    "enabled": h.hookEnabled,
+                    "visible": h.window != nil && !h.isHiddenOrHasHiddenAncestor && h.bounds.width > 1 && h.bounds.height > 1,
+                ] as [String: Any]
+            },
         ]
-        if let sc = model.codec?.suggested_ceiling, sc.isFinite {
-            d["codec_suggested_ceiling"] = sc
-        }
         if let b = model.beat {
             d["beat"] = ["playing": b.playing, "looping": b.looping, "detailed": b.detailedMode,
                          "section": b.selectedSectionID, "sections": b.doc.sections.map { "\($0.name) \($0.bars)" },
@@ -530,5 +522,56 @@ enum DebugScript {
         guard let png = rep.representation(using: .png, properties: [:]) else { return false }
         return (try? png.write(to: URL(fileURLWithPath: path))) != nil
     }
+
+    private static func liveHooks() -> [SmokeHookView] {
+        var out: [SmokeHookView] = []
+        func collect(_ view: NSView) {
+            if let h = view as? SmokeHookView { out.append(h) }
+            for sub in view.subviews { collect(sub) }
+        }
+        for w in NSApp.orderedWindows.reversed() where w.isVisible {
+            if let cv = w.contentView { collect(cv) }
+        }
+        return out
+    }
+}
+
+final class SmokeHookView: NSView {
+    var hookID: String = ""
+    var hookText: String = ""
+    var hookEnabled: Bool = true
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+struct SmokeHookOverlay: NSViewRepresentable {
+    let id: String
+    let text: String
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeNSView(context: Context) -> SmokeHookView {
+        let v = SmokeHookView()
+        v.hookID = id
+        v.hookText = text
+        v.hookEnabled = isEnabled
+        return v
+    }
+
+    func updateNSView(_ v: SmokeHookView, context: Context) {
+        v.hookID = id
+        v.hookText = text
+        v.hookEnabled = isEnabled
+    }
 }
 #endif
+
+extension View {
+    @ViewBuilder
+    func smokeHook(_ id: String, text: String = "") -> some View {
+        #if DEBUG || AFTERTAKE_TESTHOOKS
+        self.background(SmokeHookOverlay(id: id, text: text))
+            .accessibilityIdentifier(id)
+        #else
+        self.accessibilityIdentifier(id)
+        #endif
+    }
+}

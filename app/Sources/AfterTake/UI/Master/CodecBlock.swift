@@ -103,13 +103,16 @@ struct CodecBlock: View {
                                     .font(.system(size: 12).monospacedDigit())
                                     .foregroundStyle(Color(Theme.sub))
                                     .fixedSize(horizontal: false, vertical: true)
+                                    .smokeHook("Codec.PreviousSummary", text: prevLine)
                             }
                             if let s = c.suggested_ceiling, s.isFinite, s < model.masterSettings.ceiling - 0.05 {
+                                let lowerTitle = String(format: String(localized: "목표 최대치 %@로 낮추기"), MasterSection.tp(s))
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Button(String(format: String(localized: "목표 최대치 %@로 낮추기"), MasterSection.tp(s))) {
+                                    Button(lowerTitle) {
                                         model.setMaster { $0.ceiling = s }
                                     }
                                     .buttonStyle(OutlineButtonStyle())
+                                    .smokeHook("Codec.LowerCeiling", text: lowerTitle)
                                     .disabled(model.masterWork != nil)
                                     .help("완성본 음량의 최대치를 낮춰 압축본에서 0 dBFS를 넘지 않게 해요. 바꾼 뒤 완성본을 다시 만들어요")
                                     Text("압축본의 피크가 목표 최대치를 넘어요.")
@@ -202,9 +205,11 @@ struct CodecBlock: View {
                     Text(String(format: String(localized: "0 dBFS를 넘는 곳 %d곳"), v.overs.count))
                         .font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(Color(Theme.accentText))
-                    ForEach(Array(validPlaces.enumerated()), id: \.offset) { _, p in
-                        Button(Fmt.time(p.first ?? 0)) { model.listenCodec(v, around: p) }
+                    ForEach(Array(validPlaces.enumerated()), id: \.offset) { idx, p in
+                        let label = Fmt.time(p.first ?? 0)
+                        Button(label) { model.listenCodec(v, around: p) }
                             .buttonStyle(TextButtonStyle(size: 12, accent: true))
+                            .smokeHook("Codec.Peak.\(v.preset)_\(idx)", text: label)
                             .help("이곳을 이 압축본으로 반복해 들어요")
                     }
                 }
@@ -215,9 +220,11 @@ struct CodecBlock: View {
                         Text(String(format: String(localized: "목표 최대치를 넘는 곳 %d곳"), tps.count))
                             .font(.system(size: 12).monospacedDigit())
                             .foregroundStyle(Color(Theme.accentText))
-                        ForEach(Array(validPeaks.enumerated()), id: \.offset) { _, p in
-                            Button(Fmt.time(p.at)) { model.listenCodec(v, around: [p.at, p.at]) }
+                        ForEach(Array(validPeaks.enumerated()), id: \.offset) { idx, p in
+                            let label = Fmt.time(p.at)
+                            Button(label) { model.listenCodec(v, around: [p.at, p.at]) }
                                 .buttonStyle(TextButtonStyle(size: 12, accent: true))
+                                .smokeHook("Codec.Peak.\(v.preset)_\(idx)", text: label)
                                 .help("이곳을 이 압축본으로 반복해 들어요")
                         }
                     }

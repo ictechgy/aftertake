@@ -370,6 +370,9 @@ class Product(Folder):
         self.put("tests/a.py", "def test_it(): pass")
         good = {"id": "W1", "rule": "r", "tests": ["tests/a.py#test_it"], "ui_smoke": ["W1.window", "W2.cycle"], "lint": ["W01"]}
         self.assertEqual(h.check_invariants(self.root, {"invariants": [good]}), [])
+        self.put("windows/WinUI/UiSmoke.cs", 'new(\n ["W1.window", "W1.window"]);')
+        self.assertFinds(h.check_invariants(self.root, {"invariants": [good]}), "duplicate check IDs")
+        self.put("windows/WinUI/UiSmoke.cs", 'new(\n ["W1.window", "W2.cycle"]);')
         self.assertFinds(h.check_invariants(self.root, {"invariants": [{**good, "tests": ["tests/a.py#test_gone"]}]}), "test_gone is not in")
         self.assertFinds(h.check_invariants(self.root, {"invariants": [{**good, "tests": []}]}), "nothing proves it")
         self.assertFinds(h.check_invariants(self.root, {"invariants": [{**good, "ui_smoke": ["W1.window"]}]}), "W2.cycle")
@@ -491,9 +494,19 @@ enum ReleaseNotesCatalog {
             h.check_e2e_coverage(self.root, base_f, {"invariants": [{"id": "INV1", "mac_ui_smoke": "M.orphan"}]}),
             "must be a list of non-empty check IDs",
         )
+        self.assertFinds(
+            h.check_e2e_coverage(self.root, base_f, {"invariants": [{"id": "INV1", "mac_ui_smoke": None}]}),
+            "must be a list of non-empty check IDs",
+        )
         dup_feature = copy.deepcopy(base_f)
         dup_feature["features"][0]["e2e"]["mac"] = ["M.launch", "M.launch"]
         self.assertFinds(h.check_e2e_coverage(self.root, dup_feature, base_i), "duplicate check IDs")
+        self.put("windows/WinUI/UiSmoke.cs", 'new(\n ["W1.window", "W1.window"]);')
+        self.assertFinds(h.check_e2e_coverage(self.root, base_f, base_i), "duplicate check IDs")
+        self.put("windows/WinUI/UiSmoke.cs", 'new(\n ["W1.window"]);')
+        (self.root / "scripts/mac-ui-smoke.py").unlink()
+        self.assertFinds(h.check_e2e_coverage(self.root, base_f, base_i), "scripts/mac-ui-smoke.py is not there")
+        self.put("scripts/mac-ui-smoke.py", 'CHECKS = ("M.launch", "M.orphan")\n')
         hints = h.e2e_hints(["app/Demo.swift"], base_f)
         self.assertTrue(any("E2E (demo)" in line and "M.launch" in line and "scripts/mac-ui-smoke.py" in line for line in hints), hints)
         self.assertFalse(any("scripts/mac-ui-smoke.py" in line for line in h.e2e_hints(["app/Demo.swift", "scripts/mac-ui-smoke.py"], base_f)))
@@ -1067,24 +1080,39 @@ class MacSmoke(Folder):
 
     def good(self) -> str:
         self.pictures = {name: (name.encode(), 40) for name in ("launch", "panel", "master", "settings", "beat")}
+        srt_lines = [
+            {"text": "첫째 줄", "start": 0.5, "end": 2.0},
+            {"text": "둘째 줄", "start": 2.5, "end": 4.5},
+        ]
         self.put("launch.json", json.dumps({"project": "one"}))
         self.put("master.json", json.dumps({
             "master_loaded": True,
             "codec_loaded": True,
-            "master_gr_peaks": [3.0],
-            "codec_youtube_overs": [4.0],
-            "codec_prev_summary": "Previous: Ceiling -0.5 dBTP → -1.0 dBTP",
-            "codec_suggested_ceiling": -1.5,
+            "hooks": {
+                "Master.GrPeak.0": {"text": "0:03.0", "enabled": True, "visible": True},
+                "Codec.Peak.youtube_0": {"text": "0:04.0", "enabled": True, "visible": True},
+                "Codec.PreviousSummary": {"text": "Previous: -0.5 dBTP → -1.0 dBTP · 0.9 dBTP → 0.3 dBTP", "enabled": True, "visible": True},
+                "Codec.LowerCeiling": {"text": "Lower Ceiling to -1.5 dBTP", "enabled": True, "visible": True},
+            },
         }))
-        self.put("master-gr.json", json.dumps({"active_slot": 11, "loop_start": 2.0, "loop_end": 4.0}))
-        self.put("master-codec.json", json.dumps({"active_slot": 13, "loop_start": 3.5, "loop_end": 4.5}))
+        self.put("master-gr.json", json.dumps({"active_slot": 11, "playing": True, "looping": True, "loop_start": 2.0, "loop_end": 4.0}))
+        self.put("master-codec.json", json.dumps({"active_slot": 13, "playing": True, "looping": True, "loop_start": 3.5, "loop_end": 4.51}))
         self.put("master-ceiling.json", json.dumps({"master_ceiling": -1.5}))
         self.put("projects/one/app.json", json.dumps({"master": {"ceiling": -1.5}}))
-        self.put("lyrics.json", json.dumps({"lyrics_count": 2, "lyrics_source": "srt"}))
-        self.put("projects/two/lyrics.json", json.dumps({"source": "srt", "lines": [{"text": "a"}, {"text": "b"}]}))
+        self.put("lyrics.json", json.dumps({"lyrics_count": 2, "lyrics_source": "srt", "lyrics": srt_lines}))
+        self.put("projects/two/lyrics.json", json.dumps({"source": "srt", "lines": srt_lines}))
+        self.put("projects/two/stems/vocals.wav", "vocals-bytes")
+        self.put("projects/two/stems/instrumental.wav", "inst-bytes")
+        self.put("projects/smoke-song-two-copy/project.json", json.dumps({"title": "Smoke Song Two"}))
+        self.put("projects/smoke-song-two-copy/marks.json", json.dumps({"marks": [{"id": "m1", "start": 1.5, "end": 4.0}]}))
+        self.put("projects/smoke-song-two-copy/lyrics.json", json.dumps({"source": "srt", "lines": srt_lines}))
+        self.put("projects/smoke-song-two-copy/stems.json", json.dumps({"parts": []}))
+        self.put("projects/smoke-song-two-copy/stems/vocals.wav", "vocals-bytes")
+        self.put("projects/smoke-song-two-copy/stems/instrumental.wav", "inst-bytes")
         with zipfile.ZipFile(self.root / "exported-song.aftertake", "w") as zf:
-            zf.writestr("aftertake-archive.json", "{}")
-        self.put("archive.json", json.dumps({"project": "smoke-song-two-copy", "marks": [{"id": "m1"}], "lyrics_count": 2, "lyrics_source": "srt"}))
+            for entry in ("aftertake-archive.json", "project.json", "marks.json", "lyrics.json", "stems.json", "stems/vocals.wav", "stems/instrumental.wav"):
+                zf.writestr(entry, "{}")
+        self.put("archive.json", json.dumps({"project": "smoke-song-two-copy", "marks": [{"id": "m1", "start": 1.5, "end": 4.0}], "lyrics_count": 2, "lyrics_source": "srt", "lyrics": srt_lines}))
         self.put("settings.json", json.dumps({"windows": ["a", "b"]}))
         self.put("beat.json", json.dumps({"beat": {"sections": ["A 4"]}}))
         self.put("again.json", json.dumps({"marks": [{"id": "m1"}]}))
@@ -1103,6 +1131,42 @@ class MacSmoke(Folder):
         self.put("projects/one/app.json", json.dumps({"master": {"ceiling": -1.0}}))
         self.assertEqual(self.failed(log), {"M.master"})
         self.put("projects/one/app.json", json.dumps({"master": {"ceiling": -1.5}}))
+        # A2: master screenshot equal to panel screenshot must fail M.master
+        orig_master_pic = self.pictures["master"]
+        self.pictures["master"] = self.pictures["panel"]
+        self.assertEqual(self.failed(log), {"M.master"})
+        self.pictures["master"] = orig_master_pic
+        # A3: codec jump keeping GR loop 2..4 or stopped playback must fail M.master
+        orig_codec = (self.root / "master-codec.json").read_text(encoding="utf-8")
+        self.put("master-codec.json", json.dumps({"active_slot": 13, "playing": True, "looping": True, "loop_start": 2.0, "loop_end": 4.0}))
+        self.assertEqual(self.failed(log), {"M.master"})
+        self.put("master-codec.json", json.dumps({"active_slot": 13, "playing": False, "looping": True, "loop_start": 3.5, "loop_end": 4.51}))
+        self.assertEqual(self.failed(log), {"M.master"})
+        self.put("master-codec.json", orig_codec)
+        # A2: missing or disabled LowerCeiling hook must fail M.master
+        orig_master = json.loads((self.root / "master.json").read_text(encoding="utf-8"))
+        no_lower = copy.deepcopy(orig_master)
+        del no_lower["hooks"]["Codec.LowerCeiling"]
+        self.put("master.json", json.dumps(no_lower))
+        self.assertEqual(self.failed(log), {"M.master"})
+        disabled_lower = copy.deepcopy(orig_master)
+        disabled_lower["hooks"]["Codec.LowerCeiling"]["enabled"] = False
+        self.put("master.json", json.dumps(disabled_lower))
+        self.assertEqual(self.failed(log), {"M.master"})
+        self.put("master.json", json.dumps(orig_master))
+        # A4: missing stem or wrong marker ID/range must fail M.archive
+        orig_marks = (self.root / "projects/smoke-song-two-copy/marks.json").read_text(encoding="utf-8")
+        self.put("projects/smoke-song-two-copy/marks.json", json.dumps({"marks": [{"id": "m2", "start": 1.5, "end": 4.0}]}))
+        self.assertEqual(self.failed(log), {"M.archive"})
+        self.put("projects/smoke-song-two-copy/marks.json", orig_marks)
+        (self.root / "projects/smoke-song-two-copy/stems/vocals.wav").unlink()
+        self.assertEqual(self.failed(log), {"M.archive"})
+        self.put("projects/smoke-song-two-copy/stems/vocals.wav", "vocals-bytes")
+        # B3: wrong lyric text/timestamp must fail M.lyrics
+        orig_lyr = (self.root / "lyrics.json").read_text(encoding="utf-8")
+        self.put("lyrics.json", json.dumps({"lyrics_count": 2, "lyrics_source": "srt", "lyrics": [{"text": "wrong", "start": 0.5, "end": 2.0}, {"text": "둘째 줄", "start": 2.5, "end": 4.5}]}))
+        self.assertEqual(self.failed(log), {"M.lyrics"})
+        self.put("lyrics.json", orig_lyr)
         self.assertEqual(self.failed(log.split("== M.projects")[0]), {"M.projects", "M.lyrics", "M.archive", "M.settings", "M.quiet"})
         self.assertEqual(self.failed(log, code=None), {"M.quiet"})
         self.assertEqual(self.failed(log, code=-6), {"M.quiet"})
