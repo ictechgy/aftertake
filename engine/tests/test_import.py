@@ -6,6 +6,7 @@ import zipfile
 import numpy as np
 import pytest
 
+from contextlib import contextmanager
 from pathlib import Path
 
 from aftertake_engine.importer import import_song
@@ -542,14 +543,14 @@ def test_force_rollback_removes_new_audio_extension_and_previously_absent_files(
     importer.write_json(dst / "project.json", meta)
     for name in ("marks.json", "candidates.json", "lyrics.json"):
         (dst / name).unlink()
-    original_write = importer.write_json
+    real_mkdir = Path.mkdir
 
-    def fail_after_write(path, data):
-        original_write(path, data)
-        if path.name == "candidates.json":
+    def fail_on_candidates_dir(self, *args, **kwargs):
+        if self == dst / "candidates":
             raise OSError("failed after publish")
+        return real_mkdir(self, *args, **kwargs)
 
-    monkeypatch.setattr(importer, "write_json", fail_after_write)
+    monkeypatch.setattr(Path, "mkdir", fail_on_candidates_dir)
     with pytest.raises(OSError, match="failed after publish"):
         import_song(src, slug="existing", force=True)
     assert read_json(dst / "project.json") == meta
@@ -611,3 +612,83 @@ def test_force_rollback_preserves_concurrent_marks_and_candidates_edits(tmp_path
         import_song(src, slug="existing", force=True)
     assert read_json(dst / "marks.json") == concurrent_marks
     assert read_json(dst / "candidates.json") == concurrent_cands
+
+
+def test_force_rollback_preserves_concurrent_first_save_when_initially_absent(tmp_path, monkeypatch):
+    from aftertake_engine import importer
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    src = tmp_path / "song.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), src, SR)
+    dst = import_song(src, slug="existing")
+    for name in ("marks.json", "candidates.json"):
+        (dst / name).unlink()
+    original_write = importer.write_json
+    first_marks = {"schema_version": 1, "marks": [{"id": "first-mark"}]}
+    first_cands = {"schema_version": 1, "candidates": [{"id": "first-cand"}]}
+
+    def concurrent_first_save_then_fail(path, data):
+        original_write(path, data)
+        if path.name == "project.json":
+            original_write(dst / "marks.json", first_marks)
+            original_write(dst / "candidates.json", first_cands)
+            raise OSError("failed before creating empty files")
+
+    monkeypatch.setattr(importer, "write_json", concurrent_first_save_then_fail)
+    with pytest.raises(OSError, match="failed before creating empty files"):
+        import_song(src, slug="existing", force=True)
+    assert read_json(dst / "marks.json") == first_marks
+    assert read_json(dst / "candidates.json") == first_cands
+
+
+def test_force_rollback_preserves_absent_file_overwritten_after_seed_creation(tmp_path, monkeypatch):
+    from aftertake_engine import importer
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    src = tmp_path / "song.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), src, SR)
+    dst = import_song(src, slug="existing")
+    for name in ("marks.json", "candidates.json"):
+        (dst / name).unlink()
+    original_write = importer.write_json
+    real_mkdir = Path.mkdir
+    app_marks = {"schema_version": 1, "marks": [{"id": "written-after-seed"}]}
+    eng_cands = {"schema_version": 1, "candidates": [{"id": "cand-after-seed"}]}
+
+    def overwrite_after_seed_then_fail(self, *args, **kwargs):
+        if self == dst / "candidates":
+            original_write(dst / "marks.json", app_marks)
+            original_write(dst / "candidates.json", eng_cands)
+            raise OSError("failed after concurrent overwrite")
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", overwrite_after_seed_then_fail)
+    with pytest.raises(OSError, match="failed after concurrent overwrite"):
+        import_song(src, slug="existing", force=True)
+    assert read_json(dst / "marks.json") == app_marks
+    assert read_json(dst / "candidates.json") == eng_cands
+
+
+def test_force_import_rejects_marks_symlink_swapped_after_precheck(tmp_path, monkeypatch):
+    from aftertake_engine import importer
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    src = tmp_path / "song.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), src, SR)
+    dst = import_song(src, slug="existing")
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"keep": true}\n', encoding="utf-8")
+    (dst / "marks.json").unlink()
+    real_lock = importer.file_lock
+
+    @contextmanager
+    def swap_symlink_before_import_lock(lock_path):
+        if Path(lock_path).name == ".import.lock":
+            symlink(dst / "marks.json", outside)
+        with real_lock(lock_path):
+            yield
+
+    monkeypatch.setattr(importer, "file_lock", swap_symlink_before_import_lock)
+    with pytest.raises(ProjectError, match="심볼릭 링크"):
+        import_song(src, slug="existing", force=True)
+    assert outside.read_text(encoding="utf-8") == '{"keep": true}\n'

@@ -565,24 +565,45 @@ final class SaveProtectionTests: ProjectTestCase {
         XCTAssertEqual(try bytes(cleanBad, "marks.json"), badBytes)
     }
 
-    /// ProjectFiles.write refuses to overwrite a JSON file written with a newer schema_version, while allowing v1, unversioned, and non-JSON files.
+    /// ProjectFiles.write(data:_:) refuses newer schema_version (including 64-bit integer boundaries) and read failures,
+    /// while allowing v1, lower/non-integer/bool/string/missing versions, and non-JSON files.
     func testProjectFilesWriteGuardsNewerSchemaVersion() throws {
         let d = try makeProject("schema-guard")
         let files = ProjectFiles(root: d)
-        let futureBytes = Data(#"{"schema_version":999,"extra":"keep"}"#.utf8)
-        try futureBytes.write(to: files.url("app.json"), options: .atomic)
-        XCTAssertFalse(files.write(Data(#"{"schema_version":1}"#.utf8), "app.json"))
-        XCTAssertEqual(try bytes(d, "app.json"), futureBytes)
+        let replacement = Data(#"{"schema_version":1,"ok":true}"#.utf8)
 
-        let v1Bytes = Data(#"{"schema_version":1}"#.utf8)
-        try v1Bytes.write(to: files.url("app.json"), options: .atomic)
-        XCTAssertTrue(files.write(Data(#"{"schema_version":1,"ok":true}"#.utf8), "app.json"))
+        for rawVersion in ["2", "2.0", "999", "9223372036854775807", "9223372036854775808", "18446744073709551615", "1e30"] {
+            let futureBytes = Data(#"{"schema_version":\#(rawVersion),"extra":"keep"}"#.utf8)
+            try futureBytes.write(to: files.url("app.json"), options: .atomic)
+            XCTAssertFalse(files.write(data: replacement, "app.json"), "must refuse schema_version \(rawVersion)")
+            XCTAssertEqual(try bytes(d, "app.json"), futureBytes, "must keep bytes for \(rawVersion)")
+        }
 
-        try Data(#"{"unversioned":true}"#.utf8).write(to: files.url("note.json"), options: .atomic)
-        XCTAssertTrue(files.write(Data(#"{"schema_version":1}"#.utf8), "note.json"))
+        for allowed in [
+            #"{"schema_version":1}"#,
+            #"{"schema_version":1.0}"#,
+            #"{"schema_version":0}"#,
+            #"{"schema_version":-1}"#,
+            #"{"schema_version":2.5}"#,
+            #"{"schema_version":true}"#,
+            #"{"schema_version":"2"}"#,
+            #"{"unversioned":true}"#,
+            "{not json",
+        ] {
+            try Data(allowed.utf8).write(to: files.url("note.json"), options: .atomic)
+            XCTAssertTrue(files.write(data: replacement, "note.json"), "must allow \(allowed)")
+            XCTAssertEqual(try bytes(d, "note.json"), replacement, "must write exact raw bytes for \(allowed)")
+        }
 
-        try Data("{not json".utf8).write(to: files.url("broken.json"), options: .atomic)
-        XCTAssertTrue(files.write(Data(#"{"schema_version":1}"#.utf8), "broken.json"))
+        // Read failure on an existing file must refuse overwrite rather than bypassing the version check.
+        let protected = Data(#"{"schema_version":2,"secret":"keep"}"#.utf8)
+        let protectedURL = files.url("locked.json")
+        try protected.write(to: protectedURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: protectedURL.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: protectedURL.path) }
+        XCTAssertFalse(files.write(data: replacement, "locked.json"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: protectedURL.path)
+        XCTAssertEqual(try bytes(d, "locked.json"), protected)
     }
 
     /// Quitting or closing during an active beat MIDI recording commits and persists the take before flushing.
@@ -620,5 +641,67 @@ final class SaveProtectionTests: ProjectTestCase {
                           "recorded MIDI take must be saved on \(mode)")
             _ = app.closeProject(force: true)
         }
+    }
+
+    /// MIDI clip limit failure and audio recorder finish failure must block close/switch until retried or force-discarded.
+    func testRecordingCommitFailureBlocksCloseAndSwitchUntilRetryOrForce() throws {
+        let dBeat = try makeBeatFolder("beat-rec-full")
+        let dSong = try makeProject("beat-rec-switch-song")
+        let app = AppModel()
+        app.undoManager = UndoManager()
+        app.open(dBeat)
+        let beat = try XCTUnwrap(app.beat)
+        beat.player.headless = true
+        beat.previewOnPick = false
+        let row = try XCTUnwrap(beat.addInstrumentTrack(createStarterClip: false))
+        let filler = (0..<BeatDocument.maxClips).map { i in
+            MidiClip(id: "filler-\(i)", track_id: "other-track", name: "F", start_bar: 0, bars: 1, notes: [])
+        }
+        beat.change("fill") { $0.clips = filler }
+        XCTAssertTrue(beat.flush())
+        XCTAssertFalse(beat.isDirty)
+
+        var take = BeatMIDITake(row: row, startBar: 0, limitBars: 4, looping: false,
+                                stepFrames: 6000, quantize: .off, mode: .overdub)
+        take.receive(BeatMIDIEvent(channel: 0, message: .noteOn(64, 100)),
+                     port: .init(source: 1, channel: 0), step: 0)
+        take.receive(BeatMIDIEvent(channel: 0, message: .noteOff(64)),
+                     port: .init(source: 1, channel: 0), step: 4)
+        beat.midiTake = take
+        beat.midiRecordingTrackID = row
+
+        XCTAssertFalse(beat.close())
+        XCTAssertNotNil(beat.uncommittedMIDIClip)
+        XCTAssertTrue(beat.recordingCommitFailed)
+        XCTAssertTrue(app.hasUnsavedEdits)
+        XCTAssertFalse(app.flush())
+        XCTAssertFalse(app.open(dSong))
+        XCTAssertEqual(app.root, dBeat)
+
+        // Making room lets retry commit and persist the pending MIDI take.
+        beat.change("free-slot") { $0.clips?.removeLast() }
+        XCTAssertTrue(app.flush())
+        XCTAssertNil(beat.uncommittedMIDIClip)
+        XCTAssertFalse(beat.recordingCommitFailed)
+        let saved = try XCTUnwrap(ProjectFiles(root: dBeat).read(BeatDocument.self, "beat.json"))
+        XCTAssertTrue(saved.effectiveClips.contains { $0.track_id == row && $0.notes.contains { $0.pitch == 64 } })
+
+        // Audio recorder finish() failure (overrun with zero completed passes) also blocks close/switch.
+        let rec = try BeatRecorder(root: dBeat,
+                                   selections: [.init(id: "mic", channel: 0, records: true, monitors: false)],
+                                   rate: 48_000, passFrames: 180, passes: 2, latencyMS: 0,
+                                   ringCapacity: 128, automaticDrain: false)
+        rec.inject(interleaved: Array(repeating: 0.25, count: 100))
+        rec.inject(interleaved: Array(repeating: 0.25, count: 140))
+        beat.recorder = rec
+        beat.recordAnchor = (0, nil, 96_000)
+        beat.recordingState = .recording
+        XCTAssertFalse(beat.close())
+        XCTAssertTrue(beat.recordingCommitFailed)
+        XCTAssertTrue(app.hasUnsavedEdits)
+        XCTAssertFalse(app.open(dSong))
+        XCTAssertEqual(app.root, dBeat)
+        XCTAssertTrue(app.closeProject(force: true))
+        XCTAssertNil(app.root)
     }
 }

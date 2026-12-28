@@ -447,10 +447,14 @@ pub(crate) mod scripted {
     impl AudioInput {
         /// Delivers these packets as they come: all at once from a list, one by one from a channel. Stopping waits for the last.
         pub(crate) fn scripted(packets: impl IntoIterator<Item = Packet> + Send + 'static) -> AudioInput {
+            Self::scripted_at(48_000, packets)
+        }
+
+        pub(crate) fn scripted_at(rate: u32, packets: impl IntoIterator<Item = Packet> + Send + 'static) -> AudioInput {
             let ring = Arc::new(CaptureRing::new(RING_SIZE));
             let device = ring.clone();
             let thread = thread::spawn(move || {
-                let mut clock = CaptureClock::new(48_000);
+                let mut clock = CaptureClock::new(rate);
                 let mut samples = Vec::new();
                 for Packet { xrun, at, called, data } in packets {
                     if xrun { device.record_error(cpal::ErrorKind::Xrun); }
@@ -459,7 +463,7 @@ pub(crate) mod scripted {
                 }
                 samples
             });
-            AudioInput { sample_rate: 48_000.0, ring, stop_tx: None, thread: Some(thread) }
+            AudioInput { sample_rate: f64::from(rate), ring, stop_tx: None, thread: Some(thread) }
         }
     }
 }

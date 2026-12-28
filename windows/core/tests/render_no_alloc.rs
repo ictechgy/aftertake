@@ -249,6 +249,17 @@ fn beat_mixer_render_makes_0_allocations_with_drums_keys_bass_instrument_room_an
     let mut clicks = vec![0.0f32; 256 * 2];
     clicker.render_interleaved(&mut clicks, 2);
     assert!(clicks.iter().any(|x| x.abs() > 0.001), "the interleaved path renders the metronome");
+
+    let mut audition = BeatMixer::new(starter_beat("trap"));
+    assert!(audition.audition("keys"));
+    let mut aud_buf = vec![0.0f32; 512 * 2];
+    assert_eq!(heap_calls(|| audition.render_interleaved(&mut aud_buf, 2)), 0, "paused audition must not allocate");
+    assert!(aud_buf.iter().any(|x| x.abs() > 0.001));
+    audition.play();
+    assert_eq!(heap_calls(|| audition.render_interleaved(&mut aud_buf, 2)), 0, "play after audition must not allocate");
+    audition.pause();
+    assert!(audition.audition("kick"));
+    assert_eq!(heap_calls(|| audition.render_interleaved(&mut aud_buf, 2)), 0, "audition after pause must not allocate");
 }
 
 #[test]

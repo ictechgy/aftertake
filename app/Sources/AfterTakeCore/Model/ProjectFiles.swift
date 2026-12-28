@@ -50,15 +50,22 @@ public final class ProjectFiles {
     }
 
     /// Writes bytes the caller already has (so it knows exactly what the file holds afterwards).
-    /// Refuses to overwrite an existing JSON file whose `schema_version` is newer than `schemaVersion`.
+    /// Refuses to overwrite an existing JSON file whose `schema_version` is newer than `schemaVersion`,
+    /// or when an existing file cannot be read.
     @discardableResult
     public func write(data: Data, _ name: String) -> Bool {
         let target = url(name)
-        if let existing = try? Data(contentsOf: target),
-           let obj = (try? JSONSerialization.jsonObject(with: existing)) as? [String: Any],
-           let found = Self.parsedSchemaVersion(of: obj),
-           found > schemaVersion {
-            NSLog("AfterTake: refusing to overwrite \(name): schema_version \(found) > \(schemaVersion)")
+        do {
+            let existing = try Data(contentsOf: target)
+            if Self.hasNewerSchemaVersion(existing) {
+                NSLog("AfterTake: refusing to overwrite \(name): schema_version > \(schemaVersion)")
+                lastSeen[name] = stamp(name)
+                return false
+            }
+        } catch let err as NSError where Self.isFileNotFound(err) {
+            // File does not exist yet: safe to write.
+        } catch {
+            NSLog("AfterTake: refusing to overwrite \(name): cannot read existing file: \(error)")
             lastSeen[name] = stamp(name)
             return false
         }
@@ -89,16 +96,28 @@ public final class ProjectFiles {
         return FileStamp(mtime: m, size: s)
     }
 
-    private static func parsedSchemaVersion(of object: [String: Any]) -> Int? {
-        guard let raw = object["schema_version"] else { return nil }
-        if let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
-            let value = num.doubleValue
-            if value.isFinite, value.rounded(.towardZero) == value,
-               value >= Double(Int.min), value <= Double(Int.max) {
-                return Int(value)
-            }
+    private static func isFileNotFound(_ error: NSError) -> Bool {
+        if error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError { return true }
+        if error.domain == NSPOSIXErrorDomain && error.code == ENOENT { return true }
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isFileNotFound(underlying)
         }
-        return nil
+        return false
+    }
+
+    private static func hasNewerSchemaVersion(_ data: Data) -> Bool {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let raw = obj["schema_version"],
+              let num = raw as? NSNumber,
+              CFGetTypeID(num) != CFBooleanGetTypeID() else { return false }
+        if CFNumberIsFloatType(num) {
+            let value = num.doubleValue
+            return value.isFinite && value.rounded(.towardZero) == value && value > Double(schemaVersion)
+        }
+        if String(cString: num.objCType) == "Q" {
+            return num.uint64Value > UInt64(schemaVersion)
+        }
+        return num.int64Value > Int64(schemaVersion)
     }
 
     /// True when the file changed since we last read or wrote it (and records the new stamp).

@@ -153,6 +153,7 @@ extension BeatModel {
     func toggleRecording() {
         if recordingBusy { stopRecording(); return }
         guard !unreadable, !isPreviewingProposal, !showVibePicker, !bridgingSong, !importingAudio else { return }
+        if uncommittedMIDIClip == nil { recordingCommitFailed = false }
         if midiArmedTrackID != nil {
             midiRecordWhenReady = true
             startMIDIRecordingWhenReady()
@@ -239,10 +240,10 @@ extension BeatModel {
         meters.publishInput(player.capture?.peaks ?? [:], recording: reading)
     }
 
-    func stopRecording(synchronously: Bool = false) {
+    @discardableResult
+    func stopRecording(synchronously: Bool = false) -> Bool {
         if midiTake != nil || midiRecordWhenReady {
-            stopMIDIRecording()
-            return
+            return stopMIDIRecording()
         }
         guard let recorder else {
             if recordingState == .preparing {
@@ -250,50 +251,61 @@ extension BeatModel {
                 recordWhenReady = false
                 inputGeneration &+= 1
             }
-            return
+            return !recordingCommitFailed
         }
         if recordingState != .saving {
             stopRecordingPlayback()
             player.removeInput(restart: !synchronously)
             recordingState = .saving
-        } else if !synchronously { return }
+        } else if !synchronously { return true }
         if synchronously {
-            completeRecording(recorder, result: Result { try recorder.finish() }, refreshMonitor: false)
+            return completeRecording(recorder, result: Result { try recorder.finish() }, refreshMonitor: false)
         } else {
             recorder.finishAsync { [weak self] result in
                 DispatchQueue.main.async { self?.completeRecording(recorder, result: result, refreshMonitor: true) }
             }
+            return true
         }
     }
 
-    private func completeRecording(_ session: BeatRecorder, result: Result<BeatRecorder.Result, Error>, refreshMonitor: Bool) {
-        guard recorder === session else { return }
+    @discardableResult
+    private func completeRecording(_ session: BeatRecorder, result: Result<BeatRecorder.Result, Error>, refreshMonitor: Bool) -> Bool {
+        guard recorder === session else { return !recordingCommitFailed }
         let anchor = recordAnchor
         recordAnchor = nil
         recorder = nil
         recordingState = .idle
+        var committed = true
         if let anchor, case .success(let captured) = result, captured.longestPassFrames > 0 {
-            commitRecording(captured, start: anchor.startBar, loopBars: anchor.loopBars, barFrames: anchor.barFrames)
+            committed = commitRecording(captured, start: anchor.startBar, loopBars: anchor.loopBars, barFrames: anchor.barFrames)
+            recordingCommitFailed = !committed
             if let fault = captured.fault {
                 NSLog("AfterTake: recording interrupted after saving takes: \(fault)")
                 showError(String(localized: "녹음이 중단됐어요. 저장된 테이크는 남겨 두었어요"))
             }
         } else if case .failure(let error) = result {
+            recordingCommitFailed = true
+            committed = false
             NSLog("AfterTake: recording failed: \(error)")
             showError(String(localized: "녹음을 저장하지 못했어요"))
+        } else {
+            recordingCommitFailed = false
         }
         if refreshMonitor { refreshInput() }
+        return committed
     }
 
     private func recordingClip(track: String, startBar: Double) -> AudioClip? {
         doc.effectiveAudioClips.first { $0.track_id == track && $0.takes?.isEmpty == false && abs($0.start_bar - startBar) < 0.001 }
     }
 
-    func commitRecording(_ result: BeatRecorder.Result, start: Double, loopBars: Double?, barFrames: Double) {
+    @discardableResult
+    func commitRecording(_ result: BeatRecorder.Result, start: Double, loopBars: Double?, barFrames: Double) -> Bool {
         let length = min(BeatDocument.maxAudioBars, loopBars ?? Double(result.longestPassFrames) / barFrames)
         let passSeconds = length * barFrames / BeatMixer.sampleRate
         let tracks = doc.effectiveAudioTracks
         var clips = doc.effectiveAudioClips
+        var dropped = false
         for track in tracks {
             guard let takes = result.takes[track.id], !takes.isEmpty else { continue }
             let active = takes.last(where: { $0.duration_s + BeatDocument.minAudioSeconds >= passSeconds }) ?? takes.last!
@@ -308,9 +320,19 @@ extension BeatModel {
                                      start_bar: start, length_bars: length, takes: takes, active_take_id: active.id)
                 clips.append(clip)
                 selectedAudioClipID = clip.id
+            } else {
+                dropped = true
             }
         }
+        if dropped {
+            showError(BeatSongBridge.message(for: BeatSongBridge.Failure.capacity))
+            if clips != doc.effectiveAudioClips {
+                change(String(localized: "녹음 추가")) { $0.audio_clips = clips }
+            }
+            return false
+        }
         change(String(localized: "녹음 추가")) { $0.audio_clips = clips }
+        return true
     }
 
     func importAudioFiles(_ urls: [URL], track: String?, at bar: Double? = nil) {

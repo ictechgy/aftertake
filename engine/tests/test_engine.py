@@ -1209,7 +1209,14 @@ def test_candidate_path_traversal_is_rejected(project, tmp_path):
     marks["marks"][0].update(status="resolved", chosen_candidate_id="c-bad")
     write_json(project.root / "marks.json", marks)
     with pytest.raises(ProjectError):
+        M.chosen(project)
+    with pytest.raises(ProjectError):
+        M.check(project)
+    with pytest.raises(ProjectError):
         M.composite(project)
+    # Missing file inside candidates/ still reports file=None rather than ProjectError.
+    project.save_candidates([{**bad, "file": "candidates/missing.wav"}])
+    assert M.chosen(project)[0]["file"] is None
 
 
 def test_archived_candidates_keep_their_numbers_and_are_not_answers(project):

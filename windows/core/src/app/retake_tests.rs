@@ -308,25 +308,37 @@ fn retake_selects_the_committed_candidate_even_when_another_arrived_later() {
 
 #[test]
 fn record_stop_trims_preroll_samples_captured_before_playback_starts() {
-    let (_d, mut session) = open_session("retake-preroll", 0.0, 0.0);
-    let preroll_frames = 4_800; // 100 ms already buffered before player.play()
-    let mut preroll = vec![0.25f32; preroll_frames];
-    let mut body = vec![0.0f32; 3 * 48_000];
-    body[86_400] = 0.9; // click at exactly 1.8 s after playback frame 0
-    preroll.extend_from_slice(&body);
-    let (microphone, delivered) = mpsc::channel();
-    let input = AudioInput::scripted(delivered);
-    for packet in packets(&preroll[..preroll_frames]) {
-        microphone.send(packet).unwrap();
+    for (rate, packet_len, preroll_packets) in [(48_000u32, 480usize, 10usize), (44_100, 441, 10), (96_000, 960, 10)] {
+        let (_d, mut session) = open_session("retake-preroll", 0.0, 0.0);
+        let preroll_frames = packet_len * preroll_packets; // 100 ms already buffered before player.play()
+        let click_at = (rate as usize * 18) / 10; // exactly 1.8 s after playback frame 0
+        let mut signal = vec![0.25f32; preroll_frames];
+        let mut body = vec![0.0f32; 3 * rate as usize];
+        body[click_at] = 0.9;
+        signal.extend_from_slice(&body);
+        // Split ONE continuous packet stream so capture timestamps stay monotonic across pre-roll and body.
+        let stream: Vec<Packet> = signal.chunks(packet_len).enumerate().map(|(i, data)| {
+            let at = 3_600_000_000_000 + i as u64 * 10_000_000;
+            Packet { xrun: false, at, called: at + 10_000_000, data: data.to_vec() }
+        }).collect();
+        let (preroll_slice, body_slice) = stream.split_at(preroll_packets);
+        let (microphone, delivered) = mpsc::channel();
+        let input = AudioInput::scripted_at(rate, delivered);
+        for packet in preroll_slice.iter().cloned() {
+            microphone.send(packet).unwrap();
+        }
+        soon("preroll buffered", || input.recorded_samples() >= preroll_frames);
+        session.record_from(input, HEADLESS, 0.0).unwrap();
+        for packet in body_slice.iter().cloned() {
+            microphone.send(packet).unwrap();
+        }
+        drop(microphone);
+        assert_eq!(session.record_stop().unwrap().duration_s, 3.0, "{rate} Hz");
+        let out = session.render_active(false).unwrap();
+        let (peak_idx, peak_val) = out.chunks(2).enumerate()
+            .map(|(i, frame)| (i, frame[0].abs()))
+            .max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        // Downsampling a 1-sample impulse from 96 kHz -> 48 kHz spreads energy across the sinc kernel (~0.42 peak).
+        assert!(peak_val > 0.3 && peak_idx.abs_diff(86_400) <= 2, "{rate} Hz: peak {peak_val} at {peak_idx}");
     }
-    soon("preroll buffered", || input.recorded_samples() >= preroll_frames);
-    session.record_from(input, HEADLESS, 0.0).unwrap();
-    for packet in packets(&body) {
-        microphone.send(packet).unwrap();
-    }
-    drop(microphone);
-    assert_eq!(session.record_stop().unwrap().duration_s, 3.0);
-    let out = session.render_active(false).unwrap();
-    let heard: Vec<usize> = out.chunks(2).enumerate().filter(|(_, frame)| frame[0] != 0.0).map(|(i, _)| i).collect();
-    assert_eq!(heard, vec![86_400]);
 }

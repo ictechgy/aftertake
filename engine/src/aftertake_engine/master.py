@@ -219,6 +219,10 @@ def settings(project: Project) -> dict:
     return _settings(project.app_settings.get("master"))
 
 
+def _candidate_path(project: Project, candidate: dict) -> Path:
+    return safe_project_path(project.root, candidate["file"], allowed_subdirs=("candidates",))
+
+
 def chosen(project: Project) -> list[dict]:
     """Marks in order that chose a fixed version: {mark_id, number, candidate_id, file} (file None: it is gone)."""
     by_id = {c["id"]: c for c in project.candidates}
@@ -228,7 +232,7 @@ def chosen(project: Project) -> list[dict]:
         if not cid or cid == "original":
             continue
         c = by_id.get(cid)
-        ok = c is not None and (project.root / c["file"]).is_file()
+        ok = c is not None and _candidate_path(project, c).is_file()
         out.append({"mark_id": m["id"], "number": n, "candidate_id": cid, "file": c["file"] if ok else None})
     return out
 
@@ -396,7 +400,7 @@ def inputs(project: Project) -> dict:
         while c is not None and (b := c.get("base")) and b not in seen:
             seen.add(b)
             a = by_id.get(b)
-            ok = a is not None and (project.root / a["file"]).exists()
+            ok = a is not None and _candidate_path(project, a).exists()
             bases.append({"id": b, "file": a["file"] if ok else None})
             c = a if ok else None
     out = {"fixes": [{"mark_id": f["mark_id"], "candidate_id": f["candidate_id"], "file": f["file"]}
@@ -419,7 +423,7 @@ def _members(project: Project, fixes: list[dict]) -> list[dict]:
         c = by_id[f["candidate_id"]]
         walked: set[str] = set()
         # down the whole chain: a try of this mark can sit under another mark's fix (A on 1, B on 2, C on 1)
-        while c is not None and c["id"] not in walked and (project.root / c["file"]).exists():
+        while c is not None and c["id"] not in walked and _candidate_path(project, c).exists():
             walked.add(c["id"])
             if c["id"] not in seen and (c["id"] == f["candidate_id"] or c.get("mark_id") == f["mark_id"]):
                 seen.add(c["id"])
@@ -498,7 +502,7 @@ def check(project: Project) -> list[dict]:
             if not b:
                 continue
             a = by_id.get(b)
-            gone = a is None or not (project.root / a["file"]).exists()
+            gone = a is None or not _candidate_path(project, a).exists()
             again = not gone and c.get("base_file") not in (None, a["file"])
             if (gone or again) and (not c.get("region") or a is None
                                      or _overlap(own_changed(a), [c["region"]])):
@@ -567,14 +571,14 @@ def _composite(project: Project) -> tuple[np.ndarray, list[dict], np.ndarray]:
 
     def load(c: dict) -> np.ndarray:
         if c["id"] not in cache:
-            cache[c["id"]] = decode(safe_project_path(project.root, c["file"], allowed_subdirs=("candidates",)), sr, ch)
+            cache[c["id"]] = decode(_candidate_path(project, c), sr, ch)
         return cache[c["id"]]
 
     n = max([len(x)] + [len(load(c)) for c in members])
     y = _fit(x, n).astype(np.float64)
     for c in members:
         b = by_id.get(c.get("base") or "")
-        usable = b is not None and safe_project_path(project.root, b["file"], allowed_subdirs=("candidates",)).exists()
+        usable = b is not None and _candidate_path(project, b).exists()
         if c.get("base") and not c.get("region") and (not usable or c.get("base_file") not in (None, b["file"])):
             raise ProjectError(tr("마커 {n}의 수정본은 지금 없는(또는 다시 만든) 수정본 위에 곡 전체 길이로 만들어져서 "
                                   "그 수정만 떼어 낼 수 없어요. 다시 만들거나 다른 수정본을 선택해 주세요.",

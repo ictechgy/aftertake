@@ -435,6 +435,101 @@ def test_publish_failure_after_backup_swap_restores_previous_backup(tmp_path, mo
     assert read_json(slot / "stems.json") == prior_manifest
     assert {p.name: p.read_bytes() for p in slot.iterdir() if p.is_file()} == prior_files
     assert not list((project.root / "stems").glob(".backup-old-*"))
+    assert not list((project.root / "stems").glob(".recovery-backup-*"))
+
+
+def test_publish_backup_rollback_edge_cases_preserve_recovery_and_clean_wavs(tmp_path, model_file, monkeypatch):
+    project, vocals, _ = _suno(tmp_path)
+    stem_dir = project.root / "stems"
+    data_local = {"schema_version": 1, "parts": [{"part": "vocals", "name": "보컬", "fix": True}],
+                  "source": {"provider": "local-mlx", "mode": "vocals"}}
+
+    # 1. No prior .backup: publish failure removes newly installed .backup and cleans new WAVs.
+    real_write = stems.write_json
+    monkeypatch.setattr(stems, "write_json", lambda p, d: (_ for _ in ()).throw(OSError("write failed"))
+                        if Path(p) == project.root / "stems.json" else real_write(p, d))
+    before_wavs = {p.name for p in stem_dir.glob("*.wav")}
+    with pytest.raises(OSError, match="write failed"):
+        stems._publish(project, SR, data_local, {"vocals": vocals}, stems._source_version(project), replace_midi=False,
+                       log=_quiet)
+    assert not (stem_dir / ".backup").exists()
+    assert {p.name for p in stem_dir.glob("*.wav")} == before_wavs
+
+    # 2. Failed restore rename preserves .recovery-backup-* across a subsequent _publish, and cleans new WAVs.
+    monkeypatch.setattr(stems, "write_json", real_write)
+    _local(project, vocals)
+    slot = stem_dir / ".backup"
+    prior_manifest = read_json(slot / "stems.json")
+    prior_files = {p.name: p.read_bytes() for p in slot.iterdir() if p.is_file()}
+    suno_again = dict(prior_manifest)
+    suno_again["source"] = {"provider": "suno", "mode": "split"}
+    stems.write_json(project.root / "stems.json", suno_again)
+    for name, content in prior_files.items():
+        if name.endswith(".wav"):
+            (stem_dir / name).write_bytes(content)
+
+    real_rename = stems._os.rename
+    def fail_restore(src, dst):
+        if Path(src).name.startswith(".recovery-backup-") and Path(dst).name == ".backup":
+            raise OSError("restore rename denied")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(stems, "write_json", lambda p, d: (_ for _ in ()).throw(OSError("manifest fail"))
+                        if Path(p) == project.root / "stems.json" else real_write(p, d))
+    monkeypatch.setattr(stems._os, "rename", fail_restore)
+    wavs_before = {p.name for p in stem_dir.glob("*.wav")}
+    with pytest.raises(OSError, match="manifest fail") as exc_info:
+        stems._publish(project, SR, data_local, {"vocals": vocals}, stems._source_version(project), replace_midi=False,
+                       log=_quiet)
+    assert any(".recovery-backup-" in n for n in exc_info.value.__notes__)
+    assert {p.name for p in stem_dir.glob("*.wav")} == wavs_before
+    recovery = list(stem_dir.glob(".recovery-backup-*"))
+    assert len(recovery) == 1
+    assert {p.name: p.read_bytes() for p in recovery[0].iterdir() if p.is_file()} == prior_files
+
+    # Subsequent publish must NOT delete .recovery-backup-*.
+    monkeypatch.setattr(stems, "write_json", real_write)
+    monkeypatch.setattr(stems._os, "rename", real_rename)
+    _local(project, vocals)
+    assert recovery[0].is_dir()
+    assert {p.name: p.read_bytes() for p in recovery[0].iterdir() if p.is_file()} == prior_files
+
+    # 3. Partial remove_tree failure still restores prior .backup and propagates original error.
+    suno_again = dict(prior_manifest)
+    suno_again["source"] = {"provider": "suno", "mode": "split"}
+    stems.write_json(project.root / "stems.json", suno_again)
+    for name, content in prior_files.items():
+        if name.endswith(".wav"):
+            (stem_dir / name).write_bytes(content)
+    monkeypatch.setattr(stems, "write_json", lambda p, d: (_ for _ in ()).throw(OSError("disk full 3"))
+                        if Path(p) == project.root / "stems.json" else real_write(p, d))
+    monkeypatch.setattr(stems._os, "remove_tree", lambda p: (_ for _ in ()).throw(PermissionError("locked")))
+    slot_before = {p.name: p.read_bytes() for p in slot.iterdir() if p.is_file()}
+    with pytest.raises(OSError, match="disk full 3") as exc_info3:
+        stems._publish(project, SR, data_local, {"vocals": vocals}, stems._source_version(project), replace_midi=False,
+                       log=_quiet)
+    assert {p.name: p.read_bytes() for p in slot.iterdir() if p.is_file()} == slot_before
+    assert any("Could not clean rolled-back backup" in n for n in exc_info3.value.__notes__)
+
+    # 4. Install failure whose rollback rename also fails preserves .recovery-backup-* across next publish.
+    real_rename2 = real_rename
+    def fail_install_and_restore(src, dst):
+        if Path(src).name.startswith(".backup-") and Path(dst).name == ".backup":
+            raise OSError("install rename failed")
+        if Path(src).name.startswith(".recovery-backup-") and Path(dst).name == ".backup":
+            raise OSError("install rollback denied")
+        return real_rename2(src, dst)
+
+    monkeypatch.setattr(stems._os, "rename", fail_install_and_restore)
+    with pytest.raises(OSError, match="install rename failed") as exc_info4:
+        stems._publish(project, SR, data_local, {"vocals": vocals}, stems._source_version(project), replace_midi=False,
+                       log=_quiet)
+    assert any(".recovery-backup-" in n for n in exc_info4.value.__notes__)
+    monkeypatch.setattr(stems._os, "rename", real_rename2)
+    monkeypatch.setattr(stems, "write_json", real_write)
+    monkeypatch.setattr(stems._os, "remove_tree", lambda p: shutil.rmtree(p, ignore_errors=True))
+    _local(project, vocals)
+    assert len(list(stem_dir.glob(".recovery-backup-*"))) >= 2
 
 
 def test_a_failed_publish_leaves_the_old_stems_and_no_backup(tmp_path, model_file):

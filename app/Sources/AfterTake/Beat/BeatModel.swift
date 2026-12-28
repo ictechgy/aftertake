@@ -78,6 +78,8 @@ final class BeatModel: ObservableObject {
     var recorder: BeatRecorder?
     var recordAnchor: (startBar: Double, loopBars: Double?, barFrames: Double)?
     var recordWhenReady = false
+    var recordingCommitFailed = false
+    var uncommittedMIDIClip: MidiClip?
     var inputGeneration = 0
     var recordingBusy: Bool { recordingState != .idle || midiRecordingTrackID != nil || midiRecordWhenReady }
     /// First-time 6-card vibe picker shown when creating a brand-new beat or previewing styles on an existing beat.
@@ -235,11 +237,31 @@ final class BeatModel: ObservableObject {
     }
 
     @discardableResult
+    func retryPendingRecordingCommit() -> Bool {
+        if let pending = uncommittedMIDIClip {
+            guard doc.effectiveClips.count < BeatDocument.maxClips else {
+                showSoundWarnings([String(localized: "MIDI 클립은 최대 \(BeatDocument.maxClips)개까지 넣을 수 있어요")])
+                return false
+            }
+            change(String(localized: "MIDI 녹음")) { $0.clips = $0.effectiveClips + [pending] }
+            uncommittedMIDIClip = nil
+            recordingCommitFailed = false
+            selectedClipID = pending.id
+            editorTab = .pianoRoll
+            return true
+        }
+        return !recordingCommitFailed
+    }
+
+    @discardableResult
     func close(force: Bool = false) -> Bool {
         if !force {
-            if recordingBusy { stopRecording(synchronously: true) }
+            if recordingBusy, !stopRecording(synchronously: true) { return false }
+            if !retryPendingRecordingCommit() { return false }
             if isDirty { guard flush() else { return false } }
         }
+        uncommittedMIDIClip = nil
+        recordingCommitFailed = false
         saveWork?.cancel()
         saveWork = nil
         stopRecording(synchronously: true)

@@ -587,29 +587,50 @@ def _stage_backup(project: Project, stem_dir: Path, old: dict, files: dict[str, 
     return staging
 
 
+BACKUP_RECOVERY = ".recovery-backup"
+
+
 def _install_backup(stem_dir: Path, staging: Path) -> Path | None:
-    """Put a staged backup in the one slot, returning any retired prior backup for deferred cleanup."""
+    """Put a staged backup in the one slot, returning any retired prior backup under a non-swept recovery name."""
     slot = stem_dir / BACKUP
     retired = None
     if slot.exists() or slot.is_symlink():
-        retired = stem_dir / f"{BACKUP}-old-{uuid.uuid4().hex[:8]}"
+        retired = stem_dir / f"{BACKUP_RECOVERY}-{uuid.uuid4().hex[:8]}"
         _os.rename(slot, retired)
     try:
         _os.rename(staging, slot)
-    except BaseException:
+    except BaseException as exc:
         if retired is not None:
-            _os.rename(retired, slot)
+            try:
+                _os.rename(retired, slot)
+            except OSError as rb_err:
+                exc.add_note(f"Previous stems backup preserved at {retired} (restore failed: {rb_err})")
         raise
     return retired
 
 
-def _rollback_backup(stem_dir: Path, retired: Path | None) -> None:
-    """Restore the prior backup slot if publishing stems.json fails after swapping stems/.backup."""
+def _rollback_backup(stem_dir: Path, retired: Path | None, failure: BaseException) -> None:
+    """Restore the prior backup slot if publishing stems.json fails without masking the original error."""
     slot = stem_dir / BACKUP
+    failed_slot = None
     if slot.exists() or slot.is_symlink():
-        shutil.rmtree(slot, ignore_errors=True)
+        failed_slot = stem_dir / f"{BACKUP}-failed-{uuid.uuid4().hex[:8]}"
+        try:
+            _os.rename(slot, failed_slot)
+        except OSError as rb_err:
+            kept = retired if retired is not None else slot
+            failure.add_note(f"Stems backup rollback incomplete; recovery kept at {kept} (move failed: {rb_err})")
+            return
     if retired is not None and (retired.exists() or retired.is_symlink()):
-        _os.rename(retired, slot)
+        try:
+            _os.rename(retired, slot)
+        except OSError as rb_err:
+            failure.add_note(f"Previous stems backup preserved at {retired} (restore failed: {rb_err})")
+    if failed_slot is not None and (failed_slot.exists() or failed_slot.is_symlink()):
+        try:
+            _os.remove_tree(failed_slot)
+        except OSError as clean_err:
+            failure.add_note(f"Could not clean rolled-back backup at {failed_slot}: {clean_err}")
 
 
 def _read_backup(project: Project) -> dict | None:
@@ -720,17 +741,23 @@ def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray]
                 backup_installed = True
                 staging = None
             write_json(project.root / "stems.json", data)
-        except BaseException:
-            if backup_installed:
-                _rollback_backup(stem_dir, retired_backup)
-                retired_backup = None
+        except BaseException as failure:
             for path in written:
-                path.unlink(missing_ok=True)
+                try:
+                    _os.unlink(path)
+                except OSError:
+                    pass
+            if backup_installed:
+                _rollback_backup(stem_dir, retired_backup, failure)
+                retired_backup = None
             if staging is not None:
                 shutil.rmtree(staging, ignore_errors=True)
             raise
         if retired_backup is not None:
-            shutil.rmtree(retired_backup, ignore_errors=True)
+            try:
+                _os.remove_tree(retired_backup)
+            except OSError:
+                pass
         for path in old_wavs:
             if path.is_file() or path.is_symlink():
                 path.unlink(missing_ok=True)

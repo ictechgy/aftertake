@@ -482,14 +482,15 @@ extension BeatModel {
         }
     }
 
-    func stopMIDIRecording(atStep step: Double? = nil) {
+    @discardableResult
+    func stopMIDIRecording(atStep step: Double? = nil) -> Bool {
         midiRecordWhenReady = false
-        guard var take = midiTake else { return }
+        guard var take = midiTake else { return true }
         let end = step ?? midiRecordStep() ?? 0
         midiTake = nil
         midiRecordingTrackID = nil
         stopRecordingPlayback()
-        guard let recorded = take.finish(at: end, name: trackName(for: take.row)) else { return }
+        guard let recorded = take.finish(at: end, name: trackName(for: take.row)) else { return true }
         var clips = doc.effectiveClips
         let range = recorded.start_bar..<(recorded.start_bar + recorded.bars)
         var selection = recorded.id
@@ -524,15 +525,21 @@ extension BeatModel {
                 }
             }
             guard clips.count < BeatDocument.maxClips else {
+                uncommittedMIDIClip = recorded
+                recordingCommitFailed = true
                 showSoundWarnings([String(localized: "MIDI 클립은 최대 \(BeatDocument.maxClips)개까지 넣을 수 있어요")])
-                return
+                giveKeysBack()
+                return false
             }
             clips.append(recorded)
         }
         change(String(localized: "MIDI 녹음")) { $0.clips = clips }
+        uncommittedMIDIClip = nil
+        recordingCommitFailed = false
         selectedClipID = selection
         editorTab = .pianoRoll
         giveKeysBack()
+        return true
     }
 
     private func expandedMIDIClip(_ clip: MidiClip, in bars: Range<Int>) -> MidiClip {

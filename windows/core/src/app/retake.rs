@@ -508,6 +508,12 @@ impl RetakeSession {
         player.set_source(0, Some(pcm));
         player.seek(0.0);
         player.play();
+        if let Some(err) = player.output_error() {
+            player.pause();
+            input.stop();
+            self.record_preroll_samples = 0;
+            return Err(audio_err(err));
+        }
         self.record_preroll_samples = input.recorded_samples();
         self.record_latency_ms = if latency_ms.is_finite() { latency_ms.max(0.0) } else { 0.0 };
         self.player = Some(player);

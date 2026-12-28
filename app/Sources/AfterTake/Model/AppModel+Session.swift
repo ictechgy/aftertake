@@ -34,7 +34,11 @@ extension AppModel {
     }
 
     var hasUnsavedEdits: Bool {
-        (files != nil && (marksDirty || marks != marksOnDisk)) || beat?.isDirty == true || beat?.recordingBusy == true
+        (files != nil && (marksDirty || marks != marksOnDisk))
+            || beat?.isDirty == true
+            || beat?.recordingBusy == true
+            || beat?.recordingCommitFailed == true
+            || beat?.uncommittedMIDIClip != nil
     }
 
     /// On quit and on leaving the project for another: cancel the debounced writes and write the current state now.
@@ -42,7 +46,8 @@ extension AppModel {
     func flush() -> Bool {
         var ok = true
         if let b = beat {
-            if b.recordingBusy { b.stopRecording(synchronously: true) }
+            if b.recordingBusy, !b.stopRecording(synchronously: true) { ok = false }
+            if !b.retryPendingRecordingCommit() { ok = false }
             if b.isDirty, !b.flush() { ok = false }
         }
         sessionWork?.cancel()
@@ -64,8 +69,12 @@ extension AppModel {
 
     @discardableResult
     func saveRecoveryCopy(to url: URL) -> Bool {
-        if let b = beat, b.isDirty {
-            guard let data = ProjectFiles.encoded(b.doc) else { return false }
+        if let b = beat, b.isDirty || b.recordingCommitFailed || b.uncommittedMIDIClip != nil {
+            var recovery = b.doc
+            if let pending = b.uncommittedMIDIClip {
+                recovery.clips = recovery.effectiveClips + [pending]
+            }
+            guard let data = ProjectFiles.encoded(recovery) else { return false }
             return (try? data.write(to: url, options: .atomic)) != nil
         }
         if files != nil {
