@@ -971,6 +971,9 @@ def weaker_product(name: str, old: dict, new: dict) -> list[str]:
         found += [f"tier {t['tier']}에서 {s} 빠짐" for t in old.get("tiers", []) for s in t["steps"] if s not in now.get(t["tier"], [])]
         apart = new.get("environment", {}).get("isolated", {}).get("names", [])
         found += [f"{n}을 이제 떼어 놓지 않음" for n in old.get("environment", {}).get("isolated", {}).get("names", []) if n not in apart]
+        old_qa = (old.get("live_qa") or {}).get("required_steps") or []
+        new_qa = (new.get("live_qa") or {}).get("required_steps") or []
+        found += [f"live_qa.required_steps에서 {s} 빠짐" for s in old_qa if s not in new_qa]
     elif name == "completion-policy":
         found = looser(old, new)
     elif name == "acks":
@@ -1411,7 +1414,7 @@ def live_qa_problems(gate: str, result: object, required_steps: Iterable[str] = 
                 found.append(f"gui_passed is missing required step(s): {', '.join(missing)}")
             extra = set(counts) - set(req)
             if extra:
-                found.append(f"gui_passed contains {len(extra)} undeclared step(s) outside $RequiredGuiSteps")
+                found.append(f"gui_passed contains {len(extra)} undeclared step(s) outside gates.json live_qa.required_steps")
     found += [f"{key} is {show(result.get(key))}, and not an empty list" for key in NOT_PASSED if result.get(key) != []]
     if result.get("git_dirty") is not False:
         found.append("the bundle was made with changes that are in no commit, or does not say")
@@ -1421,65 +1424,9 @@ def live_qa_problems(gate: str, result: object, required_steps: Iterable[str] = 
     return found
 
 
-def _strip_ps_comments(text: str, mask_strings: bool = False) -> str:
-    """Replace PowerShell comments (<#...#> and #...) outside quotes (and optionally strings) with spaces while preserving newlines."""
-    out: list[str] = []
-    i, n = 0, len(text)
-
-    def emit_string(start: int, stop: int) -> None:
-        out.append("".join("\n" if c == "\n" else " " for c in text[start:stop]) if mask_strings else text[start:stop])
-
-    while i < n:
-        ch = text[i]
-        if ch == "<" and i + 1 < n and text[i + 1] == "#":
-            end = text.find("#>", i + 2)
-            stop = n if end < 0 else end + 2
-            out.append("".join("\n" if c == "\n" else " " for c in text[i:stop]))
-            i = stop
-            continue
-        if ch == "#":
-            end = text.find("\n", i + 1)
-            stop = n if end < 0 else end
-            out.append(" " * (stop - i))
-            i = stop
-            continue
-        if ch == "'":
-            start = i
-            i += 1
-            while i < n:
-                if text[i] == "'":
-                    if i + 1 < n and text[i + 1] == "'":
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
-            emit_string(start, i)
-            continue
-        if ch == '"':
-            start = i
-            i += 1
-            while i < n:
-                if text[i] == "`" and i + 1 < n:
-                    i += 2
-                    continue
-                if text[i] == '"':
-                    if i + 1 < n and text[i + 1] == '"':
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
-            emit_string(start, i)
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> Optional[list[str]]:
-    """Strictly parse a single $RequiredGuiSteps = @(...) literal declaration from scripts/qa-win-live.ps1 (None only when absent)."""
-    rel = "scripts/qa-win-live.ps1"
+    """Read live_qa.required_steps from contract/product/gates.json (None only when gates.json is absent)."""
+    rel = f"{PRODUCT}gates.json"
     if tree is not None:
         text = text_at(tree, rel, root)
         if text is None:
@@ -1488,95 +1435,27 @@ def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> Optional[l
         path = root / rel
         if not path.is_file():
             return None
-        text = path.read_text(encoding="utf-8-sig")
-    raw = text.lstrip("\ufeff")
-    cleaned = _strip_ps_comments(raw, mask_strings=False)
-    masked = _strip_ps_comments(raw, mask_strings=True)
-    if re.search(r"(?i)\b(?:Set-Variable|New-Variable|Clear-Variable|Remove-Variable|Set-Item|Set-Content|sv|set|nv|clv|rv|si|sc)\b[^\n]*RequiredGuiSteps\b", cleaned):
-        raise ValueError(f"{rel}: $RequiredGuiSteps cannot be modified via variable cmdlets")
-    var_ps = r"\$(?:\{(?:(?:script|global|local|private|variable):)?RequiredGuiSteps\}|(?:(?:script|global|local|private|variable):)?RequiredGuiSteps)"
-    if re.search(rf"(?i){var_ps}\s*,[^\n;]*=(?!=)", masked):
-        raise ValueError(f"{rel}: tuple assignment to $RequiredGuiSteps is not supported")
-    assignments = list(re.finditer(
-        rf"(?i)(?P<var>{var_ps})(?P<idx>(?:\s*\[[^\]]*\])*)\s*(?:(?P<op>[+\-*/%]?=)(?!=)|\.(?:Add|AddRange|Insert|Remove|RemoveAt|Clear|Set|SetValue)\s*\()",
-        masked,
-    ))
-    if not assignments:
-        raise ValueError(f"{rel}: $RequiredGuiSteps declaration not found")
-    if len(assignments) > 1:
-        raise ValueError(f"{rel}: multiple or mutated $RequiredGuiSteps assignments are not supported")
-    assign = assignments[0]
-    if not re.search(r"(?:^|[\n;])[ \t]*\Z", cleaned[:assign.start()]):
-        raise ValueError(f"{rel}: $RequiredGuiSteps must be declared at statement start")
-    if assign.group("var").casefold() != "$requiredguisteps":
-        raise ValueError(f"{rel}: braced or scoped $RequiredGuiSteps declaration is not supported")
-    if assign.group("idx"):
-        raise ValueError(f"{rel}: indexed assignment to $RequiredGuiSteps is not supported")
-    if assign.group("op") != "=":
-        raise ValueError(f"{rel}: $RequiredGuiSteps must use a plain '=' assignment")
-    arr_open = re.match(r"[ \t]*@\(", cleaned[assign.end():])
-    if arr_open is None:
-        raise ValueError(f"{rel}: $RequiredGuiSteps must be assigned an @(...) array literal")
-    i, n = assign.end() + arr_open.end(), len(cleaned)
-    items: list[str] = []
-    expect_item = True
-    closed = False
-    while i < n:
-        while i < n and cleaned[i].isspace():
-            i += 1
-        if i >= n:
-            break
-        ch = cleaned[i]
-        if ch == ")":
-            closed = True
-            break
-        if expect_item:
-            if ch not in ("'", '"'):
-                raise ValueError(f"{rel}: $RequiredGuiSteps contains non-literal entry near {cleaned[i:i + 20]!r}")
-            quote = ch
-            i += 1
-            chars: list[str] = []
-            terminated = False
-            while i < n:
-                c = cleaned[i]
-                if quote == '"' and c == "`" and i + 1 < n:
-                    chars.append(cleaned[i + 1])
-                    i += 2
-                    continue
-                if c == quote:
-                    if i + 1 < n and cleaned[i + 1] == quote:
-                        chars.append(quote)
-                        i += 2
-                        continue
-                    i += 1
-                    terminated = True
-                    break
-                chars.append(c)
-                i += 1
-            if not terminated:
-                raise ValueError(f"{rel}: $RequiredGuiSteps has an unterminated string literal")
-            val = "".join(chars).strip()
-            if not val:
-                raise ValueError(f"{rel}: $RequiredGuiSteps contains a blank step id")
-            if not _STEP_ID.fullmatch(val):
-                raise ValueError(f"{rel}: $RequiredGuiSteps contains an invalid step id")
-            items.append(val)
-            expect_item = False
-        else:
-            if ch != ",":
-                raise ValueError(f"{rel}: $RequiredGuiSteps expected ',' near {cleaned[i:i + 20]!r}")
-            i += 1
-            expect_item = True
-    if not closed:
-        raise ValueError(f"{rel}: $RequiredGuiSteps declaration is unclosed")
-    tail = re.split(r"[\n;]", cleaned[i + 1:], maxsplit=1)[0]
-    if tail.strip():
-        raise ValueError(f"{rel}: unsupported trailing expression after $RequiredGuiSteps array literal")
-    if not items:
-        raise ValueError(f"{rel}: $RequiredGuiSteps is empty")
-    if len(set(items)) != len(items):
-        raise ValueError(f"{rel}: $RequiredGuiSteps contains duplicate step ids")
-    return items
+        text = path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"{rel}: invalid JSON ({e})") from e
+    if not isinstance(data, dict):
+        raise ValueError(f"{rel}: root must be an object")
+    live_qa = data.get("live_qa")
+    if not isinstance(live_qa, dict):
+        raise ValueError(f"{rel}: missing live_qa object")
+    steps = live_qa.get("required_steps")
+    if not isinstance(steps, list) or not steps:
+        raise ValueError(f"{rel}: live_qa.required_steps must be a non-empty list")
+    out: list[str] = []
+    for raw in steps:
+        if not isinstance(raw, str) or raw != raw.strip() or not _STEP_ID.fullmatch(raw):
+            raise ValueError(f"{rel}: live_qa.required_steps contains an invalid step id")
+        out.append(raw)
+    if len(set(out)) != len(out):
+        raise ValueError(f"{rel}: live_qa.required_steps contains duplicate step ids")
+    return out
 
 
 def proof_of(gate: str, name: str, sha: str, result: dict) -> dict:

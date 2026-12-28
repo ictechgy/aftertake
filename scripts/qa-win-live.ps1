@@ -250,8 +250,16 @@ $script:BenchRows = New-Object 'System.Collections.Generic.List[string]'
 $script:BenchPassed = New-Object 'System.Collections.Generic.List[string]'
 $script:BenchFailed = New-Object 'System.Collections.Generic.List[string]'
 
-# Every step the click-through reports, by what its name starts with. One that never reported is a failure.
-$RequiredGuiSteps = @('1', '2', '3', '4a', '4b', '5', '6', '7a', '7b', '8', '9')
+# Every step the click-through reports, by what its name starts with. Single source of truth: contract/product/gates.json.
+$GatesJsonPath = Join-Path $PSScriptRoot '..\contract\product\gates.json'
+if (-not (Test-Path -LiteralPath $GatesJsonPath -PathType Leaf)) {
+    throw "Missing contract/product/gates.json at $GatesJsonPath"
+}
+$GatesSpec = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $GatesJsonPath).Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+$RequiredGuiSteps = @($GatesSpec.live_qa.required_steps | ForEach-Object { [string]$_ })
+if ($RequiredGuiSteps.Count -eq 0) {
+    throw 'contract/product/gates.json: live_qa.required_steps is empty'
+}
 # What may be skipped: only for a device this computer does not have.
 $SkippableGuiSteps = @('7b')
 

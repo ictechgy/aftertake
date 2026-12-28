@@ -7,6 +7,10 @@
     "blocked_env": "this machine cannot run it (no desktop to show a window on). Said out loud, never counted as a pass",
     "skip": "not run here, with the reason. Never counted as a pass"
   },
+  "live_qa": {
+    "about": "The GUI click-through step IDs that scripts/qa-win-live.ps1 must report and stored win-live-qa/win-gpu-stems proofs must cover.",
+    "required_steps": ["1", "2", "3", "4a", "4b", "5", "6", "7a", "7b", "8", "9"]
+  },
   "tiers": [
     {
       "tier": 0,

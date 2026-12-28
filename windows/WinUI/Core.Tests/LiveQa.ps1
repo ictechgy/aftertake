@@ -112,6 +112,9 @@ try {
 finally { Remove-Item -LiteralPath $parent -Recurse -Force }
 
 # --- what is a pass (H1) ---
+$gatesJson = Join-Path $PSScriptRoot '..\..\..\contract\product\gates.json'
+$expectedSteps = @(([System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $gatesJson).Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json).live_qa.required_steps | ForEach-Object { [string]$_ })
+Assert (($RequiredGuiSteps -join ',') -ceq ($expectedSteps -join ',')) 'RequiredGuiSteps is loaded from contract/product/gates.json'
 # Each required step is reported by the script under a name that starts with it, and nothing else is.
 $reported = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('Record-Result', 'Record-Skip') }, $true) |
     ForEach-Object { Get-StepId $_.CommandElements[1].Value } | Sort-Object -Unique)

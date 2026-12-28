@@ -458,6 +458,22 @@ def check_gates(root: Path, spec: dict) -> Problems:
     found.need(steps.get(0) == list(TIER0), f"gates.json tier 0 is {steps.get(0)}, this script runs {list(TIER0)}")
     found.need(steps.get(1) == list(TIER1), f"gates.json tier 1 is {steps.get(1)}, this script runs {list(TIER1)}")
     found.need(set(spec["verdicts"]) == {PASS, FAIL, BLOCKED, SKIP}, "gates.json has other verdicts than this script")
+    live_qa = spec.get("live_qa")
+    qa_steps = live_qa.get("required_steps") if isinstance(live_qa, dict) else None
+    found.need(
+        isinstance(qa_steps, list) and bool(qa_steps)
+        and all(isinstance(s, str) and s == s.strip() and bool(completion._STEP_ID.fullmatch(s)) for s in qa_steps)
+        and len(set(qa_steps)) == len(qa_steps),
+        "gates.json live_qa.required_steps must be a non-empty list of unique valid step ids",
+    )
+    qa_ps1 = root / "scripts" / "qa-win-live.ps1"
+    if qa_ps1.is_file():
+        qa_text = read(root, "scripts/qa-win-live.ps1")
+        found.need(r"contract\product\gates.json" in qa_text
+                   and "$RequiredGuiSteps = @($GatesSpec.live_qa.required_steps | ForEach-Object { [string]$_ })" in qa_text,
+                   "scripts/qa-win-live.ps1 must load live_qa.required_steps from contract/product/gates.json")
+        found.need(not re.search(r"(?im)^\s*\$RequiredGuiSteps\s*=\s*@\s*\(\s*['\"]", qa_text),
+                   "scripts/qa-win-live.ps1 must not hardcode $RequiredGuiSteps literals")
     return found
 
 
@@ -875,7 +891,7 @@ def check_sheets_and_dialogs(root: Path, parity_cfg: dict) -> Problems:
 
 
 def live_qa_required_steps(root: Path) -> Optional[list[str]]:
-    """Read $RequiredGuiSteps from scripts/qa-win-live.ps1 (None only when absent in synthetic test repos)."""
+    """Read live_qa.required_steps from contract/product/gates.json via completion.required_live_qa_steps."""
     return completion.required_live_qa_steps(root)
 
 

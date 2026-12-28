@@ -69,7 +69,7 @@ FILES = {
     c.POLICY: json.dumps(POLICY), c.ACKS: json.dumps({"schema_version": 1, "about": "x", "acks": []}),
     "contract/product/features.json": json.dumps({"features": [{"id": "x", "mac": {"status": "shipped"}, "windows": {"status": "beta"}}]}),
     "contract/product/invariants.json": json.dumps({"invariants": [{"id": "W1", "rule": "It opens.", "tests": ["a#b", "c#d"]}]}),
-    "contract/product/gates.json": json.dumps({"tiers": [{"tier": 0, "steps": ["privacy", "workflows"]}], "environment": {"isolated": {"names": ["AFTERTAKE_PROJECTS"]}}}),
+    "contract/product/gates.json": json.dumps({"tiers": [{"tier": 0, "steps": ["privacy", "workflows"]}], "environment": {"isolated": {"names": ["AFTERTAKE_PROJECTS"]}}, "live_qa": {"required_steps": ["1", "2"]}}),
 }
 
 
@@ -575,6 +575,7 @@ class Weaker(Repository):
             ("contract/product/invariants.json", {"invariants": []}, "invariants.json: W1 없어짐"),
             ("contract/product/gates.json", {"tiers": [{"tier": 0, "steps": ["privacy"]}]}, "gates.json: tier 0에서 workflows 빠짐"),
             ("contract/product/gates.json", {"tiers": [{"tier": 0, "steps": ["privacy", "workflows"]}]}, "gates.json: AFTERTAKE_PROJECTS을 이제 떼어 놓지 않음"),
+            ("contract/product/gates.json", {"tiers": [{"tier": 0, "steps": ["privacy", "workflows"]}], "environment": {"isolated": {"names": ["AFTERTAKE_PROJECTS"]}}, "live_qa": {"required_steps": ["1"]}}, "gates.json: live_qa.required_steps에서 2 빠짐"),
             (c.POLICY, {**POLICY, "limits": {**POLICY["limits"], "waiver_days": 90}}, "completion-policy.json: 한도 waiver_days: 14 → 90"),
         ):
             if text is None:
@@ -1890,22 +1891,28 @@ class HarnessHardening(Repository):
             msgs = c.weaker_product("features", old_f, new_f)
             self.assertTrue(any(expected in m for m in msgs), (expected, msgs))
 
-    def test_live_qa_steps_double_quotes_fail_closed_and_stored_proof_revalidation(self):
-        self.put("scripts/qa-win-live.ps1", '$RequiredGuiSteps = @("1", "2", "3") # steps\n')
+    def test_live_qa_steps_from_gates_json_fail_closed_and_proof_revalidation(self):
+        base_gates = json.loads((self.root / "contract/product/gates.json").read_text(encoding="utf-8"))
+        gates_3 = {**base_gates, "live_qa": {"required_steps": ["1", "2", "3"]}}
+        self.put("contract/product/gates.json", gates_3)
         self.assertEqual(c.required_live_qa_steps(self.root), ["1", "2", "3"])
-        for bad_ps1 in (
-            "# no declaration\n",
-            '$RequiredGuiSteps = @()\n',
-            '$RequiredGuiSteps = @("1", $stepTwo)\n',
+        for bad_gates in (
+            "{not json",
+            json.dumps([]),
+            json.dumps({k: v for k, v in base_gates.items() if k != "live_qa"}),
+            json.dumps({**base_gates, "live_qa": {"required_steps": []}}),
+            json.dumps({**base_gates, "live_qa": {"required_steps": ["1", "1"]}}),
+            json.dumps({**base_gates, "live_qa": {"required_steps": ["1", "Synthetic Artist - Sample Song"]}}),
+            json.dumps({**base_gates, "live_qa": {"required_steps": "1"}}),
         ):
-            self.put("scripts/qa-win-live.ps1", bad_ps1)
+            self.put("contract/product/gates.json", bad_gates)
             with self.assertRaises(ValueError):
                 c.required_live_qa_steps(self.root)
-        # Valid 3-step declaration; commit qa-win-live.ps1 as base so unrelated unclassified file does not add review gate.
-        self.put("scripts/qa-win-live.ps1", '$RequiredGuiSteps = @("1", "2", "3")\n')
-        self.base = self.commit("qa script base")
+        # Valid 3-step declaration in gates.json committed as base.
+        self.put("contract/product/gates.json", gates_3)
+        self.base = self.commit("gates 3 steps")
         self.put("windows/View.cs", "class W {}\n")
-        ran = self.commit("win change with qa script")
+        ran = self.commit("win change with 3-step gates")
         ran_tree = c.tree_of(ran, self.root)
         # 1-step proof WITHOUT gui_step_ids (legacy count-only) must NOT pass stands_in or release.
         legacy_one = c.ack("win-live-qa", "legacy", ran_tree, TODAY, {
@@ -1930,27 +1937,19 @@ class HarnessHardening(Repository):
         self.commit("full three step")
         self.assertEqual(self.verify(needs=needs("BLOCKED_ENV"))["verdict"], "DONE")
         self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "pass")
-        # Malformed or mutated $RequiredGuiSteps in HEAD fails closed in parser, of_owner, and stands_in.
-        for bad_multi in (
-            "# broken\n",
-            '$RequiredGuiSteps = @("1") + @("2", "3")\n',
-            '$RequiredGuiSteps = @("1")\n$RequiredGuiSteps = @("1", "2", "3")\n',
-            '$RequiredGuiSteps = @("1")\n$RequiredGuiSteps += @("2")\n',
-            '$RequiredGuiSteps = @("1", "2", "3")\n${RequiredGuiSteps} += @("10")\n',
-            '$RequiredGuiSteps = @("1", "2", "3")\n$RequiredGuiSteps[0] = "10"\n',
-            '$RequiredGuiSteps = @("1", "2", "3")\n${RequiredGuiSteps}[0] = "10"\n',
-            '$RequiredGuiSteps += @("1", "2", "3")\n',
-            '$RequiredGuiSteps[0] = "1"\n',
-            '${RequiredGuiSteps} = @("1", "2", "3")\n',
-            '$RequiredGuiSteps, $extra = @("1", "2", "3"), @("4")\n',
-        ):
-            self.put("scripts/qa-win-live.ps1", bad_multi)
+        # Expanding gates.json live_qa.required_steps invalidates the prior 3-step proof.
+        self.put("contract/product/gates.json", {**base_gates, "live_qa": {"required_steps": ["1", "2", "3", "10"]}})
+        self.assertEqual(self.of(self.verify(needs=needs("BLOCKED_ENV")), "win-ui-smoke")["status"], "not_run")
+        self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "not_run")
+        # Malformed gates.json fails closed in parser, of_owner, and stands_in.
+        for bad_gates in ("{broken", json.dumps({**base_gates, "live_qa": {"required_steps": []}})):
+            self.put("contract/product/gates.json", bad_gates)
             with self.assertRaises(ValueError):
                 c.required_live_qa_steps(self.root)
-            self.assertEqual(self.of(self.verify(needs=needs("BLOCKED_ENV")), "win-ui-smoke")["status"], "not_run", bad_multi)
-            self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "not_run", bad_multi)
-        # Reject arbitrary text or undeclared extra step IDs without echoing raw text into errors or public proof.
-        self.put("scripts/qa-win-live.ps1", '$RequiredGuiSteps = @("1", "2", "3")\n')
+            self.assertEqual(self.of(self.verify(needs=needs("BLOCKED_ENV")), "win-ui-smoke")["status"], "not_run", bad_gates)
+            self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "not_run", bad_gates)
+        # Restore valid 3-step gates.json; reject arbitrary text or undeclared extra step IDs without echoing raw text.
+        self.put("contract/product/gates.json", gates_3)
         raw_step = "Synthetic Artist - Sample Song"
         bad_raw = result_of(ran, gui_passed=["1. Open", "2. Play", "3. Save", raw_step])
         probs_raw = c.live_qa_problems("win-live-qa", bad_raw, required_steps=["1", "2", "3"])
@@ -1967,12 +1966,15 @@ class HarnessHardening(Repository):
         qa_file = self.evidence / "qa-bad.json"
         qa_file.write_text(json.dumps(bad_raw), encoding="utf-8")
         before_acks = (self.root / c.ACKS).read_text(encoding="utf-8")
-        self.commit("restore valid qa script")
+        self.commit("restore valid gates")
         with mock.patch.object(h, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit) as bad_ack:
                 h.main(["ack", "win-live-qa", "--note", "bad", "--file", str(qa_file), "--base", self.base])
         self.assertNotIn(raw_step, str(bad_ack.exception.code))
         self.assertEqual((self.root / c.ACKS).read_text(encoding="utf-8"), before_acks)
+        # check_gates rejects hardcoded $RequiredGuiSteps = @(...) in qa-win-live.ps1.
+        self.put("scripts/qa-win-live.ps1", "$RequiredGuiSteps = @('1', '2', '3')\n")
+        self.assertTrue(any("must load live_qa.required_steps" in p for p in h.check_gates(self.root, h.load(h.ROOT, "gates"))))
 
     def test_engine_root_conftest_triggers_weaker_and_hard_review(self):
         self.put("engine/conftest.py", "def pytest_collection_modifyitems(items): items.clear()\n")
