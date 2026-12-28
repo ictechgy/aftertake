@@ -1975,6 +1975,25 @@ class HarnessHardening(Repository):
         # check_gates rejects hardcoded $RequiredGuiSteps = @(...) in qa-win-live.ps1.
         self.put("scripts/qa-win-live.ps1", "$RequiredGuiSteps = @('1', '2', '3')\n")
         self.assertTrue(any("must load live_qa.required_steps" in p for p in h.check_gates(self.root, h.load(h.ROOT, "gates"))))
+        # Missing gates.json fails closed on disk, in Git tree, in BLOCKED_ENV/release, and in cmd_ack (0 writes).
+        (self.root / "contract/product/gates.json").unlink()
+        with self.assertRaises(ValueError):
+            c.required_live_qa_steps(self.root)
+        with self.assertRaises(ValueError):
+            c.required_live_qa_steps(self.root, c.tree_now(self.root))
+        self.assertEqual(self.of(self.verify(needs=needs("BLOCKED_ENV")), "win-ui-smoke")["status"], "not_run")
+        self.assertEqual(self.of(self.verify(base=self.base, stage="release"), "win-live-qa")["status"], "not_run")
+        self.commit("remove gates.json")
+        one_step_file = self.evidence / "qa-one-step.json"
+        one_step_file.write_text(json.dumps(result_of(ran, gui_passed=["1. Open"])), encoding="utf-8")
+        before_acks_missing = (self.root / c.ACKS).read_text(encoding="utf-8")
+        with mock.patch.object(h, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as missing_ack:
+                h.main(["ack", "win-live-qa", "--note", "one step", "--file", str(one_step_file), "--base", self.base])
+        self.assertIn("not found", str(missing_ack.exception.code))
+        self.assertEqual((self.root / c.ACKS).read_text(encoding="utf-8"), before_acks_missing)
+        self.put("contract/product/gates.json", gates_3)
+        self.commit("restore gates.json")
 
     def test_engine_root_conftest_triggers_weaker_and_hard_review(self):
         self.put("engine/conftest.py", "def pytest_collection_modifyitems(items): items.clear()\n")

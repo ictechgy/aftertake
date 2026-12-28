@@ -890,7 +890,7 @@ def check_sheets_and_dialogs(root: Path, parity_cfg: dict) -> Problems:
     return found
 
 
-def live_qa_required_steps(root: Path) -> Optional[list[str]]:
+def live_qa_required_steps(root: Path) -> list[str]:
     """Read live_qa.required_steps from contract/product/gates.json via completion.required_live_qa_steps."""
     return completion.required_live_qa_steps(root)
 

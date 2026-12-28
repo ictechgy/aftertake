@@ -1424,17 +1424,17 @@ def live_qa_problems(gate: str, result: object, required_steps: Iterable[str] = 
     return found
 
 
-def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> Optional[list[str]]:
-    """Read live_qa.required_steps from contract/product/gates.json (None only when gates.json is absent)."""
+def required_live_qa_steps(root: Path, tree: Optional[str] = None) -> list[str]:
+    """Read live_qa.required_steps from contract/product/gates.json (fail closed when missing or invalid)."""
     rel = f"{PRODUCT}gates.json"
     if tree is not None:
         text = text_at(tree, rel, root)
         if text is None:
-            return None
+            raise ValueError(f"{rel}: not found")
     else:
         path = root / rel
         if not path.is_file():
-            return None
+            raise ValueError(f"{rel}: not found")
         text = path.read_text(encoding="utf-8")
     try:
         data = json.loads(text)
