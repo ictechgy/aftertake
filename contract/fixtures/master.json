@@ -84,9 +84,9 @@
     "ceiling": -1.0,
     "master_i": -18.3,
     "master_tp": -1.0,
-    "worst_tp": 0.31,
-    "over_ceiling_count": 1,
-    "overs_samples": 14
+    "worst_tp": 0.72,
+    "over_ceiling_count": 2,
+    "overs_samples": 48
   },
   "song_pass": {
     "filters": [
@@ -103,19 +103,19 @@
       "tp": -3.5,
       "lra": 6.2
     },
-    "gain_db": 2.45,
+    "gain_db": 2.4,
     "after": {
       "i": -18.3,
       "tp": -1.0,
       "lra": 6.1
     },
-    "stopped_by_peak": true,
+    "stopped_by_peak": false,
     "mode": "true_peak_limit",
-    "effective_mode": "gain",
+    "effective_mode": "true_peak_limit",
     "target_met": false,
     "lra_before": 6.2,
     "lra_after": 6.1,
-    "max_gr_db": 0.0,
+    "max_gr_db": 1.4,
     "max_gr_time_s": 43.12,
     "gr_peaks": [
       {

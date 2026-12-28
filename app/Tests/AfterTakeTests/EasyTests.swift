@@ -464,7 +464,7 @@ final class EasyTests: ProjectTestCase {
         XCTAssertEqual(model.status, "50ms 이하 구간은 선택만 했어요. 마커로 만들려면 M을 누르세요")
     }
 
-    func testLoudnessMatchUpdatesWhenTogglingLoopPadding() throws {
+    func testLoudnessMatchStaysStableWhenTogglingLoopPadding() throws {
         let d = try makeProject("easy-pad-gains")
         let fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
         // Original: 0.2 inside 0.4...0.6, 0.8 outside
@@ -496,12 +496,18 @@ final class EasyTests: ProjectTestCase {
         model.open(d)
         model.selectMark("m1")
         wait { model.loadedSlots.contains(0) && model.loadedSlots.contains(1) }
+        XCTAssertEqual(model.loopRange, 0.0...1.0)
         let paddedGain = model.appliedGains[1]
         XCTAssertGreaterThan(paddedGain, 1.5)
 
+        // Turning short-loop padding off narrows the playback loop to the marker span,
+        // while loudness matching keeps its fixed 3 s (clamped to song) reference window
+        // so a short edit does not jump the comparison gain.
         model.toggleLoopPadding()
-        XCTAssertEqual(model.appliedGains[1], 0.5, accuracy: 0.02)
-        XCTAssertNotEqual(paddedGain, model.appliedGains[1])
+        let unpaddedLoop = try XCTUnwrap(model.loopRange)
+        XCTAssertEqual(unpaddedLoop.lowerBound, 0.4, accuracy: 0.001)
+        XCTAssertEqual(unpaddedLoop.upperBound, 0.6, accuracy: 0.001)
+        XCTAssertEqual(model.appliedGains[1], paddedGain, accuracy: 0.001)
         model.stop()
     }
 
