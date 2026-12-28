@@ -15436,6 +15436,28 @@
         }
       }
     },
+    "누락 트랙 MIDI 녹음 폐기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard Missing-Track MIDI"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "対象トラック不明の MIDI 録音を破棄"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃缺少音轨的 MIDI 录音"
+          }
+        }
+      }
+    },
     "누르면 아래에서 이 구간을 고쳐요. 오른쪽 끝을 끌면 길이가 바뀌어요": {
       "localizations": {
         "en": {
@@ -16548,6 +16570,34 @@
         }
       }
     },
+    "대기 중인 MIDI 녹음 %lld건 중 %lld건의 대상 트랙이 없어졌어요. 누락된 녹음을 건반 트랙으로 옮겨 반영하거나 폐기하고, 필요하면 복구 사본을 저장하세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The target track is missing for %2$lld of %1$lld pending MIDI recording(s). Move the missing ones to Keys to apply, discard them, or save a recovery copy."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待機中の MIDI 録音 %1$lld 件中 %2$lld 件の対象トラックが見つかりません。不明な録音を鍵盤トラックに移して反映するか破棄し、必要なら復旧用コピーを保存してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "대기 중인 MIDI 녹음 %1$lld건 중 %2$lld건의 대상 트랙이 없어졌어요. 누락된 녹음을 건반 트랙으로 옮겨 반영하거나 폐기하고, 필요하면 복구 사본을 저장하세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld 条待处理的 MIDI 录音中有 %2$lld 条缺少目标音轨。请将缺少音轨的录音移至键盘轨并应用或丢弃，必要时保存恢复副本。"
+          }
+        }
+      }
+    },
     "대기 중인 MIDI 녹음 %lld건은 복구 사본에 함께 저장되지만, 실패한 오디오 녹음은 복구 가능한 오디오 파일이 없어 문서 사본에 포함되지 않아요.": {
       "localizations": {
         "en": {
@@ -16610,6 +16660,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "有 %lld 条待处理的 MIDI 录音。请腾出片段空位或恢复已删除的音轨后重试，必要时保存恢复副本。"
+          }
+        }
+      }
+    },
+    "대기 중인 MIDI 녹음 모두 폐기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard All Pending MIDI"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待機中の MIDI 録音をすべて破棄"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃全部待处理的 MIDI 录音"
           }
         }
       }

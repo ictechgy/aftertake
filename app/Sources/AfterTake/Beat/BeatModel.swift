@@ -293,6 +293,7 @@ final class BeatModel: ObservableObject {
             if targets.contains(pendingMIDIRecordings[i].clip.id),
                !isMIDIRow(pendingMIDIRecordings[i].clip.track_id) {
                 pendingMIDIRecordings[i].clip.track_id = "keys"
+                pendingMIDIRecordings[i].mode = .overdub
                 changed = true
             }
         }

@@ -491,7 +491,7 @@ extension BeatModel {
     func beginMIDITake(row: String, startBar: Int, limitBars: Int, looping: Bool, stepFrames: Double) {
         midiRecordWhenReady = false
         if !pendingMIDIRecordings.isEmpty, !retryPendingMIDIRecordings() { return }
-        guard isMIDIRow(row), startBar >= 0, limitBars > 0, stepFrames.isFinite, stepFrames > 0 else { return }
+        guard isMIDIRow(row), startBar >= 0, startBar <= BeatDocument.maxMIDIStartBar, limitBars > 0, stepFrames.isFinite, stepFrames > 0 else { return }
         var take = BeatMIDITake(row: row, startBar: startBar, limitBars: min(64, limitBars), looping: looping,
                                stepFrames: stepFrames, quantize: midiQuantize, mode: midiRecordMode)
         take.pedals = midiLive.pedals

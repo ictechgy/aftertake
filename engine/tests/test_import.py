@@ -742,6 +742,53 @@ def test_force_rollback_does_not_snapshot_marks_or_candidates_via_bogus_audio_me
         monkeypatch.setattr(importer, "write_json", original_write)
 
 
+def test_import_on_volume_without_atomic_exclusive_publish(tmp_path, monkeypatch):
+    import errno
+    from aftertake_engine import _os, importer
+    from aftertake_engine.project import Project
+
+    if _os.IS_WINDOWS:
+        pytest.skip("POSIX atomic-exclusive unsupported test")
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    monkeypatch.setattr(_os.os, "link", lambda s, d: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "not supported")))
+    monkeypatch.setattr(_os, "_rename_excl_mac", lambda s, d: None)
+
+    src = tmp_path / "song.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), src, SR)
+
+    # Brand-new project succeeds and writes complete marks.json and candidates.json atomically.
+    fresh = import_song(src, slug="exfat-new")
+    assert read_json(fresh / "marks.json") == {"schema_version": 1, "marks": []}
+    assert read_json(fresh / "candidates.json") == {"schema_version": 1, "candidates": []}
+
+    # Existing --force project skips missing optional seeds (never leaving 0-byte files or .tmp files).
+    for name in ("marks.json", "candidates.json"):
+        (fresh / name).unlink()
+    reimported = import_song(src, slug="exfat-new", force=True)
+    for name in ("marks.json", "candidates.json"):
+        assert not (reimported / name).exists()
+        assert not list(reimported.glob(f".{name}.*.tmp"))
+    proj = Project(reimported)
+    assert proj.marks == []
+    assert proj.candidates == []
+
+    # Pre-existing marks.json is preserved untouched.
+    saved_marks = {"schema_version": 1, "marks": [{"id": "keep-exfat"}]}
+    importer.write_json(reimported / "marks.json", saved_marks)
+    import_song(src, slug="exfat-new", force=True)
+    assert read_json(reimported / "marks.json") == saved_marks
+    assert not (reimported / "candidates.json").exists()
+
+    # Symlink swapped at marks.json is still refused with ProjectError.
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"keep": true}\n', encoding="utf-8")
+    (reimported / "marks.json").unlink()
+    symlink(reimported / "marks.json", outside)
+    with pytest.raises(ProjectError, match="심볼릭 링크"):
+        import_song(src, slug="exfat-new", force=True)
+    assert outside.read_text(encoding="utf-8") == '{"keep": true}\n'
+
+
 def test_force_rollback_does_not_mask_original_error_when_app_write_lock_is_symlink(tmp_path, monkeypatch):
     from aftertake_engine import importer
 

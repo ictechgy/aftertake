@@ -97,6 +97,7 @@ extension AppModel {
                 ))
             }
             if !b.pendingMIDIRecordings.isEmpty {
+                let allPendingIDs = b.pendingMIDIRecordings.map(\.clip.id)
                 let missingIDs = b.missingTrackPendingMIDIIDs
                 if !missingIDs.isEmpty {
                     actions.append(AppError.Action(
@@ -105,11 +106,24 @@ extension AppModel {
                         kind: .rebindMissingPendingMIDIToKeys(missingIDs)
                     ))
                 }
-                actions.append(AppError.Action(
-                    label: String(localized: "대기 중인 MIDI 녹음 폐기"),
-                    primary: false,
-                    kind: .discardPendingMIDIRecordings(b.pendingMIDIRecordings.map(\.clip.id))
-                ))
+                if !missingIDs.isEmpty && missingIDs.count < allPendingIDs.count {
+                    actions.append(AppError.Action(
+                        label: String(localized: "누락 트랙 MIDI 녹음 폐기"),
+                        primary: false,
+                        kind: .discardPendingMIDIRecordings(missingIDs)
+                    ))
+                    actions.append(AppError.Action(
+                        label: String(localized: "대기 중인 MIDI 녹음 모두 폐기"),
+                        primary: false,
+                        kind: .discardPendingMIDIRecordings(allPendingIDs)
+                    ))
+                } else {
+                    actions.append(AppError.Action(
+                        label: String(localized: "대기 중인 MIDI 녹음 폐기"),
+                        primary: false,
+                        kind: .discardPendingMIDIRecordings(allPendingIDs)
+                    ))
+                }
             }
             if b.audioRecordingCommitFailed && !b.pendingMIDIRecordings.isEmpty {
                 presentError(
@@ -124,9 +138,14 @@ extension AppModel {
                     actions: actions
                 )
             } else if !b.missingTrackPendingMIDIIDs.isEmpty {
+                let allCount = b.pendingMIDIRecordings.count
+                let missingCount = b.missingTrackPendingMIDIIDs.count
+                let summary = missingCount < allCount
+                    ? String(localized: "대기 중인 MIDI 녹음 \(allCount)건 중 \(missingCount)건의 대상 트랙이 없어졌어요. 누락된 녹음을 건반 트랙으로 옮겨 반영하거나 폐기하고, 필요하면 복구 사본을 저장하세요.")
+                    : String(localized: "대기 중인 MIDI 녹음 \(allCount)건의 대상 트랙이 없어졌어요. 건반 트랙으로 옮겨 반영하거나 폐기하고, 필요하면 복구 사본을 저장하세요.")
                 presentError(
                     title: String(localized: "MIDI 녹음을 아직 반영하지 못했어요"),
-                    summary: String(localized: "대기 중인 MIDI 녹음 \(b.pendingMIDIRecordings.count)건의 대상 트랙이 없어졌어요. 건반 트랙으로 옮겨 반영하거나 폐기하고, 필요하면 복구 사본을 저장하세요."),
+                    summary: summary,
                     actions: actions
                 )
             } else {

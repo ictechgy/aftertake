@@ -3331,4 +3331,16 @@ T: dict[str, tuple[str, str, str]] = {
         'Couldn’t save audio recording',
         'オーディオ録音を保存できませんでした',
         '无法保存音频录音'),
+    '누락 트랙 MIDI 녹음 폐기': (
+        'Discard Missing-Track MIDI',
+        '対象トラック不明の MIDI 録音を破棄',
+        '丢弃缺少音轨的 MIDI 录音'),
+    '대기 중인 MIDI 녹음 %lld건 중 %lld건의 대상 트랙이 없어졌어요. 누락된 녹음을 건반 트랙으로 옮겨 반영하거나 폐기하고, 필요하면 복구 사본을 저장하세요.': (
+        'The target track is missing for %2$lld of %1$lld pending MIDI recording(s). Move the missing ones to Keys to apply, discard them, or save a recovery copy.',
+        '待機中の MIDI 録音 %1$lld 件中 %2$lld 件の対象トラックが見つかりません。不明な録音を鍵盤トラックに移して反映するか破棄し、必要なら復旧用コピーを保存してください。',
+        '%1$lld 条待处理的 MIDI 录音中有 %2$lld 条缺少目标音轨。请将缺少音轨的录音移至键盘轨并应用或丢弃，必要时保存恢复副本。'),
+    '대기 중인 MIDI 녹음 모두 폐기': (
+        'Discard All Pending MIDI',
+        '待機中の MIDI 録音をすべて破棄',
+        '丢弃全部待处理的 MIDI 录音'),
 }

@@ -37,6 +37,10 @@ class LinkRefused(OSError):
     """A path that is a link (symlink, junction) or not a regular file, where only a plain file is accepted."""
 
 
+class AtomicExclusiveUnsupported(OSError):
+    """The filesystem supports neither hard links nor atomic non-replacing rename."""
+
+
 # -- folders ----------------------------------------------------------------------------------------
 def _where(platform, env, home) -> tuple[str, dict, Path]:
     return (sys.platform if platform is None else platform, os.environ if env is None else env,
@@ -304,39 +308,11 @@ def _rename_excl_mac(src, dst) -> bool | None:
     raise OSError(err, os.strerror(err), str(dst))
 
 
-def _create_exclusive_from_file(src, dst) -> bool:
-    """Fallback for POSIX volumes without hard links or RENAME_EXCL (e.g. exFAT/FAT32).
-    Never overwrites or unlinks dst on error."""
-    payload = Path(src).read_bytes()
-    flags = (os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_CLOEXEC", 0)
-             | getattr(os, "O_NOFOLLOW", 0))
-    try:
-        fd = os.open(dst, flags, 0o644)
-    except FileExistsError:
-        if is_link(dst):
-            raise LinkRefused(errno.ELOOP, "link", str(dst)) from None
-        return False
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise LinkRefused(errno.ELOOP, "link", str(dst)) from exc
-        raise
-    try:
-        f = os.fdopen(fd, "wb")
-    except BaseException:
-        os.close(fd)
-        raise
-    with f:
-        f.write(payload)
-    try:
-        unlink(src)
-    except OSError:
-        pass
-    return True
-
-
 def publish_exclusive(src, dst, *, tries: int = 40, wait: float = 0.05) -> bool:
     """Atomically publish a completed file `src` to `dst` only if `dst` does not exist.
-    Never overwrites or removes `dst`, and refuses links (including dangling symlinks)."""
+    Never overwrites or removes `dst`, and refuses links (including dangling symlinks).
+    Raises AtomicExclusiveUnsupported on POSIX filesystems that lack both hard links and
+    atomic non-replacing rename."""
     if is_link(dst):
         raise LinkRefused(errno.ELOOP, "link", str(dst))
     if IS_WINDOWS:
@@ -370,7 +346,9 @@ def publish_exclusive(src, dst, *, tries: int = 40, wait: float = 0.05) -> bool:
             res = _rename_excl_mac(src, dst)
             if res is not None:
                 return res
-        return _create_exclusive_from_file(src, dst)
+        raise AtomicExclusiveUnsupported(
+            exc.errno, exc.strerror or "atomic exclusive publish unsupported", str(dst)
+        ) from exc
     try:
         unlink(src)
     except OSError:

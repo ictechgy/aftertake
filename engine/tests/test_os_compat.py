@@ -551,24 +551,27 @@ def test_publish_exclusive_posix_fallbacks_when_link_unsupported(tmp_path, monke
             _os.publish_exclusive(s2, link)
         assert target.read_bytes() == b"keep"
 
-    # Simulate filesystem where both os.link and renameatx_np(RENAME_EXCL) are unsupported (e.g. exFAT).
+    # Simulate filesystem where both os.link and renameatx_np(RENAME_EXCL) are unsupported (e.g. exFAT):
+    # publish_exclusive refuses cleanly without creating a 0-byte file, while links still raise LinkRefused.
     monkeypatch.setattr(_os, "_rename_excl_mac", lambda s, d: None)
     f1 = tmp_path / "fb1.tmp"
     fd1 = tmp_path / "fb1.json"
-    f1.write_bytes(b'{"via": "o_excl"}\n')
-    assert _os.publish_exclusive(f1, fd1) is True
-    assert not f1.exists()
-    assert fd1.read_bytes() == b'{"via": "o_excl"}\n'
+    f1.write_bytes(b'{"via": "none"}\n')
+    with pytest.raises(_os.AtomicExclusiveUnsupported):
+        _os.publish_exclusive(f1, fd1)
+    assert not fd1.exists()
+    assert f1.exists()
 
-    f2 = tmp_path / "fb2.tmp"
-    f2.write_bytes(b'{"overwrite": true}\n')
-    assert _os.publish_exclusive(f2, fd1) is False
-    assert fd1.read_bytes() == b'{"via": "o_excl"}\n'
+    existing = tmp_path / "existing.json"
+    existing.write_bytes(b'{"keep": true}\n')
+    with pytest.raises(_os.AtomicExclusiveUnsupported):
+        _os.publish_exclusive(f1, existing)
+    assert existing.read_bytes() == b'{"keep": true}\n'
 
     with pytest.raises(_os.LinkRefused):
-        _os.publish_exclusive(f2, link)
+        _os.publish_exclusive(f1, link)
     with pytest.raises(_os.LinkRefused):
-        _os.publish_exclusive(f2, dangling)
+        _os.publish_exclusive(f1, dangling)
     assert target.read_bytes() == b"keep"
     assert not (tmp_path / "missing-target.json").exists()
 

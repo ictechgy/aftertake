@@ -503,6 +503,8 @@ def _create_json_exclusive(path: Path, data) -> bool:
         _os.publish_mode(tmp)
         try:
             return _os.publish_exclusive(tmp, path)
+        except _os.AtomicExclusiveUnsupported:
+            return False
         except _os.LinkRefused as exc:
             raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=path)) from exc
     finally:
@@ -529,7 +531,7 @@ def _import_destination(dst: Path, force: bool, target: Path, with_stems: bool, 
         # Separate from .engine.lock, which stems and MIDI acquire themselves.
         with file_lock(dst / ".import.lock"):
             if created_dir:
-                yield None
+                yield None, True
                 return
             for check_p in (target, dst / "project.json", dst / "lyrics.json", dst / "suno-alignment.json",
                             dst / "marks.json", dst / "candidates.json", dst / "candidates"):
@@ -559,7 +561,7 @@ def _import_destination(dst: Path, force: bool, target: Path, with_stems: bool, 
                 paths.append(dst / "melody.json")
             paths.extend([dst / "stems.json", dst / "project.json"])
             with _rollback_on_failure(dst, paths):
-                yield old_audio_sha
+                yield old_audio_sha, False
     except BaseException:
         if created_dir:
             shutil.rmtree(dst, ignore_errors=True)
@@ -624,7 +626,7 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
         if check_p.is_symlink():
             raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=check_p))
 
-    with _import_destination(dst, force, target, bool(stem_files), bool(midis)) as old_audio_sha:
+    with _import_destination(dst, force, target, bool(stem_files), bool(midis)) as (old_audio_sha, created_dir):
         fd, tmp_audio = tempfile.mkstemp(prefix=".audio.", suffix=".part", dir=dst)
         os.close(fd)
         try:
@@ -662,6 +664,11 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
                 log(f"가사: {len(lines)}줄, 단어 {n}개 (추정 {est}개, 출처 {lyrics['source']})")
 
         write_json(dst / "lyrics.json", lyrics)
+        if created_dir:
+            # Brand-new project directory: atomic temp+replace works on every volume (including exFAT)
+            # and failure removes the entire newly created directory.
+            write_json(dst / "marks.json", {"schema_version": SCHEMA_VERSION, "marks": []})
+            write_json(dst / "candidates.json", {"schema_version": SCHEMA_VERSION, "candidates": []})
         write_json(dst / "project.json", {
             "schema_version": SCHEMA_VERSION, "title": song.title, "slug": dst.name, "audio": target.name,
             "sample_rate": sr, "channels": ch, "duration": round(duration, 4), "audio_sha256": new_audio_sha,
@@ -692,15 +699,16 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
         if midis:
             from . import melody
             melody.import_midi(Project(dst), midis, log=log, skipped=skipped)
-        for name in ("marks.json", "candidates.json"):
-            if _os.is_link(dst / name):
-                raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=dst / name))
-        for name, lock_name, empty in (
-            ("marks.json", ".app-write.lock", {"schema_version": SCHEMA_VERSION, "marks": []}),
-            ("candidates.json", ".engine.lock", {"schema_version": SCHEMA_VERSION, "candidates": []}),
-        ):
-            with file_lock(dst / lock_name):
-                _create_json_exclusive(dst / name, empty)
+        if not created_dir:
+            for name in ("marks.json", "candidates.json"):
+                if _os.is_link(dst / name):
+                    raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=dst / name))
+            for name, lock_name, empty in (
+                ("marks.json", ".app-write.lock", {"schema_version": SCHEMA_VERSION, "marks": []}),
+                ("candidates.json", ".engine.lock", {"schema_version": SCHEMA_VERSION, "candidates": []}),
+            ):
+                with file_lock(dst / lock_name):
+                    _create_json_exclusive(dst / name, empty)
         log(f"프로젝트: {dst}")
     return dst
 

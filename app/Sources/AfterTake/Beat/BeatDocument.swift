@@ -89,7 +89,7 @@ struct BeatDocument: Codable, Equatable {
     static let maxTracks = 24
     static let maxInstruments = 16
     static let maxClips = 128
-    static let maxMIDIStartBar = maxSections * maxSectionBars
+    static let maxMIDIStartBar = maxSections * maxSectionBars + Int(maxAudioBars)
 
     var totalBars: Int { sections.reduce(0) { $0 + $1.bars } }
 
