@@ -453,10 +453,6 @@ def validate_lyrics_json(data: object, *, require_non_empty: bool = True) -> dic
     return {"schema_version": SCHEMA_VERSION, "source": source, "lines": clean_lines}
 
 
-def suno_words_to_lines(text: str, duration: float) -> dict:
-    """Convert Suno lyric alignment JSON or `start end word` lines into a `lyrics.json` v1 document."""
-    from .project import SCHEMA_VERSION
-
 def _suno_words_to_lines_detail(text: str, duration: float) -> tuple[dict, str]:
     """Convert Suno alignment input into `(lyrics_doc, canonical_suno_json)`."""
     from .project import SCHEMA_VERSION
@@ -651,20 +647,30 @@ def _parse_lyrics_file_detail(path: Path, duration: float, *, max_bytes: int = M
 
     if suffix in (".txt", ".md"):
         if suffix == ".md":
-            from .songfile import _strip_fences
+            from .songfile import _FENCE_RE, _lyrics_section
 
-            if _strip_fences(text).startswith("---"):
+            norm_md = unicodedata.normalize("NFC", text).lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+            trimmed_md = norm_md.strip()
+            has_front_matter = bool(re.match(r"^---[ \t]*(?:\n|$)", trimmed_md))
+            if not has_front_matter and trimmed_md.startswith("```"):
+                m_fence = _FENCE_RE.match(trimmed_md)
+                if m_fence and re.match(r"^---[ \t]*(?:\n|$)", m_fence.group(1).lstrip()):
+                    has_front_matter = True
+            if has_front_matter:
                 try:
                     song = parse_song(text)
                 except SongFormatError as exc:
                     raise LyricsError(tr("Markdown 앞머리(---) 형식이 올바르지 않아요: {path}", path=path)) from exc
             else:
-                normalized_md = unicodedata.normalize("NFC", text).lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
-                sec_body = _lyrics_section(normalized_md)
+                sec_body = _lyrics_section(norm_md)
                 if sec_body:
                     song = Song("", sec_body)
                 else:
-                    body_lines = [ln for ln in normalized_md.splitlines() if not re.match(r"^\s*#{1,6}\s+", ln)]
+                    body_lines = [
+                        ln for ln in norm_md.splitlines()
+                        if not re.match(r"^\s*#{1,6}\s+", ln)
+                        and not re.match(r"^\s*(?:---+|\*\*\*+|___+)\s*$", ln)
+                    ]
                     song = Song("", "\n".join(body_lines))
         else:
             song = Song("", text)

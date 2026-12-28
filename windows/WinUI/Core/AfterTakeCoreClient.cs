@@ -53,7 +53,7 @@ public sealed class CoreException : Exception
     public bool IsUnsavedMarks => Code == "io" && Message.Contains("marks.json", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>A project export was refused because an unresolved marks.json conflict draft exists.</summary>
-    public bool IsMarksConflict => IsUnsavedMarks && Message.Contains("conflict", StringComparison.OrdinalIgnoreCase);
+    public bool IsMarksConflict => IsUnsavedMarks && Message.TrimEnd().EndsWith("marks.json conflict", StringComparison.OrdinalIgnoreCase);
 
     public CoreException(string code, string message) : base(message)
     {

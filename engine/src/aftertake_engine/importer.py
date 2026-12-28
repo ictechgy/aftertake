@@ -235,6 +235,7 @@ MAX_ZIP_BYTES = 4 * 1024**3
 MAX_ZIP_RATIO = 200
 MAX_ARCHIVE_FILES = 2048
 MAX_ARCHIVE_JSON_BYTES = 32 * 1024 * 1024
+ARCHIVE_CORE_JSON_LIMIT = 4 * 1024 * 1024
 MAX_SIBLING_META_BYTES = 1 * 1024 * 1024
 
 ARCHIVE_FORMAT = "aftertake-project-archive"
@@ -383,8 +384,33 @@ def _validate_step_hits(hits_obj: object) -> bool:
     return True
 
 
+def _read_bounded_bytes(path: Path, max_bytes: int) -> bytes:
+    """Read at most `max_bytes` from a regular file, failing on link, error, or oversize."""
+    if not _probe_checked(path, "file", required=True):
+        raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=path))
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(max_bytes + 1)
+    except OSError as exc:
+        raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=path)) from exc
+    if len(raw) > max_bytes:
+        raise ProjectError(tr("프로젝트 파일 안의 JSON이 너무 커요: {name}", name=path.name))
+    return raw
+
+
+def _serialize_bounded_json(doc: dict, name: str, limit: int) -> bytes:
+    """Serialize JSON with pretty indent when within `limit`, falling back to compact before failing."""
+    pretty = (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if len(pretty) <= limit:
+        return pretty
+    compact = (json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    if len(compact) <= limit:
+        return compact
+    raise ProjectError(tr("프로젝트 파일 안의 JSON이 너무 커요: {name}", name=name))
+
+
 def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
-    """Verify required BeatDocument contract fields (including nested hits/chords/clips)."""
+    """Verify required BeatDocument contract fields (including nested hits/chords/instruments/clips)."""
     from .project import json_int
 
     def _fail() -> None:
@@ -392,6 +418,24 @@ def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
 
     def _is_finite_num(v: object) -> bool:
         return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+    def _check_opt_num(obj: dict, field: str) -> None:
+        val = obj.get(field)
+        if val is not None and not _is_finite_num(val):
+            _fail()
+
+    def _check_nonnull_num(obj: dict, field: str) -> None:
+        if field in obj and not _is_finite_num(obj[field]):
+            _fail()
+
+    def _check_opt_str(obj: dict, field: str) -> None:
+        val = obj.get(field)
+        if val is not None and not isinstance(val, str):
+            _fail()
+
+    def _check_nonnull_str(obj: dict, field: str) -> None:
+        if field in obj and not isinstance(obj[field], str):
+            _fail()
 
     if json_int(doc.get("schema_version"), SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION:
         _fail()
@@ -406,12 +450,22 @@ def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
         _fail()
     if not isinstance(doc.get("humanize"), bool) or json_int(doc.get("seed"), -(2**63), 2**63 - 1) is None or not isinstance(doc.get("updated"), str):
         _fail()
+    _check_opt_num(doc, "room")
+    _check_opt_str(doc, "linked_song")
+    _check_opt_str(doc, "stems_weights_license")
+    mixer = doc.get("mixer")
+    if mixer is not None and (not isinstance(mixer, dict) or any(not isinstance(k, str) for k in mixer)):
+        _fail()
     for part_name in ("keys", "bass"):
         part = doc.get(part_name)
         if (not isinstance(part, dict)
                 or not isinstance(part.get("sound"), str)
                 or not isinstance(part.get("rhythm"), str)
                 or not _is_finite_num(part.get("gain_db"))):
+            _fail()
+        _check_opt_num(part, "pan")
+        _check_opt_num(part, "room_send")
+        if part.get("muted") is not None and not isinstance(part.get("muted"), bool):
             _fail()
     tracks = doc.get("tracks")
     if not isinstance(tracks, list):
@@ -422,14 +476,12 @@ def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
                 or not isinstance(trk.get("name"), str)
                 or not isinstance(trk.get("sound"), str)):
             _fail()
-        for num_k in ("gain_db", "pan", "pitch_semi", "room_send"):
-            nv = trk.get(num_k)
-            if nv is not None and not _is_finite_num(nv):
-                _fail()
-        for str_k in ("sample", "color"):
-            sv = trk.get(str_k)
-            if sv is not None and not isinstance(sv, str):
-                _fail()
+        _check_nonnull_num(trk, "gain_db")
+        _check_nonnull_num(trk, "pan")
+        _check_opt_num(trk, "pitch_semi")
+        _check_opt_num(trk, "room_send")
+        _check_opt_str(trk, "sample")
+        _check_opt_str(trk, "color")
     sections = doc.get("sections")
     if not isinstance(sections, list):
         _fail()
@@ -442,8 +494,7 @@ def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
             _fail()
         if any(ch is not None and not isinstance(ch, str) for ch in sec["chords"]):
             _fail()
-        mute = sec.get("mute")
-        if mute is not None and (not isinstance(mute, list) or any(not isinstance(m, str) for m in mute)):
+        if "mute" in sec and (not isinstance(sec["mute"], list) or any(not isinstance(m, str) for m in sec["mute"])):
             _fail()
         pat = sec.get("pattern")
         if not isinstance(pat, dict) or json_int(pat.get("bars"), 1) is None or not _validate_step_hits(pat.get("hits")):
@@ -457,11 +508,12 @@ def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
                         or not isinstance(fill.get("id"), str)
                         or json_int(fill.get("start_bar"), 0) is None):
                     _fail()
-                if fill.get("bars") is not None and json_int(fill.get("bars"), 1) is None:
+                _check_nonnull_str(fill, "name")
+                if "bars" in fill and json_int(fill["bars"], 1) is None:
                     _fail()
-                if fill.get("hits") is not None and not _validate_step_hits(fill.get("hits")):
+                if "hits" in fill and not _validate_step_hits(fill["hits"]):
                     _fail()
-                if fill.get("replace") is not None and not isinstance(fill.get("replace"), bool):
+                if "replace" in fill and not isinstance(fill["replace"], bool):
                     _fail()
     instruments = doc.get("instruments")
     if instruments is not None:
@@ -470,9 +522,16 @@ def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
         for inst in instruments:
             if not isinstance(inst, dict) or not isinstance(inst.get("id"), str):
                 _fail()
-            for sk in ("name", "sound"):
-                if inst.get(sk) is not None and not isinstance(inst.get(sk), str):
-                    _fail()
+            _check_nonnull_str(inst, "name")
+            _check_nonnull_str(inst, "sound")
+            _check_nonnull_num(inst, "gain_db")
+            _check_nonnull_num(inst, "pan")
+            _check_nonnull_num(inst, "room_send")
+            if inst.get("octave") is not None and json_int(inst.get("octave"), -(2**63), 2**63 - 1) is None:
+                _fail()
+            _check_opt_str(inst, "color")
+            if inst.get("muted") is not None and not isinstance(inst.get("muted"), bool):
+                _fail()
     clips = doc.get("clips")
     if clips is not None:
         if not isinstance(clips, list):
@@ -482,11 +541,17 @@ def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
                     or not isinstance(clip.get("id"), str)
                     or not isinstance(clip.get("track_id"), str)):
                 _fail()
-            for ik in ("start_bar", "bars", "loop_bars"):
-                if clip.get(ik) is not None and json_int(clip.get(ik), 0) is None:
-                    _fail()
-            notes = clip.get("notes")
-            if notes is not None:
+            _check_nonnull_str(clip, "name")
+            if "start_bar" in clip and json_int(clip["start_bar"], 0) is None:
+                _fail()
+            if "bars" in clip and json_int(clip["bars"], 1) is None:
+                _fail()
+            if clip.get("loop_bars") is not None and json_int(clip.get("loop_bars"), 0) is None:
+                _fail()
+            if clip.get("muted") is not None and not isinstance(clip.get("muted"), bool):
+                _fail()
+            if "notes" in clip:
+                notes = clip["notes"]
                 if not isinstance(notes, list):
                     _fail()
                 for note in notes:
@@ -496,8 +561,7 @@ def _validate_beat_archive_doc(doc: dict, archive: Path) -> None:
                             or not _is_finite_num(note.get("step"))
                             or not _is_finite_num(note.get("len"))):
                         _fail()
-                    if note.get("vel") is not None and not _is_finite_num(note.get("vel")):
-                        _fail()
+                    _check_nonnull_num(note, "vel")
 
 
 def _archive_replace_journal(root: Path, dir_name: str) -> Path:
@@ -526,6 +590,15 @@ def _recover_archive_replace_journal(root: Path, dir_name: str, log) -> None:
         raise ProjectError(tr("이전 프로젝트 교체 기록을 읽을 수 없어요({path}). 안전을 위해 가져오기를 멈췄어요.", path=journal))
     dst = safe_project_path(root, dir_name)
     bak = root / bak_name
+    dst_kind = _os.probe_path(dst)
+    bak_kind = _os.probe_path(bak)
+    if dst_kind not in ("dir", "missing") or bak_kind not in ("dir", "missing"):
+        raise ProjectError(tr(
+            "이전 프로젝트 교체가 완전히 끝나지 않았어요. 원본 백업({backup})과 교체 기록({journal})을 확인해 주세요.",
+            backup=bak, journal=journal,
+        ))
+    dst_present = dst_kind == "dir"
+    bak_present = bak_kind == "dir"
     pub_marker = dst / ".archive-publish-id"
 
     def _cleanup_bak() -> None:
@@ -541,8 +614,8 @@ def _recover_archive_replace_journal(root: Path, dir_name: str, log) -> None:
         with suppress(OSError):
             _os.unlink(journal)
 
-    if state == "cleanup_pending" and dst.exists():
-        if bak.exists():
+    if state == "cleanup_pending" and dst_present:
+        if bak_present:
             _cleanup_bak()
             return
         with suppress(OSError):
@@ -550,7 +623,7 @@ def _recover_archive_replace_journal(root: Path, dir_name: str, log) -> None:
         with suppress(OSError):
             _os.unlink(journal)
         return
-    if state == "replacing" and not dst.exists() and bak.exists():
+    if state == "replacing" and not dst_present and bak_present:
         try:
             _os.rename(bak, dst)
         except OSError as exc:
@@ -559,7 +632,7 @@ def _recover_archive_replace_journal(root: Path, dir_name: str, log) -> None:
         with suppress(OSError):
             _os.unlink(journal)
         return
-    if state == "replacing" and dst.exists() and bak.exists():
+    if state == "replacing" and dst_present and bak_present:
         matched_publish = False
         if isinstance(replace_id, str) and replace_id and _os.probe_path(pub_marker) == "file":
             with suppress(OSError, UnicodeDecodeError):
@@ -571,7 +644,7 @@ def _recover_archive_replace_journal(root: Path, dir_name: str, log) -> None:
             "이전 프로젝트 교체가 완전히 끝나지 않았어요. 원본 백업({backup})과 교체 기록({journal})을 확인해 주세요.",
             backup=bak, journal=journal,
         ))
-    if dst.exists() and not bak.exists():
+    if dst_present and not bak_present:
         with suppress(OSError):
             _os.unlink(pub_marker)
         with suppress(OSError):
@@ -615,7 +688,7 @@ def attach_lyrics(project: Project, lyrics_path: str | Path, *, log=print, repor
         doc, raw_suno_text = L._parse_lyrics_file_detail(src, duration)
     except L.LyricsError as exc:
         raise ProjectError(str(exc)) from exc
-    with project.lock():
+    with file_lock(project.root / ".import.lock"), project.lock():
         target = project.root / "lyrics.json"
         suno_path = project.root / "suno-alignment.json"
         for check_p in (target, suno_path):
@@ -625,7 +698,7 @@ def attach_lyrics(project: Project, lyrics_path: str | Path, *, log=print, repor
             write_json(target, doc)
             if raw_suno_text is not None:
                 _write_text_atomic(suno_path, raw_suno_text)
-            elif suno_path.exists():
+            elif _probe_checked(suno_path, "file"):
                 suno_path.unlink()
     line_count = len(doc["lines"])
     word_count = sum(len(ln["words"]) for ln in doc["lines"])
@@ -679,10 +752,12 @@ def export_project_archive(project: Project, out_path: str | Path, *, log=print)
               project.lock(),
               file_lock(root / ".app-write.lock")):
             proj_path = root / "project.json"
-            if not _probe_checked(proj_path, "file", required=True):
-                raise ProjectError(tr("프로젝트가 아니에요: {path}", path=root))
-            meta = _read_bounded_json(proj_path, MAX_ARCHIVE_JSON_BYTES)
-            if meta is None or ("schema_version" in meta and json_int(meta["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION):
+            raw_meta = _read_bounded_bytes(proj_path, ARCHIVE_CORE_JSON_LIMIT)
+            try:
+                meta = L._strict_json_loads(raw_meta.decode("utf-8-sig"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=proj_path)) from exc
+            if not isinstance(meta, dict) or ("schema_version" in meta and json_int(meta["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION):
                 raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=proj_path))
             kind = "beat" if meta.get("kind") == "beat" else "song"
             root_audio: str | None = None
@@ -707,19 +782,20 @@ def export_project_archive(project: Project, out_path: str | Path, *, log=print)
                 p = root / name
                 if not _probe_checked(p, "file") or not all(_os.portable_name(part) for part in PurePosixPath(name).parts):
                     continue
+                limit = ARCHIVE_CORE_JSON_LIMIT if name == "master.json" else MAX_ARCHIVE_JSON_BYTES
+                raw_doc = _read_bounded_bytes(p, limit)
                 if name == "suno-alignment.json":
                     try:
-                        with p.open("rb") as sf:
-                            raw_suno = sf.read(MAX_ARCHIVE_JSON_BYTES + 1)
-                        if len(raw_suno) > MAX_ARCHIVE_JSON_BYTES:
-                            raise ProjectError(tr("프로젝트 파일 안의 JSON이 너무 커요: {name}", name=name))
-                        L.suno_words(raw_suno.decode("utf-8-sig"))
-                    except (OSError, UnicodeDecodeError, L.LyricsError, ValueError) as exc:
+                        L.suno_words(raw_doc.decode("utf-8-sig"))
+                    except (UnicodeDecodeError, L.LyricsError, ValueError) as exc:
                         raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=p)) from exc
-                    memory_payloads[name] = raw_suno
+                    memory_payloads[name] = raw_doc
                     continue
-                jdoc = _read_bounded_json(p, MAX_ARCHIVE_JSON_BYTES)
-                if jdoc is None:
+                try:
+                    jdoc = L._strict_json_loads(raw_doc.decode("utf-8-sig"))
+                except (UnicodeDecodeError, ValueError) as exc:
+                    raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=p)) from exc
+                if not isinstance(jdoc, dict):
                     raise ProjectError(tr("프로젝트 파일을 읽지 못했어요: {path}", path=p))
                 if "schema_version" in jdoc and json_int(jdoc["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION:
                     raise ProjectError(tr("지원하지 않는 프로젝트 파일 버전이에요: {path}", path=p))
@@ -729,11 +805,14 @@ def export_project_archive(project: Project, out_path: str | Path, *, log=print)
                     mf = _is_single_portable_filename(jdoc.get("file"))
                     if mf and Path(mf).suffix.casefold() in AUDIO_EXTENSIONS and _probe_checked(root / mf, "file"):
                         master_wav = mf
-                if name == "stems.json":
+                if name == "stems.json" and "backup" in jdoc:
                     # stems/.backup is not exported, so strip its stale pointer from the archived stems.json.
-                    jdoc = dict(jdoc)
-                    jdoc.pop("backup", None)
-                memory_payloads[name] = (json.dumps(jdoc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                    jdoc_clean = dict(jdoc)
+                    jdoc_clean.pop("backup", None)
+                    memory_payloads[name] = _serialize_bounded_json(jdoc_clean, name, MAX_ARCHIVE_JSON_BYTES)
+                else:
+                    # Preserve original bytes so compact JSONs never balloon past import limits.
+                    memory_payloads[name] = raw_doc
 
             seen_rel: set[str] = {"project.json", ARCHIVE_MANIFEST}
             entries: list[tuple[str, Path | bytes]] = []
@@ -812,10 +891,12 @@ def export_project_archive(project: Project, out_path: str | Path, *, log=print)
                 if total_bytes > MAX_ZIP_BYTES:
                     raise ProjectError(tr("ZIP 압축 해제 크기가 너무 커요(최대 4 GiB): {path}", path=root))
 
-            exported_meta = json.loads(json.dumps(meta))
-            if isinstance(exported_meta.get("source"), dict) and "song_dir" in exported_meta["source"]:
+            if isinstance(meta.get("source"), dict) and "song_dir" in meta["source"] and meta["source"]["song_dir"] != "aftertake-archive":
+                exported_meta = json.loads(json.dumps(meta))
                 exported_meta["source"]["song_dir"] = "aftertake-archive"
-            meta_bytes = (json.dumps(exported_meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                meta_bytes = _serialize_bounded_json(exported_meta, "project.json", ARCHIVE_CORE_JSON_LIMIT)
+            else:
+                meta_bytes = raw_meta
             title = str(meta.get("title") or root.name)
             manifest = {
                 "schema_version": SCHEMA_VERSION,
@@ -826,7 +907,10 @@ def export_project_archive(project: Project, out_path: str | Path, *, log=print)
                 "created": now_iso(),
                 "files": len(entries) + 1,
             }
-            manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            manifest_bytes = _serialize_bounded_json(manifest, ARCHIVE_MANIFEST, ARCHIVE_CORE_JSON_LIMIT)
+            total_bytes += len(manifest_bytes) + len(meta_bytes)
+            if total_bytes > MAX_ZIP_BYTES:
+                raise ProjectError(tr("ZIP 압축 해제 크기가 너무 커요(최대 4 GiB): {path}", path=root))
 
         # Phase 2 (unlocked): stream binary/audio files into the temp ZIP without blocking app writes.
         fd, tmp_name = tempfile.mkstemp(prefix=f".{out.stem}.", suffix=".tmp.aftertake", dir=out.parent)
@@ -949,7 +1033,7 @@ def import_project_archive(archive_path: str | Path, *, slug: str | None = None,
             if ARCHIVE_MANIFEST not in file_infos or "project.json" not in file_infos:
                 raise ProjectError(tr("AfterTake 프로젝트 파일(.aftertake)이 아니에요: {path}", path=archive))
 
-            manifest = _read_archive_json(zf, file_infos[ARCHIVE_MANIFEST], max_bytes=4 * 1024 * 1024)
+            manifest = _read_archive_json(zf, file_infos[ARCHIVE_MANIFEST], max_bytes=ARCHIVE_CORE_JSON_LIMIT)
             if json_int(manifest.get("schema_version"), SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION:
                 raise ProjectError(tr("지원하지 않는 프로젝트 파일 버전이에요: {path}", path=archive))
             if manifest.get("format") != ARCHIVE_FORMAT:
@@ -958,7 +1042,7 @@ def import_project_archive(archive_path: str | Path, *, slug: str | None = None,
             if kind not in ("song", "beat"):
                 raise ProjectError(tr("AfterTake 프로젝트 파일(.aftertake)이 아니에요: {path}", path=archive))
 
-            meta = _read_archive_json(zf, file_infos["project.json"], max_bytes=4 * 1024 * 1024)
+            meta = _read_archive_json(zf, file_infos["project.json"], max_bytes=ARCHIVE_CORE_JSON_LIMIT)
             if "schema_version" in meta and json_int(meta["schema_version"], SCHEMA_VERSION, SCHEMA_VERSION) != SCHEMA_VERSION:
                 raise ProjectError(tr("지원하지 않는 프로젝트 파일 버전이에요: {path}", path=archive))
             meta_kind = "beat" if meta.get("kind") == "beat" else "song"
@@ -978,7 +1062,7 @@ def import_project_archive(archive_path: str | Path, *, slug: str | None = None,
                         or audio_name not in file_infos):
                     raise ProjectError(tr("프로젝트 파일에 원곡 오디오가 없어요: {path}", path=archive))
                 if "master.json" in file_infos:
-                    master_doc = _read_archive_json(zf, file_infos["master.json"], max_bytes=4 * 1024 * 1024)
+                    master_doc = _read_archive_json(zf, file_infos["master.json"], max_bytes=ARCHIVE_CORE_JSON_LIMIT)
                     mf = _is_single_portable_filename(master_doc.get("file"))
                     if mf and Path(mf).suffix.casefold() in AUDIO_EXTENSIONS:
                         master_name = mf
@@ -1032,7 +1116,10 @@ def import_project_archive(archive_path: str | Path, *, slug: str | None = None,
                 _recover_archive_replace_journal(root, dir_name, log)
                 if _os.is_link(dst) or _os.is_link(dst / "project.json"):
                     raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=dst))
-                if dst.exists():
+                dst_kind = _os.probe_path(dst)
+                if dst_kind not in ("dir", "missing"):
+                    raise ProjectError(tr("프로젝트가 아니에요: {path}", path=dst))
+                if dst_kind == "dir":
                     if not replace_existing:
                         raise ProjectError(dup_msg)
                     old_meta = _read_bounded_json(dst / "project.json", MAX_ARCHIVE_JSON_BYTES)
@@ -1090,7 +1177,10 @@ def import_project_archive(archive_path: str | Path, *, slug: str | None = None,
             _recover_archive_replace_journal(root, dir_name, log)
             if _os.is_link(dst) or _os.is_link(dst / "project.json"):
                 raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=dst))
-            if dst.exists():
+            dst_kind = _os.probe_path(dst)
+            if dst_kind not in ("dir", "missing"):
+                raise ProjectError(tr("프로젝트가 아니에요: {path}", path=dst))
+            if dst_kind == "dir":
                 if not replace_existing:
                     raise ProjectError(dup_msg)
                 old_meta = _read_bounded_json(dst / "project.json", MAX_ARCHIVE_JSON_BYTES)
@@ -1784,7 +1874,7 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
 
         write_json(dst / "lyrics.json", lyrics)
         suno_path = dst / "suno-alignment.json"
-        if suno_text is None and _os.probe_path(suno_path) == "file":
+        if suno_text is None and _probe_checked(suno_path, "file"):
             suno_path.unlink()
         if created_dir:
             # Brand-new project directory: atomic temp+replace works on every volume (including exFAT)
@@ -1850,7 +1940,7 @@ def retime_lyrics(project, suno_words: str, log=print) -> dict:
         raise ProjectError(str(e)) from None
     lyr_path = project.root / "lyrics.json"
     suno_path = project.root / "suno-alignment.json"
-    with project.lock():
+    with file_lock(project.root / ".import.lock"), project.lock():
         for check_p in (lyr_path, suno_path):
             if _os.is_link(check_p):
                 raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=check_p))
