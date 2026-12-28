@@ -7,6 +7,7 @@ intact, and imports the generated stem files (with optional lossless sample-lock
 """
 from __future__ import annotations
 
+import math
 import os
 import queue
 import re
@@ -617,11 +618,14 @@ def validate_runner(raw: dict, *, existing_ids: set[str] | None = None) -> dict:
         raise ProjectError(tr("상업 사용 여부(commercial_cleared)는 true 또는 false여야 해요."))
 
     timeout_raw = raw.get("timeout_seconds", DEFAULT_TIMEOUT)
-    if isinstance(timeout_raw, bool) or not isinstance(timeout_raw, (int, float)):
+    if (
+        isinstance(timeout_raw, bool)
+        or not isinstance(timeout_raw, (int, float))
+        or (isinstance(timeout_raw, float) and (not math.isfinite(timeout_raw) or not timeout_raw.is_integer()))
+        or not (MIN_TIMEOUT <= timeout_raw <= MAX_TIMEOUT)
+    ):
         raise ProjectError(tr("제한 시간은 {lo}~{hi}초 사이의 정수여야 해요.", lo=MIN_TIMEOUT, hi=MAX_TIMEOUT))
     timeout_seconds = int(timeout_raw)
-    if not (MIN_TIMEOUT <= timeout_seconds <= MAX_TIMEOUT):
-        raise ProjectError(tr("제한 시간은 {lo}~{hi}초 사이의 정수여야 해요.", lo=MIN_TIMEOUT, hi=MAX_TIMEOUT))
 
     return {
         "id": rid,
@@ -952,16 +956,33 @@ def run_custom_stem_runner(
     cancel_check: Callable[[], bool] | None = None,
 ) -> dict:
     """Execute a registered external stem runner cleanly and import its stems into `project`."""
-    from .stems_runner_install import assert_runner_not_blocked_by_switch, recover_interrupted_runner_switches
+    from .stems_runner_install import (
+        assert_runner_not_blocked_by_switch,
+        blocked_all_switch_statuses,
+        recover_interrupted_runner_switches,
+    )
 
     try:
         switch_statuses = recover_interrupted_runner_switches()
-    except OSError:
-        switch_statuses = {}
-    assert_runner_not_blocked_by_switch(switch_statuses, runner_id)
-
-    runner = get_runner(runner_id)
-    assert_runner_not_blocked_by_switch(switch_statuses, runner["id"], executable=runner["executable"])
+    except (OSError, ProjectError):
+        switch_statuses = blocked_all_switch_statuses()
+    try:
+        runner = get_runner(runner_id)
+    except ProjectError:
+        assert_runner_not_blocked_by_switch(switch_statuses, runner_id, runner_missing=True)
+        raise
+    raw_exe = str(runner["executable"]).strip()
+    resolved_exe: str | None = None
+    if raw_exe and "/" not in raw_exe and "\\" not in raw_exe and not Path(raw_exe).expanduser().is_absolute():
+        found = shutil.which(raw_exe)
+        if found:
+            resolved_exe = str(Path(found).resolve(strict=False))
+    assert_runner_not_blocked_by_switch(
+        switch_statuses,
+        runner["id"],
+        executable=raw_exe,
+        resolved_executable=resolved_exe,
+    )
     sl_mode = runner["sample_locked"]
     if sample_locked_override is not None:
         sl_mode = str(sample_locked_override).strip().lower()

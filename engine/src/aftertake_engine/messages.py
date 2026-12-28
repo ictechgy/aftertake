@@ -1425,6 +1425,11 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "前回のランナー切り替え復旧が完了していません（{group}）。実行中の作業や空き容量を確認してからもう一度お試しください。",
         "zh-Hans": "上一次运行器切换恢复尚未完成（{group}）。请检查正在运行的任务或磁盘空间后重试。",
     },
+    "설치는 저장됐지만 이전 가상환경 정리가 끝나지 않았어요 ({group}). 실행 중인 작업이나 폴더 점유를 확인한 뒤 다시 시도해 주세요.": {
+        "en": "The install was saved, but cleaning up the previous environment hasn't finished ({group}). Check running tasks or locked folders and try again.",
+        "ja": "インストールは保存されましたが、以前の仮想環境の整理が完了していません（{group}）。実行中の作業やフォルダの使用状況を確認してもう一度お試しください。",
+        "zh-Hans": "安装已保存，但旧虚拟环境的清理尚未完成（{group}）。请检查正在运行的任务或文件夹占用后重试。",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

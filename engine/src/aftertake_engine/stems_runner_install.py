@@ -174,9 +174,21 @@ _MANAGED_RUNNER_IDS_BY_GROUP: dict[str, frozenset[str]] = {
     for g in _MANAGED_VENV_GROUPS
 }
 _SWITCH_BLOCKED_MSG = "이전 러너 전환 복구가 끝나지 않았어요 ({group}). 실행 중인 작업이나 디스크 공간을 확인한 뒤 다시 시도해 주세요."
+_SWITCH_CLEANUP_PENDING_MSG = "설치는 저장됐지만 이전 가상환경 정리가 끝나지 않았어요 ({group}). 실행 중인 작업이나 폴더 점유를 확인한 뒤 다시 시도해 주세요."
 _SWITCH_JOURNAL_SCHEMA = 2
+_SWITCH_JOURNAL_KEYS = frozenset({
+    "schema_version", "venv_group", "tx_id", "pid",
+    "committed", "backup_name", "receipts", "registry",
+})
+_SWITCH_RECEIPT_KEYS = frozenset({"runner_id", "existed", "pre_name", "pre_sha256"})
+_SWITCH_REGISTRY_KEYS = frozenset({"expected", "previous"})
 _TX_ID_RE = re.compile(r"[0-9a-f]{32}")
 _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def blocked_all_switch_statuses() -> dict[str, str]:
+    """Return a fail-closed switch status map marking every managed venv group blocked."""
+    return {g: "blocked" for g in sorted(_MANAGED_VENV_GROUPS)}
 _CHUNK_BYTES = 262_144
 _MAX_UV_BYTES = 80 * 1024 * 1024
 _MAX_DEFORMER_SRC_BYTES = 100 * 1024 * 1024
@@ -1261,9 +1273,21 @@ def _switch_journal_path(group: str) -> Path:
     return _venvs_dir() / f".{group}.switch.json"
 
 
+def _strict_unlink(path: Path) -> bool:
+    """Return True only when ``path`` is gone after ``_os.unlink``; False on False return, OSError, or leftover."""
+    try:
+        if not _os.unlink(path):
+            return False
+    except OSError:
+        return False
+    return not path.exists() and not _os.is_link(path)
+
+
 def _parse_switch_journal(group: str, data: Any) -> dict[str, Any] | None:
     """Strictly validate a schema v2 switch transaction journal for a known managed venv group."""
     if group not in _MANAGED_VENV_GROUPS or not isinstance(data, dict):
+        return None
+    if set(data.keys()) != _SWITCH_JOURNAL_KEYS:
         return None
     if type(data.get("schema_version")) is not int or data.get("schema_version") != _SWITCH_JOURNAL_SCHEMA:
         return None
@@ -1291,8 +1315,8 @@ def _parse_switch_journal(group: str, data: Any) -> dict[str, Any] | None:
     allowed_rids = _MANAGED_RUNNER_IDS_BY_GROUP[group]
     seen_rids: set[str] = set()
     parsed_receipts: list[dict[str, Any]] = []
-    for item in raw_receipts:
-        if not isinstance(item, dict):
+    for idx, item in enumerate(raw_receipts):
+        if not isinstance(item, dict) or set(item.keys()) != _SWITCH_RECEIPT_KEYS:
             return None
         item_rid = item.get("runner_id")
         if not isinstance(item_rid, str) or item_rid not in allowed_rids or item_rid in seen_rids:
@@ -1300,6 +1324,8 @@ def _parse_switch_journal(group: str, data: Any) -> dict[str, Any] | None:
         seen_rids.add(item_rid)
         existed = item.get("existed")
         if type(existed) is not bool:
+            return None
+        if idx >= 1 and not existed:
             return None
         pre_name = item.get("pre_name")
         pre_sha = item.get("pre_sha256")
@@ -1320,9 +1346,13 @@ def _parse_switch_journal(group: str, data: Any) -> dict[str, Any] | None:
             "pre_sha256": pre_sha,
         })
     raw_registry = data.get("registry")
+    if committed and (raw_registry is not None or len(parsed_receipts) < 1):
+        return None
+    if not committed and not parsed_receipts and (raw_registry is not None or backup_name is None):
+        return None
     parsed_registry: dict[str, Any] | None = None
     if raw_registry is not None:
-        if not isinstance(raw_registry, dict):
+        if not isinstance(raw_registry, dict) or set(raw_registry.keys()) != _SWITCH_REGISTRY_KEYS:
             return None
         expected_raw = raw_registry.get("expected")
         prev_raw = raw_registry.get("previous")
@@ -1330,7 +1360,7 @@ def _parse_switch_journal(group: str, data: Any) -> dict[str, Any] | None:
             return None
         try:
             expected_clean = stems_custom.validate_runner(expected_raw)
-        except (ProjectError, ValueError, TypeError):
+        except (ProjectError, ValueError, TypeError, OverflowError):
             return None
         if expected_clean != expected_raw:
             return None
@@ -1340,10 +1370,16 @@ def _parse_switch_journal(group: str, data: Any) -> dict[str, Any] | None:
                 return None
             try:
                 prev_clean = stems_custom.validate_runner(prev_raw)
-            except (ProjectError, ValueError, TypeError):
+            except (ProjectError, ValueError, TypeError, OverflowError):
                 return None
-            if prev_clean != prev_raw or prev_clean["id"] != expected_clean["id"]:
+            if (
+                prev_clean != prev_raw
+                or prev_clean["id"] != expected_clean["id"]
+                or expected_clean == prev_clean
+            ):
                 return None
+        if not parsed_receipts[0]["existed"] and prev_clean is not None:
+            return None
         parsed_registry = {"expected": expected_clean, "previous": prev_clean}
     return {
         "schema_version": _SWITCH_JOURNAL_SCHEMA,
@@ -1388,7 +1424,7 @@ def _recover_interrupted_switch_locked(group: str) -> str:
     if parsed is None:
         return "blocked"
 
-    # Preflight every referenced path and backup checksum BEFORE performing any mutation.
+    # Preflight every referenced path, backup checksum, and registry ownership BEFORE any mutation.
     backup_name = parsed["backup_name"]
     bak = (vdir / backup_name) if backup_name is not None else None
     venv_dir = vdir / group
@@ -1417,42 +1453,81 @@ def _recover_interrupted_switch_locked(group: str) -> str:
                     return "blocked"
                 if pre_p.exists() and not pre_p.is_file():
                     return "blocked"
-                if not parsed["committed"]:
-                    if pre_p.is_file():
-                        try:
-                            if _sha256_file(pre_p) != item["pre_sha256"]:
-                                return "blocked"
-                        except OSError:
+                if pre_p.is_file():
+                    try:
+                        if _sha256_file(pre_p) != item["pre_sha256"]:
                             return "blocked"
-                    else:
-                        if not target_p.is_file():
+                    except OSError:
+                        return "blocked"
+                elif not parsed["committed"]:
+                    if not target_p.is_file():
+                        return "blocked"
+                    try:
+                        if _sha256_file(target_p) != item["pre_sha256"]:
                             return "blocked"
-                        try:
-                            if _sha256_file(target_p) != item["pre_sha256"]:
-                                return "blocked"
-                        except OSError:
-                            return "blocked"
+                    except OSError:
+                        return "blocked"
+
+    reg = parsed["registry"]
+    if reg is not None:
+        assert rdir is not None
+        primary_rcpt = receipts[0]
+        primary_rid = primary_rcpt["runner_id"]
+        primary_spec = _RUNNERS_BY_ID[primary_rid]
+        reg_expected = reg["expected"]
+        reg_prev = reg["previous"]
+        want_exe = str(_venv_entrypoint(vdir / group, primary_spec["entrypoint"]))
+        if str(reg_expected.get("executable") or "").strip() != want_exe:
+            return "blocked"
+        prior_rec: dict[str, Any] | None = None
+        if primary_rcpt["existed"]:
+            pre_primary = rdir / primary_rcpt["pre_name"]
+            prior_src = pre_primary if pre_primary.is_file() else (rdir / f"{primary_rid}.json")
+            try:
+                loaded = read_json(prior_src)
+            except (OSError, ValueError):
+                loaded = None
+            if isinstance(loaded, dict) and loaded.get("id") == primary_rid and loaded.get("venv_group") == group:
+                prior_rec = loaded
+        if reg_prev is not None:
+            if not primary_rcpt["existed"] or prior_rec is None:
+                return "blocked"
+            prior_reg_id = str(prior_rec.get("registered_id") or primary_rid).strip().lower()
+            prior_exe = str(prior_rec.get("executable") or "").strip()
+            if (
+                not prior_exe
+                or reg_prev["id"] != prior_reg_id
+                or reg_expected["id"] != prior_reg_id
+                or str(reg_prev.get("executable") or "").strip() != prior_exe
+            ):
+                return "blocked"
+        else:
+            if reg_expected["id"] not in _candidate_registered_ids(primary_rid, prior_rec):
+                return "blocked"
+            if (
+                reg_expected.get("commercial_cleared") is not False
+                or reg_expected.get("terms_url") != primary_spec["terms_url"]
+                or reg_expected.get("sample_locked") != primary_spec["sample_locked"]
+                or reg_expected.get("timeout_seconds") != int(primary_spec.get("default_timeout_seconds", stems_custom.DEFAULT_TIMEOUT))
+            ):
+                return "blocked"
 
     if parsed["committed"]:
         if rdir is not None:
             for item in receipts:
                 if item["existed"]:
                     pre_p = rdir / item["pre_name"]
-                    if pre_p.exists():
-                        try:
-                            _os.unlink(pre_p)
-                        except OSError:
-                            return "blocked"
+                    if pre_p.exists() and not _strict_unlink(pre_p):
+                        return "blocked"
         if bak is not None and bak.is_dir():
             try:
                 _os.remove_tree(bak)
             except OSError:
                 return "blocked"
-        if journal_p.exists():
-            try:
-                _os.unlink(journal_p)
-            except OSError:
+            if bak.exists() or _os.is_link(bak):
                 return "blocked"
+        if journal_p.exists() and not _strict_unlink(journal_p):
+            return "blocked"
         return "recovered"
 
     # Uncommitted transaction: roll back receipts (zero extra writes), registry, then venv, then unlink journal.
@@ -1466,13 +1541,11 @@ def _recover_interrupted_switch_locked(group: str) -> str:
                         _os.replace(pre_p, target_p)
                     except OSError:
                         return "blocked"
-            elif target_p.exists():
-                try:
-                    _os.unlink(target_p)
-                except OSError:
-                    return "blocked"
+                    if pre_p.exists() or not target_p.is_file():
+                        return "blocked"
+            elif target_p.exists() and not _strict_unlink(target_p):
+                return "blocked"
 
-    reg = parsed["registry"]
     if reg is not None:
         try:
             stems_custom.rollback_managed_runner(reg["expected"], reg["previous"])
@@ -1483,39 +1556,47 @@ def _recover_interrupted_switch_locked(group: str) -> str:
         try:
             if venv_dir.is_dir():
                 _os.remove_tree(venv_dir)
-            elif venv_dir.exists():
-                _os.unlink(venv_dir)
+                if venv_dir.exists() or _os.is_link(venv_dir):
+                    return "blocked"
+            elif venv_dir.exists() and not _strict_unlink(venv_dir):
+                return "blocked"
             _os.rename(bak, venv_dir)
         except OSError:
             return "blocked"
-
-    if journal_p.exists():
-        try:
-            _os.unlink(journal_p)
-        except OSError:
+        if bak.exists() or not venv_dir.is_dir():
             return "blocked"
+
+    if journal_p.exists() and not _strict_unlink(journal_p):
+        return "blocked"
     return "recovered"
 
 
 def recover_interrupted_runner_switches() -> dict[str, str]:
     """Check and recover switch journals strictly for known managed venv groups."""
     groups = sorted(_MANAGED_VENV_GROUPS)
-    vdir = _venvs_dir()
+    try:
+        vdir = _venvs_dir()
+    except (OSError, ProjectError):
+        return blocked_all_switch_statuses()
     if _os.is_link(vdir):
-        return {g: "blocked" for g in groups}
+        return blocked_all_switch_statuses()
     if not vdir.is_dir():
         return {g: "none" for g in groups}
-    has_journal = any(
-        _switch_journal_path(g).exists() or _os.is_link(_switch_journal_path(g))
-        for g in groups
-    )
-    if not has_journal:
+    pending = [
+        g for g in groups
+        if _switch_journal_path(g).exists() or _os.is_link(_switch_journal_path(g))
+    ]
+    if not pending:
         return {g: "none" for g in groups}
-    root = runners_root()
-    lock_path = root / ".install.lock"
-    _ensure_no_symlink(lock_path)
-    with file_lock(lock_path):
-        return {g: _recover_interrupted_switch_locked(g) for g in groups}
+    pending_set = set(pending)
+    try:
+        root = runners_root()
+        lock_path = root / ".install.lock"
+        _ensure_no_symlink(lock_path)
+        with file_lock(lock_path):
+            return {g: _recover_interrupted_switch_locked(g) for g in groups}
+    except (OSError, ProjectError):
+        return {g: ("blocked" if g in pending_set else "none") for g in groups}
 
 
 def assert_runner_not_blocked_by_switch(
@@ -1523,19 +1604,48 @@ def assert_runner_not_blocked_by_switch(
     runner_id: str,
     *,
     executable: str | None = None,
+    resolved_executable: str | None = None,
+    runner_missing: bool = False,
 ) -> None:
     """Refuse running a runner tied to a managed venv group whose interrupted switch is still blocked."""
     blocked = [g for g, st in statuses.items() if st == "blocked"]
     if not blocked:
         return
     rid = (runner_id or "").strip().lower()
-    for group in blocked:
-        if rid in _MANAGED_RUNNER_IDS_BY_GROUP[group]:
-            raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
-        for mrid in _MANAGED_RUNNER_IDS_BY_GROUP[group]:
-            rec = _read_receipt(mrid)
-            if isinstance(rec, dict) and str(rec.get("registered_id") or "").strip().lower() == rid:
+    if runner_missing:
+        for group in blocked:
+            if rid in _MANAGED_RUNNER_IDS_BY_GROUP[group]:
                 raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
+            for mrid in _MANAGED_RUNNER_IDS_BY_GROUP[group]:
+                rec = _read_receipt(mrid)
+                if isinstance(rec, dict) and str(rec.get("registered_id") or "").strip().lower() == rid:
+                    raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
+            try:
+                jp = _switch_journal_path(group)
+                if not _os.is_link(jp) and jp.is_file():
+                    jdata = read_json(jp)
+                    if isinstance(jdata, dict) and isinstance(jdata.get("registry"), dict):
+                        jreg = jdata["registry"]
+                        for key in ("expected", "previous"):
+                            ent = jreg.get(key)
+                            if isinstance(ent, dict) and str(ent.get("id") or "").strip().lower() == rid:
+                                raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
+            except (OSError, ValueError):
+                pass
+        return
+
+    exe_candidates = [e.strip() for e in (executable, resolved_executable) if e and e.strip()]
+    for group in blocked:
+        try:
+            group_dir = _venvs_dir() / group
+        except ProjectError:
+            if rid in _MANAGED_RUNNER_IDS_BY_GROUP[group]:
+                raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
+            group_dir = None
+        if group_dir is not None:
+            for cand in exe_candidates:
+                if _path_inside(Path(cand), group_dir):
+                    raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
         try:
             jp = _switch_journal_path(group)
             if not _os.is_link(jp) and jp.is_file():
@@ -1544,17 +1654,22 @@ def assert_runner_not_blocked_by_switch(
                     jreg = jdata["registry"]
                     for key in ("expected", "previous"):
                         ent = jreg.get(key)
-                        if isinstance(ent, dict) and str(ent.get("id") or "").strip().lower() == rid:
+                        if (
+                            isinstance(ent, dict)
+                            and str(ent.get("id") or "").strip().lower() == rid
+                            and str(ent.get("executable") or "").strip() in exe_candidates
+                        ):
                             raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
         except (OSError, ValueError):
             pass
-        if executable:
-            try:
-                if _path_inside(Path(executable), _venvs_dir() / group):
-                    raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
-            except ProjectError as exc:
-                if str(exc) == tr(_SWITCH_BLOCKED_MSG, group=group):
-                    raise
+        for mrid in _MANAGED_RUNNER_IDS_BY_GROUP[group]:
+            rec = _read_receipt(mrid)
+            if (
+                isinstance(rec, dict)
+                and str(rec.get("registered_id") or "").strip().lower() == rid
+                and str(rec.get("executable") or "").strip() in exe_candidates
+            ):
+                raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=group))
 
 
 def _candidate_registered_ids(rid: str, receipt: dict[str, Any] | None) -> list[str]:
@@ -1761,7 +1876,7 @@ def list_managed_runners() -> list[dict[str, Any]]:
     try:
         switch_statuses = recover_interrupted_runner_switches()
     except (OSError, ProjectError):
-        switch_statuses = {}
+        switch_statuses = blocked_all_switch_statuses()
     allow_nc = nc_runner_install_enabled()
     registry = _registry_by_id()
     avail = runner_accelerator_info()
@@ -2186,7 +2301,8 @@ def install_managed_runner(
             raise
 
         if succeeded and journal_written:
-            _recover_interrupted_switch_locked(spec["venv_group"])
+            if _recover_interrupted_switch_locked(spec["venv_group"]) == "blocked":
+                raise ProjectError(tr(_SWITCH_CLEANUP_PENDING_MSG, group=spec["venv_group"]))
         log(tr("설치 완료: {name}", name=shown_name))
         return {"runner": registered, "receipt": receipt}
 
