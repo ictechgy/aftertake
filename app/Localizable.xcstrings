@@ -26455,28 +26455,6 @@
         }
       }
     },
-    "비교 음량 3초 고정 · 리미터/코덱 피크 바로 듣기": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fixed 3 s loudness matching · Jump to limiter & codec peaks"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "比較音量を 3 秒固定・リミッター／コーデックピークを即試聴"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "比较响度固定 3 秒 · 一键试听限制器与编码峰值"
-          }
-        }
-      }
-    },
     "비교용 수정본 %lld": {
       "localizations": {
         "en": {
@@ -37992,6 +37970,28 @@
         }
       }
     },
+    "완성본과 코덱 미리듣기를 다시 만들면 이전 코덱 최고 피크와의 변화를 비교해 보여 주고, 0 dBFS를 넘기면 추천 최대치로 한 번에 낮출 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After rebuilding the finished song and codec previews, compares the change against the previous worst codec peak, and lets you apply the suggested lower ceiling in one click when peaks exceed 0 dBFS."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成版とコーデック試聴を作り直すと前回のコーデック最高ピークとの変化を比較表示し、0 dBFS を超える場合は推奨上限へワンクリックで下げられます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新生成成品与编码试听后，可对比上次编码最高峰值的变化；若超过 0 dBFS，可一键应用建议的目标上限。"
+          }
+        }
+      }
+    },
     "완성본보다 %@": {
       "localizations": {
         "en": {
@@ -38060,28 +38060,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "把成品压缩成 AAC、Opus、Vorbis 再解码回来。需要几秒，成品不变"
-          }
-        }
-      }
-    },
-    "완성본을 다시 만들면 이전 코덱 최고 피크와의 변화를 바로 비교해 보여 주고, 0 dBFS를 넘기면 추천 최대치로 한 번에 낮출 수 있어요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Shows how the worst codec peak changed after rebuilding your finished song, and lets you apply the suggested lower ceiling in one click when peaks exceed 0 dBFS."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "完成版を作り直すと前回のコーデック最高ピークとの変化をその場で比較表示し、0 dBFS を超える場合は推奨上限へワンクリックで下げられます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重新生成成品后直接对比上次编码最高峰值变化；若超过 0 dBFS，可一键应用建议的目标上限。"
           }
         }
       }
@@ -47387,6 +47365,28 @@
         }
       }
     },
+    "짧은 구간 3초 비교 음량 · 리미터/코덱 피크 바로 듣기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3 s loudness matching for short ranges · Jump to limiter & codec peaks"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短い区間の 3 秒比較音量・リミッター／コーデックピークを即試聴"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短区间 3 秒比较响度 · 一键试听限制器与编码峰值"
+          }
+        }
+      }
+    },
     "짧은 구간 앞뒤 포함 반복": {
       "localizations": {
         "en": {
@@ -47409,6 +47409,28 @@
         }
       }
     },
+    "짧은 구간에서는 곡 길이 안에서 비교 음량 기준을 3초로 넓혀 수정 전후 크기가 흔들리지 않게 하고, 리미터가 가장 많이 눌린 곳과 코덱 피크 지점을 눌러 바로 반복 재생할 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Widens the loudness-matching reference window to 3 s (within song duration) on short ranges so before/after levels stay steady, and lets you click limiter gain-reduction and codec peak moments to loop them immediately."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短い区間では曲の長さの範囲内で比較音量の基準を 3 秒に広げて修正前後の音量ぶれを抑え、リミッターの最大圧縮箇所やコーデックピークを押してすぐループ試聴できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在短区间内将比较响度参考窗口在曲长范围内扩展至 3 秒，减少前后音量跳变，并可点击限制器压缩最大处和编码峰值位置立即循环试听。"
+          }
+        }
+      }
+    },
     "짧은 마커 앞뒤를 함께 들려줘서 맥락을 파악하기 쉽게 해요": {
       "localizations": {
         "en": {
@@ -47427,28 +47449,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "播放短标记前后音频，便于结合上下文试听判断。"
-          }
-        }
-      }
-    },
-    "짧은 마커에서도 수정 전후 크기가 흔들리지 않게 비교 음량 기준을 3초로 고정하고, 리미터가 가장 많이 눌린 곳과 코덱 피크 지점을 눌러 바로 반복 재생할 수 있어요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fixes the loudness-matching reference window to 3 s so short markers don’t jump in level, and lets you click limiter gain-reduction and codec peak moments to loop them immediately."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "短いマーカーでも修正前後の音量がぶれないよう比較音量の基準を 3 秒に固定し、リミッターの最大圧縮箇所やコーデックピークを押してすぐループ試聴できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "将比较响度参考窗口固定为 3 秒，避免短标记前后音量跳变，并可点击限制器压缩最大处和编码峰值位置立即循环试听。"
           }
         }
       }

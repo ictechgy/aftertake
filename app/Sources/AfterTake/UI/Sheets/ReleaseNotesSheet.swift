@@ -107,14 +107,14 @@ enum ReleaseNotesCatalog {
                 ReleaseNoteItem(
                     id: "v021-loudness-peaks",
                     symbol: "waveform.path.ecg",
-                    title: String(localized: "비교 음량 3초 고정 · 리미터/코덱 피크 바로 듣기"),
-                    detail: String(localized: "짧은 마커에서도 수정 전후 크기가 흔들리지 않게 비교 음량 기준을 3초로 고정하고, 리미터가 가장 많이 눌린 곳과 코덱 피크 지점을 눌러 바로 반복 재생할 수 있어요.")
+                    title: String(localized: "짧은 구간 3초 비교 음량 · 리미터/코덱 피크 바로 듣기"),
+                    detail: String(localized: "짧은 구간에서는 곡 길이 안에서 비교 음량 기준을 3초로 넓혀 수정 전후 크기가 흔들리지 않게 하고, 리미터가 가장 많이 눌린 곳과 코덱 피크 지점을 눌러 바로 반복 재생할 수 있어요.")
                 ),
                 ReleaseNoteItem(
                     id: "v021-codec-summary",
                     symbol: "slider.horizontal.below.rectangle",
                     title: String(localized: "코덱 이전 비교 요약 & 목표 최대치 한 번에 낮추기"),
-                    detail: String(localized: "완성본을 다시 만들면 이전 코덱 최고 피크와의 변화를 바로 비교해 보여 주고, 0 dBFS를 넘기면 추천 최대치로 한 번에 낮출 수 있어요.")
+                    detail: String(localized: "완성본과 코덱 미리듣기를 다시 만들면 이전 코덱 최고 피크와의 변화를 비교해 보여 주고, 0 dBFS를 넘기면 추천 최대치로 한 번에 낮출 수 있어요.")
                 ),
                 ReleaseNoteItem(
                     id: "v021-lyrics-archive",

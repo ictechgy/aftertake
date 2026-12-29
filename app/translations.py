@@ -3435,22 +3435,22 @@ T: dict[str, tuple[str, str, str]] = {
         'Refines finished-song loudness matching and peak diagnostics, and adds standalone lyrics import plus .aftertake project archives.',
         '完成版の音量比較とピーク診断を精緻化し、単独歌詞の読み込みと .aftertake プロジェクトファイルを追加しました。',
         '优化了成品响度匹配与峰值诊断，并新增独立歌词导入和 .aftertake 项目归档文件。'),
-    '비교 음량 3초 고정 · 리미터/코덱 피크 바로 듣기': (
-        'Fixed 3 s loudness matching · Jump to limiter & codec peaks',
-        '比較音量を 3 秒固定・リミッター／コーデックピークを即試聴',
-        '比较响度固定 3 秒 · 一键试听限制器与编码峰值'),
-    '짧은 마커에서도 수정 전후 크기가 흔들리지 않게 비교 음량 기준을 3초로 고정하고, 리미터가 가장 많이 눌린 곳과 코덱 피크 지점을 눌러 바로 반복 재생할 수 있어요.': (
-        'Fixes the loudness-matching reference window to 3 s so short markers don’t jump in level, and lets you click limiter gain-reduction and codec peak moments to loop them immediately.',
-        '短いマーカーでも修正前後の音量がぶれないよう比較音量の基準を 3 秒に固定し、リミッターの最大圧縮箇所やコーデックピークを押してすぐループ試聴できます。',
-        '将比较响度参考窗口固定为 3 秒，避免短标记前后音量跳变，并可点击限制器压缩最大处和编码峰值位置立即循环试听。'),
+    '짧은 구간 3초 비교 음량 · 리미터/코덱 피크 바로 듣기': (
+        '3 s loudness matching for short ranges · Jump to limiter & codec peaks',
+        '短い区間の 3 秒比較音量・リミッター／コーデックピークを即試聴',
+        '短区间 3 秒比较响度 · 一键试听限制器与编码峰值'),
+    '짧은 구간에서는 곡 길이 안에서 비교 음량 기준을 3초로 넓혀 수정 전후 크기가 흔들리지 않게 하고, 리미터가 가장 많이 눌린 곳과 코덱 피크 지점을 눌러 바로 반복 재생할 수 있어요.': (
+        'Widens the loudness-matching reference window to 3 s (within song duration) on short ranges so before/after levels stay steady, and lets you click limiter gain-reduction and codec peak moments to loop them immediately.',
+        '短い区間では曲の長さの範囲内で比較音量の基準を 3 秒に広げて修正前後の音量ぶれを抑え、リミッターの最大圧縮箇所やコーデックピークを押してすぐループ試聴できます。',
+        '在短区间内将比较响度参考窗口在曲长范围内扩展至 3 秒，减少前后音量跳变，并可点击限制器压缩最大处和编码峰值位置立即循环试听。'),
     '코덱 이전 비교 요약 & 목표 최대치 한 번에 낮추기': (
         'Previous codec comparison & one-click ceiling lowering',
         'コーデックの前回比較サマリー＆目標上限を一括引き下げ',
         '编码历史对比摘要与一键降低目标上限'),
-    '완성본을 다시 만들면 이전 코덱 최고 피크와의 변화를 바로 비교해 보여 주고, 0 dBFS를 넘기면 추천 최대치로 한 번에 낮출 수 있어요.': (
-        'Shows how the worst codec peak changed after rebuilding your finished song, and lets you apply the suggested lower ceiling in one click when peaks exceed 0 dBFS.',
-        '完成版を作り直すと前回のコーデック最高ピークとの変化をその場で比較表示し、0 dBFS を超える場合は推奨上限へワンクリックで下げられます。',
-        '重新生成成品后直接对比上次编码最高峰值变化；若超过 0 dBFS，可一键应用建议的目标上限。'),
+    '완성본과 코덱 미리듣기를 다시 만들면 이전 코덱 최고 피크와의 변화를 비교해 보여 주고, 0 dBFS를 넘기면 추천 최대치로 한 번에 낮출 수 있어요.': (
+        'After rebuilding the finished song and codec previews, compares the change against the previous worst codec peak, and lets you apply the suggested lower ceiling in one click when peaks exceed 0 dBFS.',
+        '完成版とコーデック試聴を作り直すと前回のコーデック最高ピークとの変化を比較表示し、0 dBFS を超える場合は推奨上限へワンクリックで下げられます。',
+        '重新生成成品与编码试听后，可对比上次编码最高峰值的变化；若超过 0 dBFS，可一键应用建议的目标上限。'),
     '단독 가사 불러오기 & .aftertake 프로젝트 파일': (
         'Standalone lyrics import & .aftertake project archives',
         '単独歌詞の読み込み & .aftertake プロジェクトファイル',

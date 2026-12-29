@@ -648,4 +648,14 @@ T: "dict[str, tuple[str, str, str]]" = {
         "NVIDIA GPU を検出して CUDA 高速化で外部ステムランナーを導入・切り替えでき、歌詞オフセット調整、拍子解析、マーカードラッグ、ビート区間編集に対応しました。",
         "自动检测 NVIDIA GPU 并以 CUDA 加速安装或切换外部分轨运行器，同时支持歌词偏移微调、节拍分析、标记拖动和节拍段落编辑。",
     ),
+    "가져오기·스템 복구 안정성 개선": (
+        "Safer import rollback & stem recovery",
+        "読み込みロールバックとステム復元の安定性改善",
+        "导入回滚与分轨恢复稳定性提升",
+    ),
+    "가져오기 실패 시 이전 프로젝트 상태를 안전하게 되돌리고, 스템 백업 복구 안정성을 강화했어요.": (
+        "Safely restores the previous project state when an import fails, and hardens stem backup recovery.",
+        "読み込み失敗時に以前のプロジェクト状態を安全に元へ戻し、ステムバックアップ復元の安定性を強化しました。",
+        "在导入失败时安全还原之前的项目状态，并加强了分轨备份恢复的可靠性。",
+    ),
 }
