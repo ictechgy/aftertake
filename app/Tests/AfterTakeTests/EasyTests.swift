@@ -511,6 +511,58 @@ final class EasyTests: ProjectTestCase {
         model.stop()
     }
 
+    func testLoudnessMatchUpdatesWhenTogglingLoopPadding() throws {
+        let d = try makeProject("easy-pad-gains-toggle")
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        let origBuf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 48000)!
+        origBuf.frameLength = 48000
+        for ch in 0..<2 {
+            let ptr = origBuf.floatChannelData![ch]
+            for i in 0..<48000 { ptr[i] = (i >= 19200 && i < 28800) ? 0.2 : 0.8 }
+        }
+        let origFile = try AVAudioFile(forWriting: d.appendingPathComponent("audio.wav"), settings: fmt.settings)
+        try origFile.write(from: origBuf)
+        origFile.close()
+
+        try FileManager.default.createDirectory(at: d.appendingPathComponent("candidates"), withIntermediateDirectories: true)
+        let candBuf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 48000)!
+        candBuf.frameLength = 48000
+        for ch in 0..<2 {
+            let ptr = candBuf.floatChannelData![ch]
+            for i in 0..<48000 { ptr[i] = 0.4 }
+        }
+        let candFile = try AVAudioFile(forWriting: d.appendingPathComponent("candidates/c1.wav"), settings: fmt.settings)
+        try candFile.write(from: candBuf)
+        candFile.close()
+        try #"{"schema_version":1,"candidates":[{"id":"c1","number":1,"label":"c1","file":"candidates/c1.wav","mark_id":"m1","created":"2026-11-23T10:00:00.000+09:00"}]}"#
+            .write(to: d.appendingPathComponent("candidates.json"), atomically: true, encoding: .utf8)
+        try writeMarks(d, [markRow("m1", 0.4, 0.6)])
+
+        let model = AppModel()
+        model.open(d)
+        model.selectMark("m1")
+        wait { model.loadedSlots.contains(0) && model.loadedSlots.contains(1) }
+        XCTAssertTrue(model.loudnessMatch)
+        XCTAssertEqual(model.loopRange, 0.0...1.0)
+        let paddedGain = model.appliedGains[1]
+        XCTAssertGreaterThan(paddedGain, 1.5)
+
+        model.toggleLoopPadding()
+        let unpaddedLoop = try XCTUnwrap(model.loopRange)
+        XCTAssertEqual(unpaddedLoop.lowerBound, 0.4, accuracy: 0.001)
+        XCTAssertEqual(unpaddedLoop.upperBound, 0.6, accuracy: 0.001)
+        XCTAssertEqual(model.appliedGains[1], paddedGain, accuracy: 0.001)
+
+        model.loudnessMatch = false
+        XCTAssertEqual(model.appliedGains[1], 1.0, accuracy: 0.001)
+        model.loudnessMatch = true
+        XCTAssertEqual(model.appliedGains[1], paddedGain, accuracy: 0.001)
+
+        model.toggleLoopPadding()
+        XCTAssertEqual(model.loopRange, 0.0...1.0)
+        model.stop()
+    }
+
     func testAutoCheckupEligibilityIsModeIndependent() throws {
         let d1 = try makeProject("easy-autocheck-1")
         let d2 = try makeProject("easy-autocheck-2")
@@ -2688,7 +2740,8 @@ final class EasyTests: ProjectTestCase {
     }
 
     func testReleaseNotesCatalogCoversVersionOrderAndV020Highlights() {
-        XCTAssertEqual(ReleaseNotesCatalog.latestNotesVersion, "0.2.0")
+        XCTAssertEqual(ReleaseNotesCatalog.latestNotesVersion, "0.2.1")
+        XCTAssertTrue(ReleaseNotesCatalog.hasNotes(for: "0.2.1"))
         XCTAssertTrue(ReleaseNotesCatalog.hasNotes(for: "0.2.0"))
         XCTAssertTrue(ReleaseNotesCatalog.hasNotes(for: "v0.1.0"))
         XCTAssertFalse(ReleaseNotesCatalog.hasNotes(for: "9.9.9"))
@@ -2706,6 +2759,14 @@ final class EasyTests: ProjectTestCase {
             }
         }
 
+        let v021 = ReleaseNotesCatalog.entries(currentVersion: "0.2.1")
+        XCTAssertEqual(v021.primary.version, "0.2.1")
+        XCTAssertEqual(
+            v021.primary.items.map(\.id),
+            ["v021-loudness-peaks", "v021-codec-summary", "v021-lyrics-archive", "v021-stability"]
+        )
+        XCTAssertEqual(v021.previous.map(\.version), ["0.2.0", "0.1.0"])
+
         let v020 = ReleaseNotesCatalog.entries(currentVersion: "0.2.0")
         XCTAssertEqual(v020.primary.version, "0.2.0")
         XCTAssertEqual(
@@ -2716,11 +2777,11 @@ final class EasyTests: ProjectTestCase {
         XCTAssertEqual(v020.previous.map(\.version), ["0.1.0"])
 
         let devFallback = ReleaseNotesCatalog.entries(currentVersion: "0.1.0")
-        XCTAssertEqual(devFallback.primary.version, "0.2.0")
+        XCTAssertEqual(devFallback.primary.version, "0.2.1")
 
-        // Never stamp an unauthored future bundle version onto 0.2.0's notes.
+        // Never stamp an unauthored future bundle version onto 0.2.1's notes.
         let futureFallback = ReleaseNotesCatalog.entries(currentVersion: "9.9.9")
-        XCTAssertEqual(futureFallback.primary.version, "0.2.0")
+        XCTAssertEqual(futureFallback.primary.version, "0.2.1")
 
         // Viewing an older version must list only entries after it, never future updates.
         let futureEntry = ReleaseNoteEntry(version: "0.3.0", summary: "future", items: [])

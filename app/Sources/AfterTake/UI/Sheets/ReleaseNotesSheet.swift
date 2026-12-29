@@ -18,7 +18,7 @@ struct ReleaseNoteEntry: Equatable, Identifiable {
 /// Bundled release notes and post-update launch policy.
 enum ReleaseNotesCatalog {
     static let baselineVersion = "0.1.0"
-    static let latestNotesVersion = "0.2.0"
+    static let latestNotesVersion = "0.2.1"
     static let upcomingFallbackVersion = latestNotesVersion
     static let lastSeenDefaultsKey = "lastSeenReleaseNotesVersion"
 
@@ -100,6 +100,37 @@ enum ReleaseNotesCatalog {
     }
 
     static func catalogEntries() -> [ReleaseNoteEntry] {
+        let v021 = ReleaseNoteEntry(
+            version: "0.2.1",
+            summary: String(localized: "완성본 음량 비교와 피크 진단을 정교하게 다듬고, 단독 가사 불러오기와 .aftertake 프로젝트 파일을 더했어요."),
+            items: [
+                ReleaseNoteItem(
+                    id: "v021-loudness-peaks",
+                    symbol: "waveform.path.ecg",
+                    title: String(localized: "비교 음량 3초 고정 · 리미터/코덱 피크 바로 듣기"),
+                    detail: String(localized: "짧은 마커에서도 수정 전후 크기가 흔들리지 않게 비교 음량 기준을 3초로 고정하고, 리미터가 가장 많이 눌린 곳과 코덱 피크 지점을 눌러 바로 반복 재생할 수 있어요.")
+                ),
+                ReleaseNoteItem(
+                    id: "v021-codec-summary",
+                    symbol: "slider.horizontal.below.rectangle",
+                    title: String(localized: "코덱 이전 비교 요약 & 목표 최대치 한 번에 낮추기"),
+                    detail: String(localized: "완성본을 다시 만들면 이전 코덱 최고 피크와의 변화를 바로 비교해 보여 주고, 0 dBFS를 넘기면 추천 최대치로 한 번에 낮출 수 있어요.")
+                ),
+                ReleaseNoteItem(
+                    id: "v021-lyrics-archive",
+                    symbol: "doc.text.magnifyingglass",
+                    title: String(localized: "단독 가사 불러오기 & .aftertake 프로젝트 파일"),
+                    detail: String(localized: "SRT·LRC·TXT·MD·Suno JSON 가사를 열린 곡에 바로 붙일 수 있고, 곡과 비트를 하나의 .aftertake 파일로 저장해 Mac과 Windows 사이에서 주고받을 수 있어요.")
+                ),
+                ReleaseNoteItem(
+                    id: "v021-stability",
+                    symbol: "checkmark.shield",
+                    title: String(localized: "녹음·가져오기·스템 복구 안정성 개선"),
+                    detail: String(localized: "비트 녹음 중 종료·전환 시 미저장 녹음을 안전하게 지키고, 가져오기 실패 롤백과 스템 백업 복구 안정성을 강화했어요.")
+                ),
+            ]
+        )
+
         let v020 = ReleaseNoteEntry(
             version: "0.2.0",
             summary: String(localized: "마커 편집과 스템 분리 진행 안내를 더 직관적으로 다듬고, Apple Silicon 12스템 GPU 가속을 더했어요."),
@@ -168,7 +199,7 @@ enum ReleaseNotesCatalog {
             ]
         )
 
-        return [v020, v010]
+        return [v021, v020, v010]
     }
 
     static func entries(currentVersion: String?, catalog: [ReleaseNoteEntry] = catalogEntries()) -> (primary: ReleaseNoteEntry, previous: [ReleaseNoteEntry]) {
@@ -188,7 +219,7 @@ struct ReleaseNotesSheet: View {
     @ObservedObject var model: AppModel
     var openedFromUpdate: Bool = false
     @Environment(\.dismiss) private var dismiss
-    @State private var showPrevious = false
+    @State private var openPreviousVersions: Set<String> = []
 
     var body: some View {
         let content = ReleaseNotesCatalog.entries(
@@ -225,7 +256,14 @@ struct ReleaseNotesSheet: View {
                         }
                     }
                     ForEach(content.previous) { prev in
-                        ToolDisclosure(title: "이전 버전", summary: "v\(prev.version)", isOpen: $showPrevious) {
+                        let isOpen = Binding<Bool>(
+                            get: { openPreviousVersions.contains(prev.version) },
+                            set: { open in
+                                if open { openPreviousVersions.insert(prev.version) }
+                                else { openPreviousVersions.remove(prev.version) }
+                            }
+                        )
+                        ToolDisclosure(title: "이전 버전", summary: "v\(prev.version)", isOpen: isOpen) {
                             VStack(alignment: .leading, spacing: 0) {
                                 ForEach(Array(prev.items.enumerated()), id: \.element.id) { idx, item in
                                     if idx > 0 { EasyRowLine() }

@@ -633,4 +633,19 @@ T: "dict[str, tuple[str, str, str]]" = {
         "別のウィンドウやツールでマーカーが変更されました。競合を解消してからもう一度保存してください。",
         "其他窗口或工具已更改标记。请解决冲突后再试保存。",
     ),
+    "완성본 피크 진단, 단독 가사·.aftertake 프로젝트 파일, Windows CUDA 스템 가속과 편집 기능을 보강했어요.": (
+        "Enhances finished-song peak diagnostics, standalone lyrics and .aftertake project archives, plus Windows CUDA stem acceleration and editing.",
+        "完成版のピーク診断、単独歌詞・.aftertake プロジェクトファイル、Windows CUDA ステム高速化と編集機能を強化しました。",
+        "增强了成品峰值诊断、独立歌词与 .aftertake 项目文件，以及 Windows CUDA 分轨加速与编辑功能。",
+    ),
+    "NVIDIA CUDA 외부 스템 가속 & 타임라인·비트 편집 보강": (
+        "NVIDIA CUDA external stem acceleration & timeline/beat editing",
+        "NVIDIA CUDA 外部ステム高速化 & タイムライン・ビート編集強化",
+        "NVIDIA CUDA 外部分轨加速与时间线/节拍编辑增强",
+    ),
+    "NVIDIA GPU를 감지해 CUDA 가속으로 외부 스템 러너를 설치·전환할 수 있고, 가사 오프셋 조절, 박자 분석, 마커 드래그, 비트 구간 편집을 지원해요.": (
+        "Detects NVIDIA GPUs to install or switch external stem runners with CUDA acceleration, and adds lyrics offset nudging, beat analysis, marker dragging, and beat section editing.",
+        "NVIDIA GPU を検出して CUDA 高速化で外部ステムランナーを導入・切り替えでき、歌詞オフセット調整、拍子解析、マーカードラッグ、ビート区間編集に対応しました。",
+        "自动检测 NVIDIA GPU 并以 CUDA 加速安装或切换外部分轨运行器，同时支持歌词偏移微调、节拍分析、标记拖动和节拍段落编辑。",
+    ),
 }
