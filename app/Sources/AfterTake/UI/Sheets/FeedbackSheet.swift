@@ -21,8 +21,23 @@ struct FeedbackSheet: View {
         FeedbackClient.scalarCount(message.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    private var draftPayload: FeedbackSubmission? {
+        FeedbackClient.makePayload(
+            category: category,
+            message: message,
+            contact: contact,
+            includeDiagnostics: includeDiagnostics
+        )
+    }
+
+    private var payloadTooLarge: Bool {
+        guard let payload = draftPayload else { return false }
+        return !FeedbackClient.fitsPayloadBudget(payload)
+    }
+
     private var canSend: Bool {
-        !sending && FeedbackClient.validate(message: message, contact: contact)
+        guard !sending, let payload = draftPayload else { return false }
+        return FeedbackClient.fitsPayloadBudget(payload)
     }
 
     private var diagnosticsLine: String {
@@ -97,10 +112,15 @@ struct FeedbackSheet: View {
                 .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).strokeBorder(Color(Theme.edge), lineWidth: 1))
 
                 HStack {
+                    if payloadTooLarge {
+                        Text("내용이 너무 길어요. 글자 수를 조금 줄인 뒤 다시 보내 주세요.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(Theme.accentText))
+                    }
                     Spacer()
                     Text(verbatim: "\(messageCount) / \(FeedbackClient.maxMessageLength)")
                         .font(Theme.digits(11.5))
-                        .foregroundStyle(Color(messageCount > FeedbackClient.maxMessageLength ? Theme.accentText : Theme.sub))
+                        .foregroundStyle(Color(messageCount > FeedbackClient.maxMessageLength || payloadTooLarge ? Theme.accentText : Theme.sub))
                 }
             }
 
@@ -249,28 +269,26 @@ struct FeedbackSheet: View {
                 switch result {
                 case .sent:
                     sentSuccess = true
+                case .payloadTooLarge:
+                    errorMessage = String(localized: "내용이 너무 길어요. 글자 수를 조금 줄인 뒤 다시 보내 주세요.")
                 case .rateLimited:
                     errorMessage = String(localized: "잠시 후 다시 시도해 주세요. (시간당 전송 횟수 초과)")
                 case .networkError, .serverError, .invalidInput, .rejectedEndpoint:
-                    errorMessage = String(localized: "전송하지 못했어요. 네트워크 연결을 확인하거나 내용을 복사해 GitHub Issues로 남겨 주세요.")
+                    errorMessage = String(localized: "전송하지 못했어요. 네트워크 연결을 확인하거나 내용을 복사해 GitHub Issues로 남겨 주세요. (복사 시 답변 이메일은 제외돼요)")
                 }
             }
         }
     }
 
     private func copyDraft() {
-        let trimmedMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedContact = contact.trimmingCharacters(in: .whitespacesAndNewlines)
-        var lines: [String] = ["[\(category.label)]", trimmedMsg]
-        if includeDiagnostics {
-            lines.append("")
-            lines.append(diagnosticsLine)
-        }
-        if !trimmedContact.isEmpty {
-            lines.append("Contact: \(trimmedContact)")
-        }
+        let text = FeedbackClient.publicCopyText(
+            category: category,
+            message: message,
+            includeDiagnostics: includeDiagnostics,
+            diagnostics: diagnosticsLine
+        )
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
         copiedFeedback = true
     }
 }

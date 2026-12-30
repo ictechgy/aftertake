@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -25,6 +26,7 @@ public enum FeedbackSubmitStatus
 {
     Sent,
     RateLimited,
+    PayloadTooLarge,
     ServerError,
     NetworkError,
     InvalidInput,
@@ -48,14 +50,18 @@ public static class FeedbackClient
 {
     public const string DefaultEndpointUrl = "https://justd2veloper.com/api/aftertake/feedback";
     public const string DefaultIssuesUrl = "https://github.com/ictechgy/aftertake/issues";
+    public const string UserAgent = "AfterTake-Feedback";
+    public const string AcceptLanguage = "*";
     public const int MinMessageLength = 5;
     public const int MaxMessageLength = 4000;
     public const int MaxContactLength = 200;
+    public const int MaxPayloadBytes = 24576;
     private const int MaxResponseBytes = 8192;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     public static string CategoryWireValue(FeedbackCategory category) => category switch
@@ -103,12 +109,30 @@ public static class FeedbackClient
     public static bool Validate(string? message, string? contact)
     {
         if (message is null) return false;
-        if (message.Contains('\0') || (contact?.Contains('\0') ?? false)) return false;
+        if (message.Contains('\0') || (contact is not null && (contact.Contains('\0') || contact.Contains('\r') || contact.Contains('\n'))))
+            return false;
         string trimmedMessage = message.Trim();
         int msgLen = CountRunes(trimmedMessage);
         if (msgLen < MinMessageLength || msgLen > MaxMessageLength) return false;
         string trimmedContact = (contact ?? "").Trim();
         return CountRunes(trimmedContact) <= MaxContactLength;
+    }
+
+    public static byte[] SerializeUtf8(FeedbackPayload payload) =>
+        JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+
+    public static bool FitsPayloadBudget(FeedbackPayload payload) =>
+        SerializeUtf8(payload).Length <= MaxPayloadBytes;
+
+    /// <summary>Formats a GitHub-safe copy of the draft that intentionally excludes any private reply contact.</summary>
+    public static string PublicCopyText(string categoryLabel, string message, bool includeDiagnostics, string diagnostics)
+    {
+        string trimmedMsg = (message ?? "").Trim();
+        var sb = new StringBuilder();
+        sb.Append('[').Append(categoryLabel).Append("]\n").Append(trimmedMsg);
+        if (includeDiagnostics && !string.IsNullOrEmpty(diagnostics))
+            sb.Append("\n\n").Append(diagnostics);
+        return sb.ToString();
     }
 
     public static string SanitizeSingleLine(string? raw, int maxRunes = 64)
@@ -186,7 +210,10 @@ public static class FeedbackClient
         if (!Validate(payload.Message, payload.Contact))
             return new FeedbackSubmitResult(FeedbackSubmitStatus.InvalidInput);
 
-        string json = JsonSerializer.Serialize(payload, JsonOptions);
+        byte[] jsonBytes = SerializeUtf8(payload);
+        if (jsonBytes.Length > MaxPayloadBytes)
+            return new FeedbackSubmitResult(FeedbackSubmitStatus.PayloadTooLarge);
+
         bool ownsClient = httpClient is null;
         HttpClient client = httpClient ?? new HttpClient(new HttpClientHandler
         {
@@ -194,20 +221,25 @@ public static class FeedbackClient
             UseCookies = false,
         })
         {
-            Timeout = TimeSpan.FromSeconds(15),
+            Timeout = Timeout.InfiniteTimeSpan,
         };
         try
         {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
             using var req = new HttpRequestMessage(HttpMethod.Post, target)
             {
-                Content = new StringContent(json, new UTF8Encoding(false), "application/json"),
+                Content = new ByteArrayContent(jsonBytes),
             };
+            req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            using HttpResponseMessage res = await client.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
+            req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+            req.Headers.TryAddWithoutValidation("Accept-Language", AcceptLanguage);
+            using HttpResponseMessage res = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
             int statusCode = (int)res.StatusCode;
             if (statusCode is >= 200 and < 300)
             {
-                string body = await ReadBoundedUtf8Async(res.Content, MaxResponseBytes, ct).ConfigureAwait(false);
+                string body = await ReadBoundedUtf8Async(res.Content, MaxResponseBytes, timeoutCts.Token).ConfigureAwait(false);
                 try
                 {
                     using JsonDocument doc = JsonDocument.Parse(body);
@@ -224,6 +256,8 @@ public static class FeedbackClient
                 catch (JsonException) { }
                 return new FeedbackSubmitResult(FeedbackSubmitStatus.ServerError, HttpStatus: statusCode);
             }
+            if (statusCode == 413)
+                return new FeedbackSubmitResult(FeedbackSubmitStatus.PayloadTooLarge, HttpStatus: 413);
             if (statusCode == 429)
                 return new FeedbackSubmitResult(FeedbackSubmitStatus.RateLimited, HttpStatus: 429);
             return new FeedbackSubmitResult(FeedbackSubmitStatus.ServerError, HttpStatus: statusCode);

@@ -3543,10 +3543,14 @@ T: dict[str, tuple[str, str, str]] = {
         'Please try again later. (Hourly submission limit reached.)',
         'しばらくしてからもう一度お試しください（1時間あたりの送信上限に達しました）。',
         '请稍后再试（已达每小时发送次数上限）。'),
-    '전송하지 못했어요. 네트워크 연결을 확인하거나 내용을 복사해 GitHub Issues로 남겨 주세요.': (
-        'Couldn’t send. Check your connection, or copy your draft and post it on GitHub Issues.',
-        '送信できませんでした。ネットワーク接続をご確認いただくか、内容をコピーして GitHub Issues に投稿してください。',
-        '无法发送。请检查网络连接，或复制内容并提交至 GitHub Issues。'),
+    '내용이 너무 길어요. 글자 수를 조금 줄인 뒤 다시 보내 주세요.': (
+        'Your message is too long. Please shorten it slightly and try again.',
+        '内容が長すぎます。文字数を少し減らしてからもう一度お試しください。',
+        '内容过长，请适当精简后再试。'),
+    '전송하지 못했어요. 네트워크 연결을 확인하거나 내용을 복사해 GitHub Issues로 남겨 주세요. (복사 시 답변 이메일은 제외돼요)': (
+        'Couldn’t send. Check your connection, or copy your draft and post it on GitHub Issues. (Your reply email is excluded when copying.)',
+        '送信できませんでした。ネットワーク接続をご確認いただくか、内容をコピーして GitHub Issues に投稿してください（コピー時に返信先メールアドレスは含まれません）。',
+        '无法发送。请检查网络连接，或复制内容并提交至 GitHub Issues（复制时不会包含回复邮箱）。'),
     'AfterTake를 사용해 주셔서 감사합니다': (
         'Thank you for using AfterTake',
         'AfterTake をご利用いただきありがとうございます',

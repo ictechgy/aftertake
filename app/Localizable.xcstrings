@@ -15128,6 +15128,28 @@
         }
       }
     },
+    "내용이 너무 길어요. 글자 수를 조금 줄인 뒤 다시 보내 주세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your message is too long. Please shorten it slightly and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容が長すぎます。文字数を少し減らしてからもう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容过长，请适当精简后再试。"
+          }
+        }
+      }
+    },
     "내장 엔진 패키지 목록": {
       "localizations": {
         "en": {
@@ -45328,24 +45350,24 @@
         }
       }
     },
-    "전송하지 못했어요. 네트워크 연결을 확인하거나 내용을 복사해 GitHub Issues로 남겨 주세요.": {
+    "전송하지 못했어요. 네트워크 연결을 확인하거나 내용을 복사해 GitHub Issues로 남겨 주세요. (복사 시 답변 이메일은 제외돼요)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t send. Check your connection, or copy your draft and post it on GitHub Issues."
+            "value": "Couldn’t send. Check your connection, or copy your draft and post it on GitHub Issues. (Your reply email is excluded when copying.)"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "送信できませんでした。ネットワーク接続をご確認いただくか、内容をコピーして GitHub Issues に投稿してください。"
+            "value": "送信できませんでした。ネットワーク接続をご確認いただくか、内容をコピーして GitHub Issues に投稿してください（コピー時に返信先メールアドレスは含まれません）。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法发送。请检查网络连接，或复制内容并提交至 GitHub Issues。"
+            "value": "无法发送。请检查网络连接，或复制内容并提交至 GitHub Issues（复制时不会包含回复邮箱）。"
           }
         }
       }

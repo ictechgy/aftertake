@@ -33,6 +33,7 @@ struct FeedbackSubmission: Encodable, Equatable, Sendable {
 enum FeedbackSubmitResult: Equatable, Sendable {
     case sent(id: String?)
     case rateLimited
+    case payloadTooLarge
     case serverError(status: Int)
     case networkError
     case invalidInput
@@ -54,9 +55,12 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
 
 enum FeedbackClient {
     static let defaultEndpoint = URL(string: "https://justd2veloper.com/api/aftertake/feedback")!
+    static let userAgent = "AfterTake-Feedback"
+    static let acceptLanguage = "*"
     static let minMessageLength = 5
     static let maxMessageLength = 4000
     static let maxContactLength = 200
+    static let maxPayloadBytes = 24576
 
     static func scalarCount(_ text: String) -> Int {
         text.unicodeScalars.count
@@ -85,7 +89,10 @@ enum FeedbackClient {
     }
 
     static func validate(message: String, contact: String) -> Bool {
-        if message.unicodeScalars.contains("\0") || contact.unicodeScalars.contains("\0") {
+        if message.unicodeScalars.contains("\0")
+            || contact.unicodeScalars.contains("\0")
+            || contact.contains("\r")
+            || contact.contains("\n") {
             return false
         }
         let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -95,6 +102,31 @@ enum FeedbackClient {
         }
         let trimmedContact = contact.trimmingCharacters(in: .whitespacesAndNewlines)
         return scalarCount(trimmedContact) <= maxContactLength
+    }
+
+    static func encodedData(for payload: FeedbackSubmission) -> Data? {
+        try? JSONEncoder().encode(payload)
+    }
+
+    static func fitsPayloadBudget(_ payload: FeedbackSubmission) -> Bool {
+        guard let data = encodedData(for: payload) else { return false }
+        return data.count <= maxPayloadBytes
+    }
+
+    /// Formats a GitHub-safe copy of the draft that intentionally excludes any private reply contact.
+    static func publicCopyText(
+        category: FeedbackCategory,
+        message: String,
+        includeDiagnostics: Bool,
+        diagnostics: String
+    ) -> String {
+        let trimmedMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        var lines: [String] = ["[\(category.label)]", trimmedMsg]
+        if includeDiagnostics && !diagnostics.isEmpty {
+            lines.append("")
+            lines.append(diagnostics)
+        }
+        return lines.joined(separator: "\n")
     }
 
     static func sanitizedOSVersion(_ raw: String? = nil) -> String {
@@ -181,11 +213,11 @@ enum FeedbackClient {
         guard validate(message: payload.message, contact: payload.contact ?? "") else {
             return .invalidInput
         }
-        let body: Data
-        do {
-            body = try JSONEncoder().encode(payload)
-        } catch {
+        guard let body = encodedData(for: payload) else {
             return .invalidInput
+        }
+        guard body.count <= maxPayloadBytes else {
+            return .payloadTooLarge
         }
 
         var request = URLRequest(url: endpoint)
@@ -193,6 +225,8 @@ enum FeedbackClient {
         request.timeoutInterval = 15
         request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(acceptLanguage, forHTTPHeaderField: "Accept-Language")
         request.httpBody = body
 
         let ownsSession = session == nil
@@ -206,6 +240,10 @@ enum FeedbackClient {
             config.timeoutIntervalForResource = 20
             config.httpCookieAcceptPolicy = .never
             config.httpShouldSetCookies = false
+            config.httpAdditionalHeaders = [
+                "User-Agent": userAgent,
+                "Accept-Language": acceptLanguage,
+            ]
             activeSession = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         }
         defer {
@@ -225,6 +263,9 @@ enum FeedbackClient {
                     return .serverError(status: http.statusCode)
                 }
                 return .sent(id: obj["id"] as? String)
+            }
+            if http.statusCode == 413 {
+                return .payloadTooLarge
             }
             if http.statusCode == 429 {
                 return .rateLimited

@@ -1,6 +1,14 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Observes beat status inside ContentView's shared bottom toast stack so beat and global toasts never overlap.
+private struct BeatToastHost: View {
+    @ObservedObject var beat: BeatModel
+    var body: some View {
+        Toast(text: beat.status)
+    }
+}
+
 /// One window: a top bar, the timeline, and on the right the marked spots.
 /// Flow: listen → 짚기 → ask Claude (in the app, or by pasting a sentence) → listen at the spot → 고르기.
 struct ContentView: View {
@@ -105,7 +113,12 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            Toast(text: model.toastText, serial: model.statusSerial)
+            VStack(spacing: 0) {
+                if let beat = model.beat {
+                    BeatToastHost(beat: beat)
+                }
+                Toast(text: model.toastText, serial: model.statusSerial)
+            }
         }
         .overlay {
             CheckupHUD(model: model)
@@ -513,6 +526,10 @@ struct ContentView: View {
             suppressGuideUntil = Date().addingTimeInterval(0.6)
             model.undoManager = undoManager
             // a genuine first launch picks the language first; the tours wait for the sheet (anyModalOrAlertOpen)
+            // Capture prior version before evaluateLaunchReleaseNotes records the current version.
+            let hasPriorReleaseVersion = !(UserDefaults.standard
+                .string(forKey: ReleaseNotesCatalog.lastSeenDefaultsKey)?
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             if AppModel.shouldShowFirstLaunchLanguagePrompt(
                 promptSeen: languagePromptSeen, libraryTourSeen: libraryTourSeen,
                 spotlightTourSeen: spotlightTourSeen, hasExistingProjects: !Paths.listProjects().isEmpty,
@@ -522,6 +539,7 @@ struct ContentView: View {
                 let isScripted = ProcessInfo.processInfo.environment["AFTERTAKE_SCRIPT"] != nil
                 if WelcomeThankYouPolicy.shouldArm(
                     showingFirstLaunchLanguage: true,
+                    hasPriorReleaseNotesVersion: hasPriorReleaseVersion,
                     alreadySeen: welcomeThankYouSeen,
                     isDebugRun: AppModel.debugRun,
                     isRunningTests: AppModel.underTest,

@@ -26,7 +26,8 @@ public sealed class OnboardingLogic(AppPreferences preferences, bool suppressed)
 
     public void ArmWelcomeThankYou()
     {
-        if (!suppressed && !preferences.WelcomeThankYouSeen)
+        if (!suppressed && !preferences.WelcomeThankYouSeen
+            && string.IsNullOrWhiteSpace(preferences.LastSeenReleaseNotesVersion))
             preferences.WelcomeThankYouPending = true;
     }
 

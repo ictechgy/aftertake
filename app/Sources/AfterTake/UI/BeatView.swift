@@ -27,9 +27,6 @@ struct BeatView: View {
             }
         }
         .environmentObject(model)
-        .overlay(alignment: .bottom) {
-            Toast(text: beat.status)
-        }
         .frame(minWidth: 960, minHeight: 540)
         .background(Color(Theme.bg))
         .focusable()

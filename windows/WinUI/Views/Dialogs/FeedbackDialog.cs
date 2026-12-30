@@ -60,19 +60,19 @@ internal static class FeedbackDialog
             TextWrapping = TextWrapping.Wrap,
             Height = 132,
             PlaceholderText = T("어떤 점이 불편했거나 바라는 점이 있는지 편하게 적어 주세요. (최소 5자)"),
-            MaxLength = FeedbackClient.MaxMessageLength + 100,
         };
         ScrollViewer.SetVerticalScrollBarVisibility(messageBox, ScrollBarVisibility.Auto);
         AutomationProperties.SetName(messageBox, T("내용"));
         AutomationProperties.SetAutomationId(messageBox, "Feedback.Message");
 
+        var sizeWarning = Label(T("내용이 너무 길어요. 글자 수를 조금 줄인 뒤 다시 보내 주세요."), 11.5, color: "AfterTakeAccentTextBrush");
+        sizeWarning.Visibility = Visibility.Collapsed;
         var counterLabel = Label($"0 / {FeedbackClient.MaxMessageLength}", 11.5, color: "AfterTakeSubBrush");
         counterLabel.HorizontalAlignment = HorizontalAlignment.Right;
 
         var contactBox = new TextBox
         {
             PlaceholderText = T("답변 받을 이메일 (선택)"),
-            MaxLength = FeedbackClient.MaxContactLength + 20,
         };
         AutomationProperties.SetName(contactBox, T("답변 받을 이메일 (선택)"));
         AutomationProperties.SetAutomationId(contactBox, "Feedback.Contact");
@@ -114,7 +114,7 @@ internal static class FeedbackDialog
         var body = Column(10,
             subtitle,
             categoryHost,
-            Column(4, messageBox, counterLabel),
+            Column(4, messageBox, Across(8, (sizeWarning, -1), (counterLabel, 0))),
             Column(4, contactBox, contactWarning),
             diagCard,
             errorCard,
@@ -150,12 +150,20 @@ internal static class FeedbackDialog
         void UpdateValidation()
         {
             int count = FeedbackClient.CountRunes(messageBox.Text.Trim());
+            var payload = FeedbackClient.CreatePayload(
+                selected,
+                UiText.Lines(messageBox.Text),
+                contactBox.Text,
+                diagToggle.IsChecked == true,
+                locale: locale);
+            bool tooLarge = payload is not null && !FeedbackClient.FitsPayloadBudget(payload);
+            sizeWarning.Visibility = tooLarge ? Visibility.Visible : Visibility.Collapsed;
             counterLabel.Text = $"{count} / {FeedbackClient.MaxMessageLength}";
-            counterLabel.Foreground = Ui.Brush(count > FeedbackClient.MaxMessageLength ? "AfterTakeAccentTextBrush" : "AfterTakeSubBrush");
+            counterLabel.Foreground = Ui.Brush(count > FeedbackClient.MaxMessageLength || tooLarge ? "AfterTakeAccentTextBrush" : "AfterTakeSubBrush");
             bool contactTooLong = FeedbackClient.CountRunes(contactBox.Text.Trim()) > FeedbackClient.MaxContactLength;
             contactWarning.Visibility = contactTooLong ? Visibility.Visible : Visibility.Collapsed;
             if (!sent)
-                dialog.IsPrimaryButtonEnabled = !sending && FeedbackClient.Validate(messageBox.Text, contactBox.Text);
+                dialog.IsPrimaryButtonEnabled = !sending && payload is not null && !tooLarge;
         }
 
         void SetSending(bool active)
@@ -194,16 +202,16 @@ internal static class FeedbackDialog
 
         copyBtn.Click += (_, _) =>
         {
-            string trimmedMsg = messageBox.Text.Trim();
-            string trimmedContact = contactBox.Text.Trim();
-            string text = $"[{CategoryLabel(selected)}]\n{trimmedMsg}";
-            if (diagToggle.IsChecked == true) text += $"\n\n{diagPreview}";
-            if (trimmedContact.Length > 0) text += $"\nContact: {trimmedContact}";
+            string text = FeedbackClient.PublicCopyText(
+                CategoryLabel(selected),
+                UiText.Lines(messageBox.Text),
+                diagToggle.IsChecked == true,
+                diagPreview);
             if (TryCopyText(text)) copyBtn.Content = T("복사됨");
         };
 
-        diagToggle.Checked += (_, _) => diagLine.Visibility = Visibility.Visible;
-        diagToggle.Unchecked += (_, _) => diagLine.Visibility = Visibility.Collapsed;
+        diagToggle.Checked += (_, _) => { diagLine.Visibility = Visibility.Visible; UpdateValidation(); };
+        diagToggle.Unchecked += (_, _) => { diagLine.Visibility = Visibility.Collapsed; UpdateValidation(); };
         messageBox.TextChanged += (_, _) => UpdateValidation();
         contactBox.TextChanged += (_, _) => UpdateValidation();
 
@@ -255,9 +263,12 @@ internal static class FeedbackDialog
                 ShowSuccess();
                 return;
             }
-            errorText.Text = result.Status == FeedbackSubmitStatus.RateLimited
-                ? T("잠시 후 다시 시도해 주세요. (시간당 전송 횟수 초과)")
-                : T("전송하지 못했어요. 네트워크 연결을 확인하거나 내용을 복사해 GitHub Issues로 남겨 주세요.");
+            errorText.Text = result.Status switch
+            {
+                FeedbackSubmitStatus.PayloadTooLarge => T("내용이 너무 길어요. 글자 수를 조금 줄인 뒤 다시 보내 주세요."),
+                FeedbackSubmitStatus.RateLimited => T("잠시 후 다시 시도해 주세요. (시간당 전송 횟수 초과)"),
+                _ => T("전송하지 못했어요. 네트워크 연결을 확인하거나 내용을 복사해 GitHub Issues로 남겨 주세요. (복사 시 답변 이메일은 제외돼요)"),
+            };
             errorCard.Visibility = Visibility.Visible;
             SetSending(false);
         };

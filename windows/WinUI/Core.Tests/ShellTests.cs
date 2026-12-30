@@ -525,6 +525,11 @@ internal static partial class Program
             disableTour.DisableAll();
             Check(!disableTour.TakeWelcomeThankYouReady() && !disablePrefs.WelcomeThankYouPending,
                 "DisableAll clears pending welcome without showing");
+            var upgradePrefs = new AppPreferences { LastSeenReleaseNotesVersion = "0.2.0" };
+            var upgradeTour = new OnboardingLogic(upgradePrefs, false);
+            upgradeTour.ArmWelcomeThankYou();
+            Check(!upgradePrefs.WelcomeThankYouPending,
+                "Prior release notes version blocks welcome arming on upgrade");
 
             // FeedbackClient allowlist, validation, diagnostics toggle and mocked transport.
             Check(FeedbackClient.IsAllowedEndpoint(FeedbackClient.DefaultEndpointUrl), "Default feedback endpoint allowed");
@@ -536,21 +541,56 @@ internal static partial class Program
             Check(FeedbackClient.IsAllowedEndpoint("http://127.0.0.1:8787/api/aftertake/feedback", allowLoopbackHttp: true), "Loopback HTTP allowed in tests");
             Check(!FeedbackClient.Validate("  1234 ", ""), "Short feedback message rejected");
             Check(FeedbackClient.Validate("12345", ""), "5-char feedback message accepted");
+            Check(FeedbackClient.Validate("line1\nline2", ""), "Multiline feedback message accepted");
             Check(!FeedbackClient.Validate("hello\0world", ""), "NUL feedback message rejected");
             Check(!FeedbackClient.Validate("valid message", new string('a', 201)), "Overlong feedback contact rejected");
+            Check(!FeedbackClient.Validate("valid message", "a\r\nb"), "CRLF feedback contact rejected");
+            Check(!FeedbackClient.Validate("valid message", "a\nb"), "LF feedback contact rejected");
             var diagPayload = FeedbackClient.CreatePayload(FeedbackCategory.Bug, "  UI bug  ", " a@b.com ", includeDiagnostics: true, appVersion: "0.2.1", appBuild: 3, osVersion: "Windows 10.0.26100", locale: "ko");
             var noDiagPayload = FeedbackClient.CreatePayload(FeedbackCategory.Feature, "More presets", "  ", includeDiagnostics: false, appVersion: "0.2.1", appBuild: 3, osVersion: "Windows 10.0.26100", locale: "en");
             Check(diagPayload is { SchemaVersion: 1, Category: "bug", Message: "UI bug", Contact: "a@b.com", AppVersion: "0.2.1", AppBuild: "3", Platform: "windows", OsVersion: "Windows 10.0.26100", Locale: "ko" }, "Diagnostics payload populated");
             Check(noDiagPayload is { Contact: null, AppVersion: null, AppBuild: null, Platform: null, OsVersion: null, Locale: null }, "No-diagnostics payload omits metadata");
-            using (var okClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.Created, """{"ok":true,"id":"win-1"}""")))
+            var koPayload = FeedbackClient.CreatePayload(FeedbackCategory.Bug, new string('가', 3000), null, includeDiagnostics: false);
+            var emojiPayload = FeedbackClient.CreatePayload(FeedbackCategory.Bug, string.Concat(Enumerable.Repeat("😀", 4000)), new string('가', 200), includeDiagnostics: true, appVersion: "0.2.1", appBuild: 3, osVersion: "Windows 10.0.26100", locale: "ko");
+            Check(koPayload is not null && FeedbackClient.FitsPayloadBudget(koPayload) && FeedbackClient.SerializeUtf8(koPayload).Length < 10000, "Korean 3000 chars serialized as raw UTF-8 under 10 KB");
+            Check(emojiPayload is not null && FeedbackClient.FitsPayloadBudget(emojiPayload), "4000 emoji + 200 Hangul fits 24 KiB budget");
+            string copiedDraft = FeedbackClient.PublicCopyText("Bug Report", "UI bug", true, "AfterTake v0.2.1");
+            Check(copiedDraft.Contains("UI bug") && copiedDraft.Contains("AfterTake v0.2.1") && !copiedDraft.Contains("a@b.com") && !copiedDraft.Contains("Contact:"), "PublicCopyText excludes contact");
+            var captureHandler = new StubFeedbackHandler(HttpStatusCode.Created, """{"ok":true,"id":"win-1"}""");
+            using (var okClient = new HttpClient(captureHandler))
             {
-                var okRes = FeedbackClient.SubmitAsync(diagPayload!, httpClient: okClient).GetAwaiter().GetResult();
+                var okRes = FeedbackClient.SubmitAsync(noDiagPayload!, httpClient: okClient).GetAwaiter().GetResult();
                 Check(okRes is { Status: FeedbackSubmitStatus.Sent, Id: "win-1" }, "Feedback 201 ok");
+                string ua = captureHandler.LastRequest?.Headers.UserAgent.ToString() ?? "";
+                string lang = captureHandler.LastRequest?.Headers.AcceptLanguage.ToString() ?? "";
+                Check(ua == FeedbackClient.UserAgent && lang == FeedbackClient.AcceptLanguage, "Fixed User-Agent and Accept-Language headers");
+                string rawBody = captureHandler.LastBody ?? "";
+                Check(!rawBody.Contains("\"app_version\"") && !rawBody.Contains("\"app_build\"") && !rawBody.Contains("\"platform\"")
+                    && !rawBody.Contains("\"os_version\"") && !rawBody.Contains("\"locale\"") && !rawBody.Contains("\"contact\""),
+                    "No-diagnostics JSON omits null keys");
             }
             using (var fakeOkClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.OK, """{"ok":false}""")))
             {
                 var fakeRes = FeedbackClient.SubmitAsync(diagPayload!, httpClient: fakeOkClient).GetAwaiter().GetResult();
                 Check(fakeRes.Status == FeedbackSubmitStatus.ServerError, "Feedback 200 ok=false rejected");
+            }
+            using (var tooLargeClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.RequestEntityTooLarge, """{"ok":false}""")))
+            {
+                var largeRes = FeedbackClient.SubmitAsync(diagPayload!, httpClient: tooLargeClient).GetAwaiter().GetResult();
+                Check(largeRes.Status == FeedbackSubmitStatus.PayloadTooLarge, "Feedback 413 mapped to PayloadTooLarge");
+            }
+            using (var hugeBodyClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.OK, "{}")))
+            {
+                // Passes the 4,000-rune validation check, yet JSON-escaped control chars exceed the 24 KiB wire budget.
+                var hugePayload = new FeedbackPayload(1, "bug", new string('\u0001', 4000), new string('\u0002', 200), null, null, null, null, null);
+                var hugeRes = FeedbackClient.SubmitAsync(hugePayload, httpClient: hugeBodyClient).GetAwaiter().GetResult();
+                Check(hugeRes.Status == FeedbackSubmitStatus.PayloadTooLarge, "Oversized feedback rejected pre-send");
+            }
+            var hugeStream = new OversizedCountingStream(64 * 1024);
+            using (var streamClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.OK, streamContent: hugeStream)))
+            {
+                var streamRes = FeedbackClient.SubmitAsync(diagPayload!, httpClient: streamClient).GetAwaiter().GetResult();
+                Check(streamRes.Status == FeedbackSubmitStatus.NetworkError && hugeStream.BytesRead < 16384, "Oversized streaming response aborts cleanly");
             }
             using (var limitClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.TooManyRequests, """{"ok":false}""")))
             {
@@ -571,15 +611,43 @@ internal static partial class Program
         finally { Directory.Delete(root, true); }
     }
 
-    private sealed class StubFeedbackHandler(HttpStatusCode status = HttpStatusCode.OK, string body = "{}", bool fail = false) : HttpMessageHandler
+    private sealed class OversizedCountingStream(int totalBytes) : Stream
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        public int BytesRead { get; private set; }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => BytesRead; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
         {
+            int left = totalBytes - BytesRead;
+            if (left <= 0) return 0;
+            int n = Math.Min(count, Math.Min(left, 2048));
+            Array.Fill(buffer, (byte)'x', offset, n);
+            BytesRead += n;
+            return n;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class StubFeedbackHandler(HttpStatusCode status = HttpStatusCode.OK, string body = "{}", bool fail = false, Stream? streamContent = null) : HttpMessageHandler
+    {
+        public HttpRequestMessage? LastRequest { get; private set; }
+        public string? LastBody { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            LastRequest = request;
+            LastBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (fail) throw new HttpRequestException("offline");
-            return Task.FromResult(new HttpResponseMessage(status)
-            {
-                Content = new StringContent(body, Encoding.UTF8, "application/json"),
-            });
+            HttpContent content = streamContent is not null
+                ? new StreamContent(streamContent)
+                : new StringContent(body, Encoding.UTF8, "application/json");
+            return new HttpResponseMessage(status) { Content = content };
         }
     }
 }

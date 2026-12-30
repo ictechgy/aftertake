@@ -13,12 +13,14 @@ nonisolated enum WelcomeThankYouPolicy {
 
     static func shouldArm(
         showingFirstLaunchLanguage: Bool,
+        hasPriorReleaseNotesVersion: Bool,
         alreadySeen: Bool,
         isDebugRun: Bool,
         isRunningTests: Bool,
         isScriptedRun: Bool
     ) -> Bool {
-        showingFirstLaunchLanguage && !alreadySeen && !isDebugRun && !isRunningTests && !isScriptedRun
+        showingFirstLaunchLanguage && !hasPriorReleaseNotesVersion && !alreadySeen
+            && !isDebugRun && !isRunningTests && !isScriptedRun
     }
 
     static func shouldPresentAfterLibraryTour(

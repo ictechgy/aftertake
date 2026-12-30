@@ -816,10 +816,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         if (_feedbackHost is null) return;
         bool hasFooter = _footerPanel is { Visibility: Visibility.Visible }
             || (_viewKind == WorkbenchView.Beat);
+        bool bandBarVisible = _viewKind == WorkbenchView.Song && _bandBarHost is { Visibility: Visibility.Visible };
+        bool hide = _tour.IsOpen || bandBarVisible;
         double bottom = hasFooter ? 56 : 16;
         _feedbackHost.Margin = new Thickness(16, 0, 0, bottom);
-        _feedbackHost.Visibility = _tour.IsOpen ? Visibility.Collapsed : Visibility.Visible;
-        _feedbackHost.IsHitTestVisible = !_tour.IsOpen;
+        _feedbackHost.Visibility = hide ? Visibility.Collapsed : Visibility.Visible;
+        _feedbackHost.IsHitTestVisible = !hide;
     }
 
     private Task ShowUpdateDialogAsync(bool recheck) => Safe(async () =>
@@ -1754,6 +1756,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         {
             _bandBarHost.Child = null;
             _bandBarHost.Visibility = Visibility.Collapsed;
+            UpdateFeedbackButtonLayout();
             return;
         }
         string hz = $"{band[0]!.GetValue<double>():0}–{band[1]!.GetValue<double>():0} Hz";
@@ -1780,6 +1783,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             Child = StudioUi.Row(8, StudioUi.Label(hz, 12, true, "AfterTakeHudInkBrush"), create, soloBtn, clear),
         };
         _bandBarHost.Visibility = Visibility.Visible;
+        UpdateFeedbackButtonLayout();
     }
 
     private void ShowTimeline()
