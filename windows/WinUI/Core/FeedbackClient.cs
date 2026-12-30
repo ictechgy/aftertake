@@ -7,7 +7,6 @@ using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -57,12 +56,6 @@ public static class FeedbackClient
     public const int MaxContactLength = 200;
     public const int MaxPayloadBytes = 24576;
     private const int MaxResponseBytes = 8192;
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
 
     public static string CategoryWireValue(FeedbackCategory category) => category switch
     {
@@ -118,8 +111,57 @@ public static class FeedbackClient
         return CountRunes(trimmedContact) <= MaxContactLength;
     }
 
-    public static byte[] SerializeUtf8(FeedbackPayload payload) =>
-        JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+    private static void WriteJsonString(StringBuilder sb, string value)
+    {
+        sb.Append('"');
+        foreach (Rune rune in value.EnumerateRunes())
+        {
+            switch (rune.Value)
+            {
+                case '"': sb.Append("\\\""); break;
+                case '\\': sb.Append("\\\\"); break;
+                case '\b': sb.Append("\\b"); break;
+                case '\f': sb.Append("\\f"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                case < 0x20:
+                    sb.Append("\\u");
+                    sb.Append(rune.Value.ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+                    break;
+                default:
+                    sb.Append(rune.ToString());
+                    break;
+            }
+        }
+        sb.Append('"');
+    }
+
+    private static void WriteOptionalJsonProperty(StringBuilder sb, string name, string? value)
+    {
+        if (value is null) return;
+        sb.Append(",\"").Append(name).Append("\":");
+        WriteJsonString(sb, value);
+    }
+
+    // Emits RFC 8259 UTF-8 directly so astral-plane characters (emoji) stay 4 bytes instead of 12-byte \uXXXX\uXXXX pairs.
+    public static byte[] SerializeUtf8(FeedbackPayload payload)
+    {
+        var sb = new StringBuilder();
+        sb.Append("{\"schema_version\":").Append(payload.SchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        sb.Append(",\"category\":");
+        WriteJsonString(sb, payload.Category);
+        sb.Append(",\"message\":");
+        WriteJsonString(sb, payload.Message);
+        WriteOptionalJsonProperty(sb, "contact", payload.Contact);
+        WriteOptionalJsonProperty(sb, "app_version", payload.AppVersion);
+        WriteOptionalJsonProperty(sb, "app_build", payload.AppBuild);
+        WriteOptionalJsonProperty(sb, "platform", payload.Platform);
+        WriteOptionalJsonProperty(sb, "os_version", payload.OsVersion);
+        WriteOptionalJsonProperty(sb, "locale", payload.Locale);
+        sb.Append('}');
+        return new UTF8Encoding(false, true).GetBytes(sb.ToString());
+    }
 
     public static bool FitsPayloadBudget(FeedbackPayload payload) =>
         SerializeUtf8(payload).Length <= MaxPayloadBytes;

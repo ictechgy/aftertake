@@ -117,11 +117,7 @@ public sealed partial class MainWindow
         _overlay = null;
         _tourCard = null;
         _contentHost.IsHitTestVisible = _updateBadgeHost.IsHitTestVisible = !_tour.IsOpen;
-        if (_feedbackHost is not null)
-        {
-            _feedbackHost.IsHitTestVisible = !_tour.IsOpen;
-            _feedbackHost.Visibility = _tour.IsOpen ? Visibility.Collapsed : Visibility.Visible;
-        }
+        UpdateFeedbackButtonLayout();
         _contentHost.TabFocusNavigation = _tour.IsOpen ? KeyboardNavigationMode.Once : KeyboardNavigationMode.Local;
         if (!_tour.IsOpen)
         {

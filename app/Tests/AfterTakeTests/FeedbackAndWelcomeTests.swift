@@ -155,6 +155,7 @@ final class FeedbackAndWelcomeTests: XCTestCase {
         XCTAssertFalse(FeedbackClient.validate(message: "valid message", contact: String(repeating: "x", count: 201)))
         XCTAssertFalse(FeedbackClient.validate(message: "valid message", contact: "a\rb"))
         XCTAssertFalse(FeedbackClient.validate(message: "valid message", contact: "a\nb"))
+        XCTAssertFalse(FeedbackClient.validate(message: "valid message", contact: "a\r\nb"))
 
         let withDiag = try XCTUnwrap(FeedbackClient.makePayload(
             category: .bug,
@@ -288,8 +289,15 @@ final class FeedbackAndWelcomeTests: XCTestCase {
             os_version: nil,
             locale: nil
         )
+        var oversizedCalls = 0
+        MockFeedbackURLProtocol.handler = { _ in
+            oversizedCalls += 1
+            XCTFail("oversized payload must be rejected before sending")
+            throw URLError(.cancelled)
+        }
         let preflightTooLarge = await FeedbackClient.submit(oversizedPayload, session: session)
         XCTAssertEqual(preflightTooLarge, .payloadTooLarge)
+        XCTAssertEqual(oversizedCalls, 0)
 
         MockFeedbackURLProtocol.handler = { req in
             let res = HTTPURLResponse(url: req.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!

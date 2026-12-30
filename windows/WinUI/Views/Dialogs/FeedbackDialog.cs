@@ -143,6 +143,7 @@ internal static class FeedbackDialog
                     if (sending) return;
                     selected = categories[Math.Clamp(i, 0, categories.Length - 1)];
                     RefreshCategories();
+                    UpdateValidation();
                 });
             categoryHost.Child = seg;
         }

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -553,7 +554,31 @@ internal static partial class Program
             var koPayload = FeedbackClient.CreatePayload(FeedbackCategory.Bug, new string('가', 3000), null, includeDiagnostics: false);
             var emojiPayload = FeedbackClient.CreatePayload(FeedbackCategory.Bug, string.Concat(Enumerable.Repeat("😀", 4000)), new string('가', 200), includeDiagnostics: true, appVersion: "0.2.1", appBuild: 3, osVersion: "Windows 10.0.26100", locale: "ko");
             Check(koPayload is not null && FeedbackClient.FitsPayloadBudget(koPayload) && FeedbackClient.SerializeUtf8(koPayload).Length < 10000, "Korean 3000 chars serialized as raw UTF-8 under 10 KB");
-            Check(emojiPayload is not null && FeedbackClient.FitsPayloadBudget(emojiPayload), "4000 emoji + 200 Hangul fits 24 KiB budget");
+            byte[] emojiBytes = emojiPayload is null ? [] : FeedbackClient.SerializeUtf8(emojiPayload);
+            bool emojiRoundTrip = false;
+            if (emojiPayload is not null && emojiBytes.Length < 20000)
+            {
+                using var doc = JsonDocument.Parse(emojiBytes);
+                var r = doc.RootElement;
+                emojiRoundTrip = r.GetProperty("schema_version").GetInt32() == 1
+                    && r.GetProperty("category").GetString() == "bug"
+                    && r.GetProperty("message").GetString() == emojiPayload.Message
+                    && r.GetProperty("contact").GetString() == emojiPayload.Contact
+                    && r.GetProperty("app_version").GetString() == "0.2.1"
+                    && r.GetProperty("app_build").GetString() == "3"
+                    && r.GetProperty("platform").GetString() == "windows"
+                    && r.GetProperty("os_version").GetString() == "Windows 10.0.26100"
+                    && r.GetProperty("locale").GetString() == "ko";
+            }
+            Check(emojiPayload is not null && FeedbackClient.FitsPayloadBudget(emojiPayload) && emojiRoundTrip, "4000 emoji + 200 Hangul fits 24 KiB budget and round-trips");
+            var escapedPayload = new FeedbackPayload(1, "bug", "quote \" slash \\ nl \n tab \t cr \r ctrl \u0001", "c@d.example", null, null, null, null, null);
+            using (var escapedDoc = JsonDocument.Parse(FeedbackClient.SerializeUtf8(escapedPayload)))
+            {
+                var er = escapedDoc.RootElement;
+                Check(er.GetProperty("message").GetString() == escapedPayload.Message
+                    && er.GetProperty("contact").GetString() == "c@d.example",
+                    "Custom UTF-8 JSON serializer escapes special and control characters cleanly");
+            }
             string copiedDraft = FeedbackClient.PublicCopyText("Bug Report", "UI bug", true, "AfterTake v0.2.1");
             Check(copiedDraft.Contains("UI bug") && copiedDraft.Contains("AfterTake v0.2.1") && !copiedDraft.Contains("a@b.com") && !copiedDraft.Contains("Contact:"), "PublicCopyText excludes contact");
             var captureHandler = new StubFeedbackHandler(HttpStatusCode.Created, """{"ok":true,"id":"win-1"}""");
@@ -579,12 +604,13 @@ internal static partial class Program
                 var largeRes = FeedbackClient.SubmitAsync(diagPayload!, httpClient: tooLargeClient).GetAwaiter().GetResult();
                 Check(largeRes.Status == FeedbackSubmitStatus.PayloadTooLarge, "Feedback 413 mapped to PayloadTooLarge");
             }
-            using (var hugeBodyClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.OK, "{}")))
+            var hugeHandler = new StubFeedbackHandler(HttpStatusCode.OK, "{}");
+            using (var hugeBodyClient = new HttpClient(hugeHandler))
             {
                 // Passes the 4,000-rune validation check, yet JSON-escaped control chars exceed the 24 KiB wire budget.
                 var hugePayload = new FeedbackPayload(1, "bug", new string('\u0001', 4000), new string('\u0002', 200), null, null, null, null, null);
                 var hugeRes = FeedbackClient.SubmitAsync(hugePayload, httpClient: hugeBodyClient).GetAwaiter().GetResult();
-                Check(hugeRes.Status == FeedbackSubmitStatus.PayloadTooLarge, "Oversized feedback rejected pre-send");
+                Check(hugeRes.Status == FeedbackSubmitStatus.PayloadTooLarge && hugeHandler.Calls == 0, "Oversized feedback rejected pre-send without calling handler");
             }
             var hugeStream = new OversizedCountingStream(64 * 1024);
             using (var streamClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.OK, streamContent: hugeStream)))
@@ -636,11 +662,13 @@ internal static partial class Program
 
     private sealed class StubFeedbackHandler(HttpStatusCode status = HttpStatusCode.OK, string body = "{}", bool fail = false, Stream? streamContent = null) : HttpMessageHandler
     {
+        public int Calls { get; private set; }
         public HttpRequestMessage? LastRequest { get; private set; }
         public string? LastBody { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Calls++;
             LastRequest = request;
             LastBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (fail) throw new HttpRequestException("offline");

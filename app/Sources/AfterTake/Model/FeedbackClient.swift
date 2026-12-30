@@ -90,9 +90,7 @@ enum FeedbackClient {
 
     static func validate(message: String, contact: String) -> Bool {
         if message.unicodeScalars.contains("\0")
-            || contact.unicodeScalars.contains("\0")
-            || contact.contains("\r")
-            || contact.contains("\n") {
+            || contact.unicodeScalars.contains(where: { $0 == "\0" || $0 == "\r" || $0 == "\n" }) {
             return false
         }
         let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
