@@ -13,6 +13,8 @@ struct ContentView: View {
     @AppStorage("spotlightTourSeen") private var spotlightTourSeen = false
     @AppStorage("libraryTourSeen") private var libraryTourSeen = false
     @AppStorage("languagePromptSeen") private var languagePromptSeen = false
+    @AppStorage(WelcomeThankYouPolicy.pendingDefaultsKey) private var welcomeThankYouPending = false
+    @AppStorage(WelcomeThankYouPolicy.seenDefaultsKey) private var welcomeThankYouSeen = false
     @AppStorage("guideSeen.detailToggle") private var guideSeenDetailToggle = false
     @AppStorage("guideSeen.stems") private var guideSeenStems = false
     @AppStorage("guideSeen.stemsDownload") private var guideSeenStemsDownload = false
@@ -25,6 +27,7 @@ struct ContentView: View {
     @State private var isDropTargeted = false
     @State private var spotlightStep: SpotlightStep? = nil
     @State private var librarySpotlightStep: LibrarySpotlightStep? = nil
+    @State private var isReplayingLibraryTour = false
     @State private var activeGuide: ContextualGuide? = nil
     @State private var activeGuideStemsInGutter = false
     @State private var activeGuideDownloadInBanner = false
@@ -107,6 +110,16 @@ struct ContentView: View {
         .overlay {
             CheckupHUD(model: model)
         }
+        .overlay(alignment: .bottomLeading) {
+            if !keyCapturingOverlay && !isDropTargeted {
+                FeedbackFloatingButton {
+                    model.showFeedbackSheet = true
+                }
+                .padding(.leading, 14)
+                .padding(.bottom, 14)
+                .transition(.opacity)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             if let update = updater.visibleUpdateBadge, !keyCapturingOverlay {
                 UpdateAvailableBadge(
@@ -127,10 +140,25 @@ struct ContentView: View {
         .overlayPreferenceValue(SpotlightAnchorKey.self) { anchors in
             if librarySpotlightStep != nil, model.root == nil, model.beat == nil, !anySheetOpen {
                 LibrarySpotlightOverlay(step: $librarySpotlightStep, anchors: anchors) {
+                    let wasReplay = isReplayingLibraryTour
+                    isReplayingLibraryTour = false
                     withAnimation(.easeOut(duration: 0.18)) {
                         librarySpotlightStep = nil
                     }
                     libraryTourSeen = true
+                    let isScripted = ProcessInfo.processInfo.environment["AFTERTAKE_SCRIPT"] != nil
+                    if WelcomeThankYouPolicy.shouldPresentAfterLibraryTour(
+                        pending: welcomeThankYouPending,
+                        alreadySeen: welcomeThankYouSeen,
+                        isReplay: wasReplay,
+                        isDebugRun: AppModel.debugRun,
+                        isRunningTests: AppModel.underTest,
+                        isScriptedRun: isScripted
+                    ) {
+                        welcomeThankYouPending = false
+                        welcomeThankYouSeen = true
+                        model.showWelcomeThankYouAlert = true
+                    }
                 }
                 .transition(.opacity)
             } else if spotlightStep != nil, model.root != nil, model.beat == nil, !anySheetOpen {
@@ -226,6 +254,14 @@ struct ContentView: View {
             maybeStartLibraryTour()
         }) {
             ReleaseNotesSheet(model: model, openedFromUpdate: model.releaseNotesOpenedFromUpdate)
+        }
+        .sheet(isPresented: $model.showFeedbackSheet) {
+            FeedbackSheet(model: model)
+        }
+        .alert(String(localized: "AfterTake를 사용해 주셔서 감사합니다"), isPresented: $model.showWelcomeThankYouAlert) {
+            Button(String(localized: "시작하기"), role: .cancel) {}
+        } message: {
+            Text("첫 설정을 마쳤어요. 노래 파일을 불러오거나 창에 끌어다 놓아 바로 시작해 보세요. 사용 중 불편한 점이나 의견은 왼쪽 아래 ‘문의 · 버그 제보’ 버튼으로 언제든 알려 주세요.")
         }
         .sheet(item: $model.vocalRetakeMark) { mark in
             VocalRetakeSheet(model: model, mark: mark)
@@ -465,6 +501,7 @@ struct ContentView: View {
                 }
             } else if model.root == nil, model.beat == nil {
                 onboardingSkipped = false
+                isReplayingLibraryTour = true
                 withAnimation(.easeOut(duration: 0.22)) {
                     librarySpotlightStep = .importSong
                 }
@@ -482,6 +519,16 @@ struct ContentView: View {
                 isDebugRun: AppModel.debugRun, isRunningTests: AppModel.underTest
             ) {
                 model.showFirstLaunchLanguageSheet = true
+                let isScripted = ProcessInfo.processInfo.environment["AFTERTAKE_SCRIPT"] != nil
+                if WelcomeThankYouPolicy.shouldArm(
+                    showingFirstLaunchLanguage: true,
+                    alreadySeen: welcomeThankYouSeen,
+                    isDebugRun: AppModel.debugRun,
+                    isRunningTests: AppModel.underTest,
+                    isScriptedRun: isScripted
+                ) {
+                    welcomeThankYouPending = true
+                }
             }
             model.evaluateLaunchReleaseNotes(
                 hasExistingUserHistory: languagePromptSeen || libraryTourSeen || spotlightTourSeen || introSeen || !Paths.listProjects().isEmpty,
@@ -512,6 +559,8 @@ struct ContentView: View {
         onboardingSkipped = true
         spotlightTourSeen = true
         libraryTourSeen = true
+        welcomeThankYouPending = false
+        isReplayingLibraryTour = false
         guideSeenDetailToggle = true
         guideSeenStems = true
         guideSeenStemsDownload = true
@@ -557,6 +606,7 @@ struct ContentView: View {
                   !anySheetOpen, model.activeError == nil,
                   librarySpotlightStep == nil else { return }
             withAnimation(.easeOut(duration: 0.22)) {
+                isReplayingLibraryTour = false
                 librarySpotlightStep = .importSong
             }
         }

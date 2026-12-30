@@ -185,6 +185,8 @@ final class AppModel: ObservableObject {
     @Published var showNoticesSheet = false
     @Published var showReleaseNotesSheet = false
     @Published var releaseNotesOpenedFromUpdate = false
+    @Published var showFeedbackSheet = false
+    @Published var showWelcomeThankYouAlert = false
     @Published var showHelpSheet = false
     @Published var activePanePage: PanePage? = MasterSection.debugOpen ? .master : nil
     struct DeleteMarksPrompt: Equatable {

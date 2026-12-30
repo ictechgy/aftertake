@@ -4746,6 +4746,50 @@
         }
       }
     },
+    "AfterTake를 사용해 주셔서 감사합니다": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thank you for using AfterTake"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake をご利用いただきありがとうございます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "感谢使用 AfterTake"
+          }
+        }
+      }
+    },
+    "AfterTake를 사용해 주셔서 고마워요. 보내 주신 의견 덕분에 이번 업데이트도 만들 수 있었어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thank you for using AfterTake — your feedback helped shape this update."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake をご利用いただきありがとうございます。皆さまのご意見のおかげで、今回のアップデートをお届けできました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "感谢使用 AfterTake，正因为有您的反馈，我们才能完成本次更新。"
+          }
+        }
+      }
+    },
     "AfterTake의 새로운 기능": {
       "localizations": {
         "en": {
@@ -5482,6 +5526,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "GM 铺底"
+          }
+        }
+      }
+    },
+    "GitHub Issues 열기…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open GitHub Issues…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub Issues を開く…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 GitHub Issues…"
+          }
+        }
+      }
+    },
+    "GitHub 계정 없이도 바로 의견을 보낼 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send your thoughts directly — no GitHub account required."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub アカウントがなくても、ここからすぐご意見を送れます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需 GitHub 账号，也可以在这里直接发送反馈。"
           }
         }
       }
@@ -12548,6 +12636,28 @@
         }
       }
     },
+    "곡 파일·경로·프로젝트 이름은 절대 보내지 않아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio files, file paths, and project names are never sent."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声ファイル・パス・プロジェクト名が送信されることはありません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "绝不会发送音频文件、路径或项目名称。"
+          }
+        }
+      }
+    },
     "곡 프로젝트 만드는 중…": {
       "localizations": {
         "en": {
@@ -13824,6 +13934,28 @@
         }
       }
     },
+    "기능 제안": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feature Request"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "機能提案"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "功能建议"
+          }
+        }
+      }
+    },
     "기다리지 않고 직접 고치기": {
       "localizations": {
         "en": {
@@ -14948,6 +15080,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "已导出：%@"
+          }
+        }
+      }
+    },
+    "내용": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容"
+          }
+        }
+      }
+    },
+    "내용 복사": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy draft"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容をコピー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制内容"
           }
         }
       }
@@ -16852,6 +17028,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "平淡克制"
+          }
+        }
+      }
+    },
+    "답변 받을 이메일 (선택)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reply email (optional)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返信先メールアドレス（任意）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回复邮箱（可选）"
           }
         }
       }
@@ -23608,6 +23806,50 @@
         }
       }
     },
+    "문의 · 버그 제보": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feedback · Report Bug"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "お問い合わせ・バグ報告"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "反馈与问题报告"
+          }
+        }
+      }
+    },
+    "문의 · 버그 제보…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feedback · Report Bug…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "お問い合わせ・バグ報告…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "反馈与问题报告…"
+          }
+        }
+      }
+    },
     "문제 없음": {
       "localizations": {
         "en": {
@@ -25238,6 +25480,28 @@
         }
       }
     },
+    "버그 제보": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bug Report"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バグ報告"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "错误报告"
+          }
+        }
+      }
+    },
     "버리기": {
       "localizations": {
         "en": {
@@ -25674,6 +25938,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "已收起"
+          }
+        }
+      }
+    },
+    "보내기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送"
+          }
+        }
+      }
+    },
+    "보내는 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sending…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在发送…"
           }
         }
       }
@@ -26142,6 +26450,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "复制"
+          }
+        }
+      }
+    },
+    "복사됨": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コピーしました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制"
           }
         }
       }
@@ -30600,6 +30930,28 @@
         }
       }
     },
+    "소중한 의견이 전달됐어요. 감사합니다!": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your feedback has been sent. Thank you!"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ご意見を受け取りました。ありがとうございます！"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您的反馈已发送，非常感谢！"
+          }
+        }
+      }
+    },
     "속도 조절": {
       "localizations": {
         "en": {
@@ -34506,6 +34858,28 @@
         }
       }
     },
+    "앱 버전 및 OS 정보 함께 보내기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Include app version and OS info"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリのバージョンと OS 情報を一緒に送る"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附带应用版本和系统信息"
+          }
+        }
+      }
+    },
     "앱 안에 들어 있어 uv나 다른 설치 없이 바로 써요.": {
       "localizations": {
         "en": {
@@ -35258,6 +35632,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "想做什么感觉的歌？"
+          }
+        }
+      }
+    },
+    "어떤 점이 불편했거나 바라는 점이 있는지 편하게 적어 주세요. (최소 5자)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tell us what went wrong or what you’d like to see. (min. 5 characters)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不便に感じた点やご要望をお気軽にお書きください（5文字以上）。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请告诉我们遇到的问题或希望改进的地方（至少 5 个字符）。"
           }
         }
       }
@@ -36292,6 +36688,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "同意（研究用）并分离"
+          }
+        }
+      }
+    },
+    "연락처는 최대 200자까지 입력할 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contact info can be up to 200 characters."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連絡先は最大200文字まで入力できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "联系方式最多可输入 200 个字符。"
           }
         }
       }
@@ -43424,6 +43842,28 @@
         }
       }
     },
+    "일반 문의": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Question"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "お問い合わせ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一般咨询"
+          }
+        }
+      }
+    },
     "일부 파일을 건너뛰었어요": {
       "localizations": {
         "en": {
@@ -44130,6 +44570,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "像被切掉一样闷住了，很难靠处理恢复。请检查其他录音版本或原始文件"
+          }
+        }
+      }
+    },
+    "잠시 후 다시 시도해 주세요. (시간당 전송 횟수 초과)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please try again later. (Hourly submission limit reached.)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "しばらくしてからもう一度お試しください（1時間あたりの送信上限に達しました）。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请稍后再试（已达每小时发送次数上限）。"
           }
         }
       }
@@ -44862,6 +45324,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "应用"
+          }
+        }
+      }
+    },
+    "전송하지 못했어요. 네트워크 연결을 확인하거나 내용을 복사해 GitHub Issues로 남겨 주세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t send. Check your connection, or copy your draft and post it on GitHub Issues."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信できませんでした。ネットワーク接続をご確認いただくか、内容をコピーして GitHub Issues に投稿してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法发送。请检查网络连接，或复制内容并提交至 GitHub Issues。"
           }
         }
       }
@@ -48407,6 +48891,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "第一拍落地后抽空，末尾回升衔接"
+          }
+        }
+      }
+    },
+    "첫 설정을 마쳤어요. 노래 파일을 불러오거나 창에 끌어다 놓아 바로 시작해 보세요. 사용 중 불편한 점이나 의견은 왼쪽 아래 ‘문의 · 버그 제보’ 버튼으로 언제든 알려 주세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You’re all set. Import a song or drag it into this window to get started. Whenever you have feedback or run into an issue, use the Feedback · Report Bug button at the bottom left."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "初期設定が完了しました。曲を読み込むかウィンドウにドラッグして始めましょう。気になる点やご意見は左下の「お問い合わせ・バグ報告」ボタンからいつでもお知らせください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成初始设置。导入歌曲或将其拖入此窗口即可开始使用。使用过程中如有问题或建议，随时可点击左下角的“反馈与问题报告”按钮告诉我们。"
           }
         }
       }

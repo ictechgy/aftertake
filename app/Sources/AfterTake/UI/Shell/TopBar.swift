@@ -511,6 +511,11 @@ private struct TopBarMorePopover: View {
                     model.presentReleaseNotes()
                 }
                 EasyRowLine()
+                popoverRow(symbol: "bubble.left.and.exclamationmark.bubble.right", title: String(localized: "문의 · 버그 제보…")) {
+                    close()
+                    model.showFeedbackSheet = true
+                }
+                EasyRowLine()
                 popoverRow(symbol: "info.circle", title: String(localized: "이용 안내 · 모델 고지")) {
                     close()
                     model.showNoticesSheet = true

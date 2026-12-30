@@ -57,12 +57,27 @@ internal static class ReleaseNotesDialog
             list.Children.Add(expander);
         }
 
+        var thankYou = StudioWell(
+            Across(8,
+                (new FontIcon
+                {
+                    Glyph = "\uEB52",
+                    FontSize = 14,
+                    Foreground = Ui.Brush("AfterTakeWaveNowBrush"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                }, 0),
+                (Label(T("AfterTake를 사용해 주셔서 고마워요. 보내 주신 의견 덕분에 이번 업데이트도 만들 수 있었어요."), 12.5), -1)),
+            10);
+        thankYou.BorderBrush = Ui.Brush("AfterTakeEdgeBrush");
+        thankYou.BorderThickness = new Thickness(1);
+
         var body = Column(14,
+            thankYou,
             header,
             new ScrollViewer
             {
                 Content = list,
-                MaxHeight = 400,
+                MaxHeight = 360,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             });
         body.MinWidth = 440;

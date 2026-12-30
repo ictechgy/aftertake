@@ -1,7 +1,12 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
 using AfterTake.Core;
 
 namespace AfterTake.Core.Tests;
@@ -489,7 +494,92 @@ internal static partial class Program
             Check(StemTimeEstimator.Estimate(StemEstimateTarget.AudioSeparator, 180.0, "fast", useCudaGpu: true).MaxSeconds
                 < StemTimeEstimator.Estimate(StemEstimateTarget.AudioSeparator, 180.0, "fast", useCudaGpu: false).MinSeconds,
                 "audio-separator CUDA estimate is faster than CPU");
+
+            // Welcome thank-you alert fires once only after genuine initial Library tour.
+            var welcomePrefs = new AppPreferences { WelcomeThankYouPending = false, WelcomeThankYouSeen = false };
+            string welcomePath = Path.Combine(root, "welcome-prefs.json");
+            welcomePrefs.Save(welcomePath);
+            var loadedWelcome = AppPreferences.Load(welcomePath);
+            Check(!loadedWelcome.WelcomeThankYouPending && !loadedWelcome.WelcomeThankYouSeen, "Welcome flags roundtrip false");
+            var welcomeTour = new OnboardingLogic(loadedWelcome, false);
+            welcomeTour.ArmWelcomeThankYou();
+            loadedWelcome.Save(welcomePath);
+            var reloadedWelcome = AppPreferences.Load(welcomePath);
+            Check(reloadedWelcome.WelcomeThankYouPending && !reloadedWelcome.WelcomeThankYouSeen, "Welcome pending survives relaunch");
+            var replayTour = new OnboardingLogic(reloadedWelcome, false);
+            Check(replayTour.Start(library: true, replay: true), "Replay library tour starts");
+            replayTour.Skip();
+            Check(!replayTour.TakeWelcomeThankYouReady() && reloadedWelcome.WelcomeThankYouPending && !reloadedWelcome.WelcomeThankYouSeen,
+                "Replaying library tour never fires or clears pending welcome");
+            var firstTour = new OnboardingLogic(reloadedWelcome, false);
+            reloadedWelcome.LibraryTourSeen = false;
+            Check(firstTour.Start(library: true, replay: false), "Initial library tour starts");
+            firstTour.Skip();
+            Check(firstTour.TakeWelcomeThankYouReady() && !firstTour.TakeWelcomeThankYouReady()
+                && !reloadedWelcome.WelcomeThankYouPending && reloadedWelcome.WelcomeThankYouSeen,
+                "Initial library tour fires welcome once and marks seen");
+            var disablePrefs = new AppPreferences();
+            var disableTour = new OnboardingLogic(disablePrefs, false);
+            disableTour.ArmWelcomeThankYou();
+            disableTour.Start(library: true, replay: false);
+            disableTour.DisableAll();
+            Check(!disableTour.TakeWelcomeThankYouReady() && !disablePrefs.WelcomeThankYouPending,
+                "DisableAll clears pending welcome without showing");
+
+            // FeedbackClient allowlist, validation, diagnostics toggle and mocked transport.
+            Check(FeedbackClient.IsAllowedEndpoint(FeedbackClient.DefaultEndpointUrl), "Default feedback endpoint allowed");
+            Check(!FeedbackClient.IsAllowedEndpoint("http://justd2veloper.com/api/aftertake/feedback"), "HTTP feedback endpoint rejected");
+            Check(!FeedbackClient.IsAllowedEndpoint("https://example.com/api/aftertake/feedback"), "Foreign feedback host rejected");
+            Check(!FeedbackClient.IsAllowedEndpoint("https://user:pass@justd2veloper.com/api/aftertake/feedback"), "Userinfo feedback URL rejected");
+            Check(!FeedbackClient.IsAllowedEndpoint("https://justd2veloper.com:8443/api/aftertake/feedback"), "Non-default port feedback URL rejected");
+            Check(!FeedbackClient.IsAllowedEndpoint("https://justd2veloper.com/api/aftertake/feedback?x=1"), "Query feedback URL rejected");
+            Check(FeedbackClient.IsAllowedEndpoint("http://127.0.0.1:8787/api/aftertake/feedback", allowLoopbackHttp: true), "Loopback HTTP allowed in tests");
+            Check(!FeedbackClient.Validate("  1234 ", ""), "Short feedback message rejected");
+            Check(FeedbackClient.Validate("12345", ""), "5-char feedback message accepted");
+            Check(!FeedbackClient.Validate("hello\0world", ""), "NUL feedback message rejected");
+            Check(!FeedbackClient.Validate("valid message", new string('a', 201)), "Overlong feedback contact rejected");
+            var diagPayload = FeedbackClient.CreatePayload(FeedbackCategory.Bug, "  UI bug  ", " a@b.com ", includeDiagnostics: true, appVersion: "0.2.1", appBuild: 3, osVersion: "Windows 10.0.26100", locale: "ko");
+            var noDiagPayload = FeedbackClient.CreatePayload(FeedbackCategory.Feature, "More presets", "  ", includeDiagnostics: false, appVersion: "0.2.1", appBuild: 3, osVersion: "Windows 10.0.26100", locale: "en");
+            Check(diagPayload is { SchemaVersion: 1, Category: "bug", Message: "UI bug", Contact: "a@b.com", AppVersion: "0.2.1", AppBuild: "3", Platform: "windows", OsVersion: "Windows 10.0.26100", Locale: "ko" }, "Diagnostics payload populated");
+            Check(noDiagPayload is { Contact: null, AppVersion: null, AppBuild: null, Platform: null, OsVersion: null, Locale: null }, "No-diagnostics payload omits metadata");
+            using (var okClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.Created, """{"ok":true,"id":"win-1"}""")))
+            {
+                var okRes = FeedbackClient.SubmitAsync(diagPayload!, httpClient: okClient).GetAwaiter().GetResult();
+                Check(okRes is { Status: FeedbackSubmitStatus.Sent, Id: "win-1" }, "Feedback 201 ok");
+            }
+            using (var fakeOkClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.OK, """{"ok":false}""")))
+            {
+                var fakeRes = FeedbackClient.SubmitAsync(diagPayload!, httpClient: fakeOkClient).GetAwaiter().GetResult();
+                Check(fakeRes.Status == FeedbackSubmitStatus.ServerError, "Feedback 200 ok=false rejected");
+            }
+            using (var limitClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.TooManyRequests, """{"ok":false}""")))
+            {
+                var limitRes = FeedbackClient.SubmitAsync(diagPayload!, httpClient: limitClient).GetAwaiter().GetResult();
+                Check(limitRes.Status == FeedbackSubmitStatus.RateLimited, "Feedback 429 rate limited");
+            }
+            using (var downClient = new HttpClient(new StubFeedbackHandler(HttpStatusCode.ServiceUnavailable, """{"ok":false}""")))
+            {
+                var downRes = FeedbackClient.SubmitAsync(diagPayload!, httpClient: downClient).GetAwaiter().GetResult();
+                Check(downRes.Status == FeedbackSubmitStatus.ServerError, "Feedback 503 server error");
+            }
+            using (var netClient = new HttpClient(new StubFeedbackHandler(fail: true)))
+            {
+                var netRes = FeedbackClient.SubmitAsync(diagPayload!, httpClient: netClient).GetAwaiter().GetResult();
+                Check(netRes.Status == FeedbackSubmitStatus.NetworkError, "Feedback network error");
+            }
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class StubFeedbackHandler(HttpStatusCode status = HttpStatusCode.OK, string body = "{}", bool fail = false) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (fail) throw new HttpRequestException("offline");
+            return Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            });
+        }
     }
 }

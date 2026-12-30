@@ -225,7 +225,22 @@ struct ReleaseNotesSheet: View {
         let content = ReleaseNotesCatalog.entries(
             currentVersion: ReleaseNotesCatalog.currentBundleVersion(Bundle.main.infoDictionary)
         )
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 9) {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(Theme.waveNow))
+                Text("AfterTake를 사용해 주셔서 고마워요. 보내 주신 의견 덕분에 이번 업데이트도 만들 수 있었어요.")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color(Theme.ink))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Color(Theme.waveFill)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).strokeBorder(Color(Theme.waveNow).opacity(0.28), lineWidth: 1))
+
             HStack(alignment: .top, spacing: 12) {
                 AppIconMark(size: 40)
                 VStack(alignment: .leading, spacing: 4) {
@@ -275,7 +290,7 @@ struct ReleaseNotesSheet: View {
                 }
                 .padding(.bottom, 2)
             }
-            .frame(maxHeight: 420)
+            .frame(maxHeight: 380)
 
             HStack(spacing: 10) {
                 Button("전체 릴리스 노트 (GitHub)…") {

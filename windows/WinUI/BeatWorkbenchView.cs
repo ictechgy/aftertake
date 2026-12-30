@@ -181,6 +181,7 @@ public sealed partial class MainWindow
         _beatPage = page;
         _contentHost.Children.Add(page);
         _viewKind = WorkbenchView.Beat;
+        UpdateFeedbackButtonLayout();
     }
 
     private Task BeatEditAsync(Action edit) => Safe(() => ChangeSong(edit));

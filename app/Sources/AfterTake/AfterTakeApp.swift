@@ -187,6 +187,7 @@ struct AfterTakeApp: App {
                 Divider()
                 Button("릴리즈 노트…") { model.presentReleaseNotes() }
                 CheckForUpdatesButton(updater: updater)
+                Button("문의 · 버그 제보…") { model.showFeedbackSheet = true }
                 Button("문제 제보…") { NSWorkspace.shared.open(AppLinks.issues) }
             }
         }

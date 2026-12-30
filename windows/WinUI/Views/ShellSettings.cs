@@ -84,6 +84,7 @@ public sealed partial class MainWindow
             case WorkbenchView.Song: _timeline.CancelDrag(); ResetSongShell(preserveJobs: true); ShowWorkbench(); break;
         }
         if (_availableUpdate != null) SetAvailableUpdate(_availableUpdate);
+        RefreshFeedbackButton();
         if (_tour.IsOpen) DrawTour();
     }
 
@@ -99,7 +100,10 @@ public sealed partial class MainWindow
         {
             bool showingLang = _tour.ShouldShowFirstLaunchLanguage(_catalog.Length != 0);
             if (showingLang)
+            {
+                _tour.ArmWelcomeThankYou();
                 SwitchLanguage(AppLanguages.FirstChoice(await FirstLaunchLanguageDialog.ShowAsync(this), App.SystemLanguage));
+            }
             var (currentVersion, _) = UpdateChecker.ReadAssemblyVersion();
             bool hasHistory = _prefs.LanguagePromptSeen || _prefs.LibraryTourSeen || _prefs.SpotlightTourSeen
                 || _prefs.OnboardingSkipped || _catalog.Length != 0;
@@ -368,6 +372,7 @@ public sealed partial class MainWindow
                 menu.Items.Add(MenuItem(T("사용법 보기"), () => { StartTour(false, true); return Task.CompletedTask; }, "ReplaySong"));
                 menu.Items.Add(MenuItem(T("단축키"), () => ShortcutsDialog.ShowAsync(this), "Shortcuts"));
                 menu.Items.Add(MenuItem(T("릴리즈 노트"), () => ReleaseNotesDialog.ShowAsync(this), "ReleaseNotes"));
+                menu.Items.Add(MenuItem(T("문의 · 버그 제보…"), ShowFeedbackAsync, "Feedback"));
                 menu.Items.Add(MenuItem(T("이용 안내 · 모델 고지"), ShowNoticesAsync, "Notices"));
                 menu.Items.Add(MenuItem(T("업데이트 확인…"), () => ShowUpdateDialogAsync(true)));
             };
@@ -387,6 +392,7 @@ public sealed partial class MainWindow
             menu.Items.Add(MenuItem(T("휴대폰 앱 연결 준비 중"), ShowLinkAsync, "Phone"));
             menu.Items.Add(MenuItem(T("이용 안내 · 고지"), ShowNoticesAsync, "Notices"));
             menu.Items.Add(MenuItem(T("릴리즈 노트…"), () => ReleaseNotesDialog.ShowAsync(this), "ReleaseNotes"));
+            menu.Items.Add(MenuItem(T("문의 · 버그 제보…"), ShowFeedbackAsync, "Feedback"));
             menu.Items.Add(MenuItem(T("업데이트 확인…"), () => ShowUpdateDialogAsync(true)));
             if (!library)
             {

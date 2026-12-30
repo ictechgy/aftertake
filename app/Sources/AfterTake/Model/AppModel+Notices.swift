@@ -6,13 +6,41 @@ enum BeatBetaPrompt: Equatable, Sendable {
     case entered
 }
 
+/// Tracks whether the one-time welcome thank-you alert should fire right after the initial Library onboarding tour.
+nonisolated enum WelcomeThankYouPolicy {
+    static let pendingDefaultsKey = "welcomeThankYouPending"
+    static let seenDefaultsKey = "welcomeThankYouSeen"
+
+    static func shouldArm(
+        showingFirstLaunchLanguage: Bool,
+        alreadySeen: Bool,
+        isDebugRun: Bool,
+        isRunningTests: Bool,
+        isScriptedRun: Bool
+    ) -> Bool {
+        showingFirstLaunchLanguage && !alreadySeen && !isDebugRun && !isRunningTests && !isScriptedRun
+    }
+
+    static func shouldPresentAfterLibraryTour(
+        pending: Bool,
+        alreadySeen: Bool,
+        isReplay: Bool,
+        isDebugRun: Bool,
+        isRunningTests: Bool,
+        isScriptedRun: Bool
+    ) -> Bool {
+        pending && !alreadySeen && !isReplay && !isDebugRun && !isRunningTests && !isScriptedRun
+    }
+}
+
 extension AppModel {
     /// A sheet, a confirmation dialog or an alert of the main window is up: the onboarding spotlights wait, and the
     /// timeline's keys (Space, arrows) are not taken from it.
     var anyModalOrAlertOpen: Bool {
         showSetupGuide || showReleaseChecklist || showSaveSheet || showShortcuts
             || showLinkSheet || showingImportStemsSheet || showingCustomStemRunnersSheet
-            || showNoticesSheet || showReleaseNotesSheet || showHelpSheet || vocalRetakeMark != nil
+            || showNoticesSheet || showReleaseNotesSheet || showFeedbackSheet || showWelcomeThankYouAlert
+            || showHelpSheet || vocalRetakeMark != nil
             || pendingStemAction != nil || showBeatBetaAlert || showLinkComingSoonAlert
             || showFirstLaunchLanguageSheet || showLanguageRelaunchAlert
             || pendingDeleteMarksPrompt != nil

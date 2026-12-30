@@ -395,6 +395,18 @@
       "e2e": {"mac": [], "windows": [], "reason": "Auto-update checks are disabled in smoke runs (AFTERTAKE_DISABLE_UPDATES=1) and covered by unit tests."}
     },
     {
+      "id": "feedback",
+      "title": "In-app feedback and bug reports without requiring a GitHub account",
+      "claims": [],
+      "files": {
+        "mac": ["app/Sources/AfterTake/Model/FeedbackClient.swift", "app/Sources/AfterTake/UI/Sheets/FeedbackSheet.swift"],
+        "windows": ["windows/WinUI/Core/FeedbackClient.cs", "windows/WinUI/Views/Dialogs/FeedbackDialog.cs"]
+      },
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Sheets/FeedbackSheet.swift#FeedbackSheet", "app/Sources/AfterTake/Model/FeedbackClient.swift#FeedbackClient"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/FeedbackDialog.cs#FeedbackDialog", "windows/WinUI/Core/FeedbackClient.cs#FeedbackClient"]},
+      "e2e": {"mac": [], "windows": [], "reason": "Feedback submission calls an external HTTPS endpoint and is covered by mocked-transport unit tests on both Mac and Windows."}
+    },
+    {
       "id": "phone-link",
       "title": "Listen and mark from a phone",
       "claims": [],
@@ -414,7 +426,9 @@
           "app/Sources/AfterTake/UI/Shell/Overlays.swift",
           "app/Sources/AfterTake/UI/Common/**",
           "app/Sources/AfterTake/UI/Sheets/ReleaseNotesSheet.swift",
+          "app/Sources/AfterTake/UI/Sheets/FeedbackSheet.swift",
           "app/Sources/AfterTake/UI/Sheets/TermsAndNoticesSheet.swift",
+          "app/Sources/AfterTake/Model/FeedbackClient.swift",
           "app/Sources/AfterTake/Model/AppModel.swift",
           "app/Sources/AfterTake/Model/AppModel+Open.swift",
           "app/Sources/AfterTake/Model/AppModel+Polling.swift",
@@ -431,9 +445,11 @@
           "windows/WinUI/Views/Ui.cs",
           "windows/WinUI/Views/WindowSize.cs",
           "windows/WinUI/Views/Dialogs/ReleaseNotesDialog.cs",
+          "windows/WinUI/Views/Dialogs/FeedbackDialog.cs",
           "windows/WinUI/Views/Dialogs/NoticesDialog.cs",
           "windows/WinUI/Core/AppPreferences.cs",
           "windows/WinUI/Core/DialogQueue.cs",
+          "windows/WinUI/Core/FeedbackClient.cs",
           "windows/WinUI/Core/ReleaseNotesCatalog.cs",
           "windows/WinUI/Core/AfterTakeCoreClient.cs",
           "windows/WinUI/Core/AfterTakeCoreClient.Song.cs"
@@ -479,6 +495,7 @@
         {"mac": "app/Sources/AfterTake/UI/VocalRetakeSheet.swift", "windows": "windows/WinUI/Views/Dialogs/RetakeDialog.cs"},
         {"mac": "app/Sources/AfterTake/UI/Sheets/FirstLaunchLanguageSheet.swift", "windows": "windows/WinUI/Views/Dialogs/FirstLaunchLanguageDialog.cs"},
         {"mac": "app/Sources/AfterTake/UI/Sheets/ReleaseNotesSheet.swift", "windows": "windows/WinUI/Views/Dialogs/ReleaseNotesDialog.cs"},
+        {"mac": "app/Sources/AfterTake/UI/Sheets/FeedbackSheet.swift", "windows": "windows/WinUI/Views/Dialogs/FeedbackDialog.cs"},
         {"mac": "app/Sources/AfterTake/UI/Sheets/SaveSongSheet.swift", "windows": "windows/WinUI/Views/Dialogs/SaveSongDialog.cs"},
         {"mac": "app/Sources/AfterTake/UI/Sheets/SetupGuideSheet.swift", "windows": "windows/WinUI/Views/Dialogs/SetupGuideDialog.cs"},
         {"mac": "app/Sources/AfterTake/UI/Sheets/ShortcutsSheet.swift", "windows": "windows/WinUI/Views/Dialogs/ShortcutsDialog.cs"},

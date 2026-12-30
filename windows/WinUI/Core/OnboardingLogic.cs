@@ -21,6 +21,21 @@ public sealed class OnboardingLogic(AppPreferences preferences, bool suppressed)
     public bool IsOpen => Count != 0;
     public bool Library { get; private set; }
     public ContextualGuide? Guide { get; private set; }
+    private bool _isReplay;
+    private bool _welcomeReady;
+
+    public void ArmWelcomeThankYou()
+    {
+        if (!suppressed && !preferences.WelcomeThankYouSeen)
+            preferences.WelcomeThankYouPending = true;
+    }
+
+    public bool TakeWelcomeThankYouReady()
+    {
+        if (!_welcomeReady) return false;
+        _welcomeReady = false;
+        return true;
+    }
 
     public bool Start(bool library, bool replay = false)
     {
@@ -32,6 +47,7 @@ public sealed class OnboardingLogic(AppPreferences preferences, bool suppressed)
         }
         else if (preferences.OnboardingSkipped || (library ? preferences.LibraryTourSeen : preferences.SpotlightTourSeen)) return false;
         Library = library;
+        _isReplay = replay;
         Count = library ? Enum.GetValues<LibrarySpotlightStep>().Length : Enum.GetValues<SongSpotlightStep>().Length;
         return true;
     }
@@ -66,15 +82,25 @@ public sealed class OnboardingLogic(AppPreferences preferences, bool suppressed)
     public void Skip()
     {
         if (!IsOpen) return;
+        bool finishedInitialLibrary = Guide is null && Library && !_isReplay;
+        _isReplay = false;
         if (Guide is { } guide) preferences.GuidesSeen[Key(guide)] = true;
         else if (Library) preferences.LibraryTourSeen = true;
         else preferences.SpotlightTourSeen = true;
+        if (finishedInitialLibrary && !suppressed && preferences.WelcomeThankYouPending && !preferences.WelcomeThankYouSeen)
+        {
+            preferences.WelcomeThankYouPending = false;
+            preferences.WelcomeThankYouSeen = true;
+            _welcomeReady = true;
+        }
         Guide = null;
         Index = Count = 0;
     }
 
     public void DisableAll()
     {
+        preferences.WelcomeThankYouPending = false;
+        _welcomeReady = false;
         Skip();
         preferences.OnboardingSkipped = true;
         preferences.LibraryTourSeen = preferences.SpotlightTourSeen = true;

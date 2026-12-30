@@ -3467,4 +3467,96 @@ T: dict[str, tuple[str, str, str]] = {
         'Protects unsaved beat recordings when quitting or switching projects, and hardens import failure rollback and stem backup recovery.',
         'ビート録音中の終了・切り替え時に未保存の録音を保護し、読み込み失敗時のロールバックとステムバックアップ復元の安定性を強化しました。',
         '在节拍录音期间退出或切换项目时保护未保存的录音，并加强了导入失败回滚和分轨备份恢复的可靠性。'),
+    '문의 · 버그 제보': (
+        'Feedback · Report Bug',
+        'お問い合わせ・バグ報告',
+        '反馈与问题报告'),
+    '문의 · 버그 제보…': (
+        'Feedback · Report Bug…',
+        'お問い合わせ・バグ報告…',
+        '反馈与问题报告…'),
+    '버그 제보': (
+        'Bug Report',
+        'バグ報告',
+        '错误报告'),
+    '기능 제안': (
+        'Feature Request',
+        '機能提案',
+        '功能建议'),
+    '일반 문의': (
+        'Question',
+        'お問い合わせ',
+        '一般咨询'),
+    'GitHub 계정 없이도 바로 의견을 보낼 수 있어요.': (
+        'Send your thoughts directly — no GitHub account required.',
+        'GitHub アカウントがなくても、ここからすぐご意見を送れます。',
+        '无需 GitHub 账号，也可以在这里直接发送反馈。'),
+    '내용': (
+        'Message',
+        '内容',
+        '内容'),
+    '어떤 점이 불편했거나 바라는 점이 있는지 편하게 적어 주세요. (최소 5자)': (
+        'Tell us what went wrong or what you’d like to see. (min. 5 characters)',
+        '不便に感じた点やご要望をお気軽にお書きください（5文字以上）。',
+        '请告诉我们遇到的问题或希望改进的地方（至少 5 个字符）。'),
+    '답변 받을 이메일 (선택)': (
+        'Reply email (optional)',
+        '返信先メールアドレス（任意）',
+        '回复邮箱（可选）'),
+    '연락처는 최대 200자까지 입력할 수 있어요.': (
+        'Contact info can be up to 200 characters.',
+        '連絡先は最大200文字まで入力できます。',
+        '联系方式最多可输入 200 个字符。'),
+    '앱 버전 및 OS 정보 함께 보내기': (
+        'Include app version and OS info',
+        'アプリのバージョンと OS 情報を一緒に送る',
+        '附带应用版本和系统信息'),
+    '곡 파일·경로·프로젝트 이름은 절대 보내지 않아요.': (
+        'Audio files, file paths, and project names are never sent.',
+        '音声ファイル・パス・プロジェクト名が送信されることはありません。',
+        '绝不会发送音频文件、路径或项目名称。'),
+    '내용 복사': (
+        'Copy draft',
+        '内容をコピー',
+        '复制内容'),
+    '복사됨': (
+        'Copied',
+        'コピーしました',
+        '已复制'),
+    '소중한 의견이 전달됐어요. 감사합니다!': (
+        'Your feedback has been sent. Thank you!',
+        'ご意見を受け取りました。ありがとうございます！',
+        '您的反馈已发送，非常感谢！'),
+    'GitHub Issues 열기…': (
+        'Open GitHub Issues…',
+        'GitHub Issues を開く…',
+        '打开 GitHub Issues…'),
+    '보내는 중…': (
+        'Sending…',
+        '送信中…',
+        '正在发送…'),
+    '보내기': (
+        'Send',
+        '送信',
+        '发送'),
+    '잠시 후 다시 시도해 주세요. (시간당 전송 횟수 초과)': (
+        'Please try again later. (Hourly submission limit reached.)',
+        'しばらくしてからもう一度お試しください（1時間あたりの送信上限に達しました）。',
+        '请稍后再试（已达每小时发送次数上限）。'),
+    '전송하지 못했어요. 네트워크 연결을 확인하거나 내용을 복사해 GitHub Issues로 남겨 주세요.': (
+        'Couldn’t send. Check your connection, or copy your draft and post it on GitHub Issues.',
+        '送信できませんでした。ネットワーク接続をご確認いただくか、内容をコピーして GitHub Issues に投稿してください。',
+        '无法发送。请检查网络连接，或复制内容并提交至 GitHub Issues。'),
+    'AfterTake를 사용해 주셔서 감사합니다': (
+        'Thank you for using AfterTake',
+        'AfterTake をご利用いただきありがとうございます',
+        '感谢使用 AfterTake'),
+    '첫 설정을 마쳤어요. 노래 파일을 불러오거나 창에 끌어다 놓아 바로 시작해 보세요. 사용 중 불편한 점이나 의견은 왼쪽 아래 ‘문의 · 버그 제보’ 버튼으로 언제든 알려 주세요.': (
+        'You’re all set. Import a song or drag it into this window to get started. Whenever you have feedback or run into an issue, use the Feedback · Report Bug button at the bottom left.',
+        '初期設定が完了しました。曲を読み込むかウィンドウにドラッグして始めましょう。気になる点やご意見は左下の「お問い合わせ・バグ報告」ボタンからいつでもお知らせください。',
+        '已完成初始设置。导入歌曲或将其拖入此窗口即可开始使用。使用过程中如有问题或建议，随时可点击左下角的“反馈与问题报告”按钮告诉我们。'),
+    'AfterTake를 사용해 주셔서 고마워요. 보내 주신 의견 덕분에 이번 업데이트도 만들 수 있었어요.': (
+        'Thank you for using AfterTake — your feedback helped shape this update.',
+        'AfterTake をご利用いただきありがとうございます。皆さまのご意見のおかげで、今回のアップデートをお届けできました。',
+        '感谢使用 AfterTake，正因为有您的反馈，我们才能完成本次更新。'),
 }
