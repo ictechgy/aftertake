@@ -173,6 +173,101 @@
       "made": "2026-12-27",
       "tree": "eb1fcce0137bc53ccab473f3e6df4c11b64514be",
       "note": "Owner confirmed Windows v0.2.0 real audio playback, stem separation, and listening verification"
+    },
+    {
+      "gate": "eyes.mac",
+      "what": "ack",
+      "made": "2026-12-31",
+      "tree": "8f7fae657de3f05a9c8db7852fcc4a95d88bf899",
+      "note": "Owner confirmed Mac v0.2.1 live UI including top-right feedback button, one-time feedback tip callout, welcome alert, release notes banner, and peak/codec views on fdffd29"
+    },
+    {
+      "gate": "release-notes.mac",
+      "what": "ack",
+      "made": "2026-12-31",
+      "tree": "8f7fae657de3f05a9c8db7852fcc4a95d88bf899",
+      "note": "Owner confirmed bundled v0.2.1 4-language release notes and thank-you banner in live AfterTake.app on fdffd29"
+    },
+    {
+      "gate": "listening",
+      "what": "ack",
+      "made": "2026-12-31",
+      "tree": "8f7fae657de3f05a9c8db7852fcc4a95d88bf899",
+      "note": "Owner confirmed real audio playback, loudness-matched comparison, and listening verification on Mac and Windows v0.2.1 (fdffd29)"
+    },
+    {
+      "gate": "eyes.win",
+      "what": "ack",
+      "made": "2026-12-31",
+      "tree": "8f7fae657de3f05a9c8db7852fcc4a95d88bf899",
+      "note": "Owner confirmed Windows v0.2.1 live UI including top-right feedback button, one-time feedback tip callout, welcome alert, release notes banner, and CUDA external runner UI on fdffd29"
+    },
+    {
+      "gate": "win-live-qa",
+      "what": "ack",
+      "made": "2026-12-31",
+      "tree": "8f7fae657de3f05a9c8db7852fcc4a95d88bf899",
+      "note": "God Desktop Win11 RTX 5090 clean-worktree live QA PASS (GUI 11/11 incl. 7b mic, crash_log_lines=0) on fdffd29",
+      "proof": {
+        "file": "qa-result-win-v021.json",
+        "qa_sha256": "ef65f5daa0031bda11f24a75b867dbb454a44f38e1fdafc5eeeca9c4f0c03fd3",
+        "commit": "fdffd290b8294c0698e3bc1f37f7393b16426dd0",
+        "exe_sha256": "c1b920a0d05c3dedb0024bf435385d10a823758276dbddbae300c95e36611f25",
+        "app_sha256": "6fd1a14ee88e3355fa4ecc6f8d2de19b8d8ce129f6c4e247e622ba1d71913992",
+        "gui_status": "PASS",
+        "gui_passed": 11,
+        "gui_failed": 0,
+        "gui_skipped": 0,
+        "gui_missing": 0,
+        "gui_step_ids": [
+          "1",
+          "2",
+          "3",
+          "4a",
+          "4b",
+          "5",
+          "6",
+          "7a",
+          "7b",
+          "8",
+          "9"
+        ],
+        "crash_log_lines": 0
+      }
+    },
+    {
+      "gate": "win-gpu-stems",
+      "what": "ack",
+      "made": "2026-12-31",
+      "tree": "8f7fae657de3f05a9c8db7852fcc4a95d88bf899",
+      "note": "God Desktop RTX 5090 DirectML 2/2 and CPU 2/2 stem benchmarks PASS without fallback on fdffd29",
+      "proof": {
+        "file": "qa-result-win-v021.json",
+        "qa_sha256": "ef65f5daa0031bda11f24a75b867dbb454a44f38e1fdafc5eeeca9c4f0c03fd3",
+        "commit": "fdffd290b8294c0698e3bc1f37f7393b16426dd0",
+        "exe_sha256": "c1b920a0d05c3dedb0024bf435385d10a823758276dbddbae300c95e36611f25",
+        "app_sha256": "6fd1a14ee88e3355fa4ecc6f8d2de19b8d8ce129f6c4e247e622ba1d71913992",
+        "gui_status": "PASS",
+        "gpu_bench_status": "PASS",
+        "gui_passed": 11,
+        "gui_failed": 0,
+        "gui_skipped": 0,
+        "gui_missing": 0,
+        "gui_step_ids": [
+          "1",
+          "2",
+          "3",
+          "4a",
+          "4b",
+          "5",
+          "6",
+          "7a",
+          "7b",
+          "8",
+          "9"
+        ],
+        "crash_log_lines": 0
+      }
     }
   ]
 }
