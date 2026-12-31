@@ -181,7 +181,6 @@ public sealed partial class MainWindow
         _beatPage = page;
         _contentHost.Children.Add(page);
         _viewKind = WorkbenchView.Beat;
-        UpdateFeedbackButtonLayout();
     }
 
     private Task BeatEditAsync(Action edit) => Safe(() => ChangeSong(edit));
@@ -221,7 +220,7 @@ public sealed partial class MainWindow
         var redo = SymbolButton("\uE7A6", T("다시 실행"), () => _ = BeatEditAsync(() => _core.BeatRedo()), "Ctrl+Shift+Z");
         redo.IsEnabled = _state?["can_redo"]?.GetValue<bool>() == true;
         var bar = StudioBar(Across(10, (back, 0), (title, -1), (Row(6, home, _playButton, _timeLabel, loop, metronome), 0),
-            (Row(2, undo, redo, OverflowButton()), 0)), 56);
+            (Row(2, undo, redo, FeedbackTopBarButton(compact: true), OverflowButton()), 0)), 56);
 
         var tempo = Number(T("빠르기"), 50, 200, 1, beat["tempo"]?.GetValue<double>() ?? 92, v => _core.BeatSetTempo(v));
         var swing = Number(T("스윙 바꾸기"), 0.5, 0.75, 0.01, beat["swing"]?.GetValue<double>() ?? 0.5, v => _core.BeatSetSwing(v));

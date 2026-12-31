@@ -69,6 +69,7 @@ struct EmptyProject: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color(Theme.ink))
                 Spacer()
+                FeedbackTopBarButton(compact: false) { model.showFeedbackSheet = true }
                 Button { model.replayOnboarding() } label: {
                     Image(systemName: "questionmark.circle")
                         .font(.system(size: 13.5, weight: .medium))

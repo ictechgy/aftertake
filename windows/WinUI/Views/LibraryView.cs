@@ -32,7 +32,7 @@ public sealed partial class MainWindow
         var help = Named(QuietButton("?", () => StartTour(true, true)), T("곡 목록 안내 다시 보기"), "ReplayLibrary");
         help.FontSize = 17;
         var top = StudioBar(Across(10, (Row(9, AppIconView(24), Label("AfterTake", 16, true)), -1),
-            (Row(7, help, SettingButton(false), SettingButton(true), OverflowButton(library: true), AiButton()), 0)), 48);
+            (Row(7, FeedbackTopBarButton(compact: false), help, SettingButton(false), SettingButton(true), OverflowButton(library: true), AiButton()), 0)), 48);
         page.Children.Add(top);
 
         var center = Column(20);

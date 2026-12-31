@@ -123,16 +123,6 @@ struct ContentView: View {
         .overlay {
             CheckupHUD(model: model)
         }
-        .overlay(alignment: .bottomLeading) {
-            if !keyCapturingOverlay && !isDropTargeted {
-                FeedbackFloatingButton {
-                    model.showFeedbackSheet = true
-                }
-                .padding(.leading, 14)
-                .padding(.bottom, 14)
-                .transition(.opacity)
-            }
-        }
         .overlay(alignment: .bottomTrailing) {
             if let update = updater.visibleUpdateBadge, !keyCapturingOverlay {
                 UpdateAvailableBadge(
@@ -274,7 +264,7 @@ struct ContentView: View {
         .alert(String(localized: "AfterTake를 사용해 주셔서 감사합니다"), isPresented: $model.showWelcomeThankYouAlert) {
             Button(String(localized: "시작하기"), role: .cancel) {}
         } message: {
-            Text("첫 설정을 마쳤어요. 노래 파일을 불러오거나 창에 끌어다 놓아 바로 시작해 보세요. 사용 중 불편한 점이나 의견은 왼쪽 아래 ‘문의 · 버그 제보’ 버튼으로 언제든 알려 주세요.")
+            Text("첫 설정을 마쳤어요. 노래 파일을 불러오거나 창에 끌어다 놓아 바로 시작해 보세요. 사용 중 불편한 점이나 의견은 화면 오른쪽 위 ‘문의 · 버그 제보’ 버튼으로 언제든 알려 주세요.")
         }
         .sheet(item: $model.vocalRetakeMark) { mark in
             VocalRetakeSheet(model: model, mark: mark)

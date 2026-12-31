@@ -920,9 +920,9 @@ final class EasyTests: ProjectTestCase {
                 + TopBar.timeReadoutWidth
                 + TopBar.iconButtonWidth          // loop icon
                 + TopBar.speedMenuWidth
-                + TopBar.iconButtonWidth * 3      // undo + settings + overflow
+                + TopBar.iconButtonWidth * 4      // undo + feedback + settings + overflow
                 + saveW
-                + TopBar.itemSpacing * 9
+                + TopBar.itemSpacing * 10
             XCTAssertLessThanOrEqual(baseTotal, innerWidth, "\(lang) TopBar 960pt base overflow: \(baseTotal) > \(innerWidth) (\(listText) / \(saveText))")
 
             // Level 6 keeps divider + titleMax(88) visible in the 960pt bar

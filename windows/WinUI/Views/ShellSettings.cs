@@ -84,7 +84,6 @@ public sealed partial class MainWindow
             case WorkbenchView.Song: _timeline.CancelDrag(); ResetSongShell(preserveJobs: true); ShowWorkbench(); break;
         }
         if (_availableUpdate != null) SetAvailableUpdate(_availableUpdate);
-        RefreshFeedbackButton();
         if (_tour.IsOpen) DrawTour();
     }
 
@@ -219,6 +218,27 @@ public sealed partial class MainWindow
     {
         var b = SymbolButton("\uE713", T("설정"), () => _ = Safe(ShowSettingsDialogAsync));
         AutomationProperties.SetAutomationId(b, "Settings");
+        return b;
+    }
+
+    private Button FeedbackTopBarButton(bool compact)
+    {
+        Button b;
+        if (compact)
+        {
+            b = SymbolButton("\uED15", T("문의 · 버그 제보"), () => _ = Safe(ShowFeedbackAsync));
+        }
+        else
+        {
+            b = OutlineButton("", () => _ = Safe(ShowFeedbackAsync));
+            b.Content = IconText("\uED15", T("문의 · 버그 제보"), 12);
+            b.CornerRadius = new CornerRadius(16);
+            b.Padding = new Thickness(11, 4, 11, 5);
+            b.MinHeight = 30;
+            ToolTipService.SetToolTip(b, T("문의 · 버그 제보"));
+            Named(b, T("문의 · 버그 제보"));
+        }
+        AutomationProperties.SetAutomationId(b, "FeedbackButton");
         return b;
     }
 

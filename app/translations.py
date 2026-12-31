@@ -3555,10 +3555,10 @@ T: dict[str, tuple[str, str, str]] = {
         'Thank you for using AfterTake',
         'AfterTake をご利用いただきありがとうございます',
         '感谢使用 AfterTake'),
-    '첫 설정을 마쳤어요. 노래 파일을 불러오거나 창에 끌어다 놓아 바로 시작해 보세요. 사용 중 불편한 점이나 의견은 왼쪽 아래 ‘문의 · 버그 제보’ 버튼으로 언제든 알려 주세요.': (
-        'You’re all set. Import a song or drag it into this window to get started. Whenever you have feedback or run into an issue, use the Feedback · Report Bug button at the bottom left.',
-        '初期設定が完了しました。曲を読み込むかウィンドウにドラッグして始めましょう。気になる点やご意見は左下の「お問い合わせ・バグ報告」ボタンからいつでもお知らせください。',
-        '已完成初始设置。导入歌曲或将其拖入此窗口即可开始使用。使用过程中如有问题或建议，随时可点击左下角的“反馈与问题报告”按钮告诉我们。'),
+    '첫 설정을 마쳤어요. 노래 파일을 불러오거나 창에 끌어다 놓아 바로 시작해 보세요. 사용 중 불편한 점이나 의견은 화면 오른쪽 위 ‘문의 · 버그 제보’ 버튼으로 언제든 알려 주세요.': (
+        'You’re all set. Import a song or drag it into this window to get started. Whenever you have feedback or run into an issue, use the Feedback · Report Bug button at the top right.',
+        '初期設定が完了しました。曲を読み込むかウィンドウにドラッグして始めましょう。気になる点やご意見は右上の「お問い合わせ・バグ報告」ボタンからいつでもお知らせください。',
+        '已完成初始设置。导入歌曲或将其拖入此窗口即可开始使用。使用过程中如有问题或建议，随时可点击右上角的“反馈与问题报告”按钮告诉我们。'),
     'AfterTake를 사용해 주셔서 고마워요. 보내 주신 의견 덕분에 이번 업데이트도 만들 수 있었어요.': (
         'Thank you for using AfterTake — your feedback helped shape this update.',
         'AfterTake をご利用いただきありがとうございます。皆さまのご意見のおかげで、今回のアップデートをお届けできました。',

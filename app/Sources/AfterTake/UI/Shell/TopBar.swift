@@ -285,6 +285,9 @@ struct TopBar: View {
             .help(String(localized: "방금 작업 되돌리기 (⌘Z)"))
             .accessibilityLabel(String(localized: "되돌리기"))
 
+            FeedbackTopBarButton(compact: true) { model.showFeedbackSheet = true }
+                .frame(width: Self.iconButtonWidth, height: 34)
+
             SettingsButton()
                 .frame(width: Self.iconButtonWidth, height: 34)
 

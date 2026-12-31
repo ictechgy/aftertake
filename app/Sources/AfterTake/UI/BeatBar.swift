@@ -179,6 +179,7 @@ struct BeatBar: View {
                 .help(beat.isPreviewingProposal
                       ? String(localized: "AI 제안을 적용하거나 '내 비트'로 돌아간 뒤 만들 수 있어요")
                       : String(localized: "Suno에 넘길 반주 WAV 파일을 만들어요"))
+                if d.showSettings { FeedbackTopBarButton(compact: true) { model.showFeedbackSheet = true } }
                 if d.showSettings { SettingsButton() }
                 if d.showPill { ConnectionStatusPill(model: model, compact: d.compactPill) }
             }
@@ -241,6 +242,8 @@ struct BeatBar: View {
                     Button("설정…") { NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) }
                 }
             }
+            Divider()
+            Button("문의 · 버그 제보…") { model.showFeedbackSheet = true }
             Divider()
             Menu("화면 테마") {
                 Picker("화면 테마", selection: $model.appearance) {

@@ -159,37 +159,40 @@ struct Toast: View {
     }
 }
 
-/// Quiet floating bottom-left pill for opening the in-app feedback & bug-report sheet from any screen.
-struct FeedbackFloatingButton: View {
+/// Quiet top-bar button for opening the in-app feedback & bug-report sheet (pill on Library, icon on Song/Beat).
+struct FeedbackTopBarButton: View {
+    var compact: Bool = false
     let action: () -> Void
     @State private var hover = false
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let shape = Capsule()
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(hover ? Theme.ink : Theme.sub))
-                Text("문의 · 버그 제보")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(Theme.ink))
-                    .lineLimit(1)
+        if compact {
+            IconButton(symbol: "bubble.left.and.exclamationmark.bubble.right",
+                       help: String(localized: "문의 · 버그 제보"),
+                       action: action)
+        } else {
+            let shape = Capsule()
+            Button(action: action) {
+                HStack(spacing: 6) {
+                    Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(hover ? Theme.ink : Theme.sub))
+                    Text("문의 · 버그 제보")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(Theme.ink))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(shape.fill(Color(hover ? Theme.well : Theme.lane)))
+                .overlay(shape.strokeBorder(Color(hover ? Theme.ink.withAlphaComponent(0.24) : Theme.edge), lineWidth: 1))
+                .contentShape(shape)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .background(
-                shape.fill(Color(hover ? Theme.well : Theme.elevated))
-                    .shadow(color: .black.opacity(scheme == .dark ? 0.36 : 0.12), radius: 10, y: 3)
-            )
-            .overlay(shape.strokeBorder(Color(hover ? Theme.ink.withAlphaComponent(0.24) : Theme.edge), lineWidth: 1))
-            .contentShape(shape)
+            .buttonStyle(.plain)
+            .onHover { hover = $0 }
+            .help(String(localized: "문의 · 버그 제보"))
+            .accessibilityLabel(String(localized: "문의 · 버그 제보"))
         }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .help(String(localized: "문의 · 버그 제보"))
-        .accessibilityLabel(String(localized: "문의 · 버그 제보"))
     }
 }
 

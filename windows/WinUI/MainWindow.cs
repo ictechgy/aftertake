@@ -47,7 +47,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         Margin = new Thickness(0, 0, 20, 20),
         Visibility = Visibility.Collapsed,
     };
-    private Border? _feedbackHost;
     private readonly UpdateChecker _updater = new();
     private UpdateInfo? _availableUpdate;
     private UpdateCheckResult? _lastUpdateResult;
@@ -206,16 +205,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         ApplyTheme();
         SyncTheme();
         _root.Children.Add(_contentHost);
-        _feedbackHost = new Border
-        {
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(16, 0, 0, 16),
-        };
-        _root.Children.Add(_feedbackHost);
         _root.Children.Add(_updateBadgeHost);
         _root.Children.Add(_notices);
-        RefreshFeedbackButton();
         SetWindowIcon();
         SetWindowSize();
         WatchPointer();
@@ -789,40 +780,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         Title = Strings.T("AfterTake를 사용해 주셔서 감사합니다"),
         Content = new TextBlock
         {
-            Text = Strings.T("첫 설정을 마쳤어요. 노래 파일을 불러오거나 창에 끌어다 놓아 바로 시작해 보세요. 사용 중 불편한 점이나 의견은 왼쪽 아래 ‘문의 · 버그 제보’ 버튼으로 언제든 알려 주세요."),
+            Text = Strings.T("첫 설정을 마쳤어요. 노래 파일을 불러오거나 창에 끌어다 놓아 바로 시작해 보세요. 사용 중 불편한 점이나 의견은 화면 오른쪽 위 ‘문의 · 버그 제보’ 버튼으로 언제든 알려 주세요."),
             TextWrapping = TextWrapping.Wrap,
         },
         PrimaryButtonText = Strings.T("시작하기"),
         DefaultButton = ContentDialogButton.Primary,
     });
-
-    private void RefreshFeedbackButton()
-    {
-        if (_feedbackHost is null) return;
-        var button = StudioUi.OutlineButton("", () => _ = Safe(ShowFeedbackAsync));
-        button.Content = StudioUi.IconText("\uED15", Strings.T("문의 · 버그 제보"), 12);
-        button.CornerRadius = new CornerRadius(18);
-        button.Padding = new Thickness(12, 5, 12, 6);
-        button.MinHeight = 30;
-        button.Background = Ui.Brush("AfterTakeElevatedBrush");
-        button.BorderBrush = Ui.Brush("AfterTakeEdgeBrush");
-        StudioUi.Named(button, Strings.T("문의 · 버그 제보"), "FeedbackButton");
-        _feedbackHost.Child = button;
-        UpdateFeedbackButtonLayout();
-    }
-
-    private void UpdateFeedbackButtonLayout()
-    {
-        if (_feedbackHost is null) return;
-        bool hasFooter = _footerPanel is { Visibility: Visibility.Visible }
-            || (_viewKind == WorkbenchView.Beat);
-        bool bandBarVisible = _viewKind == WorkbenchView.Song && _bandBarHost is { Visibility: Visibility.Visible };
-        bool hide = _tour.IsOpen || bandBarVisible;
-        double bottom = hasFooter ? 56 : 16;
-        _feedbackHost.Margin = new Thickness(16, 0, 0, bottom);
-        _feedbackHost.Visibility = hide ? Visibility.Collapsed : Visibility.Visible;
-        _feedbackHost.IsHitTestVisible = !hide;
-    }
 
     private Task ShowUpdateDialogAsync(bool recheck) => Safe(async () =>
     {
@@ -972,7 +935,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _contentHost.Children.Clear();
         RenewIdleSession();
         BuildLibrary();
-        UpdateFeedbackButtonLayout();
     }
 
     private string ProjectsPath => Environment.GetEnvironmentVariable("AFTERTAKE_PROJECTS") is { Length: > 0 } custom
@@ -1566,7 +1528,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         UpdateStemsHud(rebuild: _stemsHudTitle is null);
         UpdateBandBar();
         ObserveGuides();
-        UpdateFeedbackButtonLayout();
         if (StemsSignature(_state) != _stemsSignature && !_loadingStems) _ = SyncStemsAsync(_projectVersion);
     }
 
@@ -1756,7 +1717,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         {
             _bandBarHost.Child = null;
             _bandBarHost.Visibility = Visibility.Collapsed;
-            UpdateFeedbackButtonLayout();
             return;
         }
         string hz = $"{band[0]!.GetValue<double>():0}–{band[1]!.GetValue<double>():0} Hz";
@@ -1783,7 +1743,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             Child = StudioUi.Row(8, StudioUi.Label(hz, 12, true, "AfterTakeHudInkBrush"), create, soloBtn, clear),
         };
         _bandBarHost.Visibility = Visibility.Visible;
-        UpdateFeedbackButtonLayout();
     }
 
     private void ShowTimeline()
@@ -1833,7 +1792,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             || (_viewKind == WorkbenchView.Library && !string.IsNullOrEmpty(_status) && _status != "AfterTake");
         if (_footerPanel is not null)
             _footerPanel.Visibility = showFooter ? Visibility.Visible : Visibility.Collapsed;
-        UpdateFeedbackButtonLayout();
     }
 
     private Task OpenOutputFolderAsync()

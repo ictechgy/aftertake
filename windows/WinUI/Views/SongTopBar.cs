@@ -92,10 +92,11 @@ public sealed partial class MainWindow
 
         var undo = SymbolButton("\uE7A7", T("되돌리기"), () => _ = Safe(() => ChangeSong(() => _core.Undo())), "Ctrl+Z");
         undo.IsEnabled = _state?["undo"]?["can_undo"]?.GetValue<bool>() == true;
+        var feedback = FeedbackTopBarButton(compact: true);
         var settings = SettingsGearButton();
         _saveButton = SaveButton();
         var ai = AiButton();
-        var actions = Row(6, ai, undo, settings, OverflowButton(song: true), _saveButton);
+        var actions = Row(6, ai, undo, feedback, settings, OverflowButton(song: true), _saveButton);
 
         var bar = Across(10, (back, 0), (title, -1), (tools, 0), (actions, 0));
         // In this order: first what says something twice or has a key of its own.
@@ -107,6 +108,7 @@ public sealed partial class MainWindow
             away => title.Visibility = Seen(!away),
             away => { _aiCompact = away; ShowAiWord(); },
             away => zoom.Visibility = Seen(!away),
+            away => feedback.Visibility = Seen(!away),
             away => backWord.Visibility = Seen(!away),
             away => _saveButton.Content = T(away ? "topbar.save.short" : "고친 곡 저장…"),
             away => speed.Visibility = Seen(!away),

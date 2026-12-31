@@ -21,6 +21,7 @@
       "Notices": "terms and licences",
       "ReleaseNotes": "release notes dialog",
       "Feedback": "open the in-app feedback and bug-report dialog",
+      "FeedbackButton": "top-bar feedback and bug-report button",
       "AiSetup": "connect an AI tool",
       "Settings": "open app settings",
       "SpectrumToggle": "show or hide the spectrogram",
@@ -90,8 +91,7 @@
       "Beat.Clip": "which clip the piano roll shows"
     },
     "windows/WinUI/MainWindow.cs": {
-      "CreateBandMark": "create marker from spectrogram band selection",
-      "FeedbackButton": "floating bottom-left feedback and bug-report button"
+      "CreateBandMark": "create marker from spectrogram band selection"
     },
     "windows/WinUI/Views/Dialogs/FeedbackDialog.cs": {
       "Feedback.Message": "feedback message input box",
