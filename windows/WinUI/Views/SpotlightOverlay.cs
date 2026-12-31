@@ -123,8 +123,10 @@ public sealed partial class MainWindow
             SavePreferences();
             if (_tour.TakeWelcomeThankYouReady())
                 _ = Safe(ShowWelcomeThankYouAsync);
+            UpdateFeedbackTip();
             return;
         }
+        UpdateFeedbackTip();
         var hint = CurrentHint();
         bool guide = _tour.Guide != null;
         string count = guide ? "" : $"  {_tour.Index + 1} / {_tour.Count}";

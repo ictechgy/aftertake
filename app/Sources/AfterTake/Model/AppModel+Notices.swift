@@ -35,6 +35,27 @@ nonisolated enum WelcomeThankYouPolicy {
     }
 }
 
+/// Tracks whether the one-time speech bubble pointing to the top-right feedback button should show.
+nonisolated enum FeedbackTipPolicy {
+    static let seenDefaultsKey = "feedbackTipSeen"
+
+    static func shouldShow(
+        alreadySeen: Bool,
+        anyModalOrAlertOpen: Bool,
+        keyCapturingOverlayOpen: Bool,
+        isDropTargeted: Bool,
+        pendingInitialTourOrWelcome: Bool,
+        isDebugRun: Bool,
+        isRunningTests: Bool,
+        isScriptedRun: Bool,
+        skipOnboardingEnv: Bool
+    ) -> Bool {
+        !alreadySeen && !anyModalOrAlertOpen && !keyCapturingOverlayOpen
+            && !isDropTargeted && !pendingInitialTourOrWelcome
+            && !isDebugRun && !isRunningTests && !isScriptedRun && !skipOnboardingEnv
+    }
+}
+
 extension AppModel {
     /// A sheet, a confirmation dialog or an alert of the main window is up: the onboarding spotlights wait, and the
     /// timeline's keys (Space, arrows) are not taken from it.

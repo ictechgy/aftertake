@@ -38,6 +38,17 @@ public sealed class OnboardingLogic(AppPreferences preferences, bool suppressed)
         return true;
     }
 
+    public bool ShouldShowFeedbackTip(bool modalOpen, bool firstLaunchPending) =>
+        !suppressed && !preferences.FeedbackTipSeen && !IsOpen && !modalOpen
+        && !firstLaunchPending && !preferences.WelcomeThankYouPending && !_welcomeReady;
+
+    public bool DismissFeedbackTip()
+    {
+        if (preferences.FeedbackTipSeen) return false;
+        preferences.FeedbackTipSeen = true;
+        return true;
+    }
+
     public bool Start(bool library, bool replay = false)
     {
         if (suppressed || IsOpen) return false;

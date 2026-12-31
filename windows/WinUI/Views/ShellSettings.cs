@@ -84,6 +84,13 @@ public sealed partial class MainWindow
             case WorkbenchView.Song: _timeline.CancelDrag(); ResetSongShell(preserveJobs: true); ShowWorkbench(); break;
         }
         if (_availableUpdate != null) SetAvailableUpdate(_availableUpdate);
+        if (_feedbackTipHost is not null)
+        {
+            _root.Children.Remove(_feedbackTipHost);
+            _feedbackTipHost = null;
+            _feedbackTipCaret = null;
+        }
+        UpdateFeedbackTip();
         if (_tour.IsOpen) DrawTour();
     }
 
@@ -97,31 +104,39 @@ public sealed partial class MainWindow
         _aiTimer.Start();
         await Safe(async () =>
         {
-            bool showingLang = _tour.ShouldShowFirstLaunchLanguage(_catalog.Length != 0);
-            if (showingLang)
+            try
             {
-                _tour.ArmWelcomeThankYou();
-                SwitchLanguage(AppLanguages.FirstChoice(await FirstLaunchLanguageDialog.ShowAsync(this), App.SystemLanguage));
+                bool showingLang = _tour.ShouldShowFirstLaunchLanguage(_catalog.Length != 0);
+                if (showingLang)
+                {
+                    _tour.ArmWelcomeThankYou();
+                    SwitchLanguage(AppLanguages.FirstChoice(await FirstLaunchLanguageDialog.ShowAsync(this), App.SystemLanguage));
+                }
+                var (currentVersion, _) = UpdateChecker.ReadAssemblyVersion();
+                bool hasHistory = _prefs.LanguagePromptSeen || _prefs.LibraryTourSeen || _prefs.SpotlightTourSeen
+                    || _prefs.OnboardingSkipped || _catalog.Length != 0;
+                bool suppressed = OnboardingLogic.Suppressed(
+                    Environment.GetCommandLineArgs().Contains("--self-check"), Environment.GetEnvironmentVariable);
+                var notesDecision = ReleaseNotesCatalog.EvaluateLaunch(
+                    currentVersion, _prefs.LastSeenReleaseNotesVersion, hasHistory, showingLang, suppressed);
+                if (notesDecision.Kind == ReleaseNotesLaunchKind.RecordSilently && notesDecision.Version is string silentVer)
+                {
+                    _prefs.LastSeenReleaseNotesVersion = silentVer;
+                    SavePreferences();
+                }
+                else if (notesDecision.Kind == ReleaseNotesLaunchKind.PresentAndRecord && notesDecision.Version is string showVer)
+                {
+                    _prefs.LastSeenReleaseNotesVersion = showVer;
+                    SavePreferences();
+                    await ReleaseNotesDialog.ShowAsync(this, openedFromUpdate: true);
+                }
+                if (!_disposed) StartTour(true);
             }
-            var (currentVersion, _) = UpdateChecker.ReadAssemblyVersion();
-            bool hasHistory = _prefs.LanguagePromptSeen || _prefs.LibraryTourSeen || _prefs.SpotlightTourSeen
-                || _prefs.OnboardingSkipped || _catalog.Length != 0;
-            bool suppressed = OnboardingLogic.Suppressed(
-                Environment.GetCommandLineArgs().Contains("--self-check"), Environment.GetEnvironmentVariable);
-            var notesDecision = ReleaseNotesCatalog.EvaluateLaunch(
-                currentVersion, _prefs.LastSeenReleaseNotesVersion, hasHistory, showingLang, suppressed);
-            if (notesDecision.Kind == ReleaseNotesLaunchKind.RecordSilently && notesDecision.Version is string silentVer)
+            finally
             {
-                _prefs.LastSeenReleaseNotesVersion = silentVer;
-                SavePreferences();
+                _firstLaunchPending = false;
+                UpdateFeedbackTip();
             }
-            else if (notesDecision.Kind == ReleaseNotesLaunchKind.PresentAndRecord && notesDecision.Version is string showVer)
-            {
-                _prefs.LastSeenReleaseNotesVersion = showVer;
-                SavePreferences();
-                await ReleaseNotesDialog.ShowAsync(this, openedFromUpdate: true);
-            }
-            if (!_disposed) StartTour(true);
         });
     }
 
@@ -239,6 +254,9 @@ public sealed partial class MainWindow
             Named(b, T("문의 · 버그 제보"));
         }
         AutomationProperties.SetAutomationId(b, "FeedbackButton");
+        _feedbackButton = b;
+        b.Loaded += (_, _) => UpdateFeedbackTip();
+        b.SizeChanged += (_, _) => PositionFeedbackTip();
         return b;
     }
 

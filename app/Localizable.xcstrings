@@ -28067,6 +28067,28 @@
         }
       }
     },
+    "사용 중 버그나 불편한 점, 의견이 있으면 여기에서 바로 제보해 주세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Found a bug or have feedback? You can report or message us right here anytime."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不具合や気になる点、ご意見があればここからいつでも報告・お問い合わせいただけます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用过程中如遇到问题或有任何建议，随时可从这里直接反馈给我们。"
+          }
+        }
+      }
+    },
     "사용법": {
       "localizations": {
         "en": {

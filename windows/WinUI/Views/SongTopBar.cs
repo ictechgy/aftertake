@@ -108,7 +108,7 @@ public sealed partial class MainWindow
             away => title.Visibility = Seen(!away),
             away => { _aiCompact = away; ShowAiWord(); },
             away => zoom.Visibility = Seen(!away),
-            away => feedback.Visibility = Seen(!away),
+            away => { feedback.Visibility = Seen(!away); UpdateFeedbackTip(); },
             away => backWord.Visibility = Seen(!away),
             away => _saveButton.Content = T(away ? "topbar.save.short" : "고친 곡 저장…"),
             away => speed.Visibility = Seen(!away),

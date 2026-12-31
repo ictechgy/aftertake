@@ -65,6 +65,7 @@ public sealed partial class MainWindow
             {
                 dialog.XamlRoot = _root.XamlRoot;
                 dialog.RequestedTheme = Ui.Theme;
+                UpdateFeedbackTip();
                 return await dialog.ShowAsync();
             }, () => !_disposed && _root.XamlRoot is not null);
         }
@@ -73,6 +74,10 @@ public sealed partial class MainWindow
             App.LogCrash("MainWindow.ShowDialogAsync", e, e.Message);
             Notify(EngineJobs.ErrorMessage(e));
             return ContentDialogResult.None;
+        }
+        finally
+        {
+            UpdateFeedbackTip();
         }
     }
 

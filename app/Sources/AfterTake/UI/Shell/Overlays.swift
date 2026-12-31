@@ -166,33 +166,90 @@ struct FeedbackTopBarButton: View {
     @State private var hover = false
 
     var body: some View {
-        if compact {
-            IconButton(symbol: "bubble.left.and.exclamationmark.bubble.right",
-                       help: String(localized: "문의 · 버그 제보"),
-                       action: action)
-        } else {
-            let shape = Capsule()
-            Button(action: action) {
-                HStack(spacing: 6) {
-                    Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color(hover ? Theme.ink : Theme.sub))
-                    Text("문의 · 버그 제보")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color(Theme.ink))
-                        .lineLimit(1)
+        Group {
+            if compact {
+                IconButton(symbol: "bubble.left.and.exclamationmark.bubble.right",
+                           help: String(localized: "문의 · 버그 제보"),
+                           action: action)
+            } else {
+                let shape = Capsule()
+                Button(action: action) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color(hover ? Theme.ink : Theme.sub))
+                        Text("문의 · 버그 제보")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(shape.fill(Color(hover ? Theme.well : Theme.lane)))
+                    .overlay(shape.strokeBorder(Color(hover ? Theme.ink.withAlphaComponent(0.24) : Theme.edge), lineWidth: 1))
+                    .contentShape(shape)
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(shape.fill(Color(hover ? Theme.well : Theme.lane)))
-                .overlay(shape.strokeBorder(Color(hover ? Theme.ink.withAlphaComponent(0.24) : Theme.edge), lineWidth: 1))
-                .contentShape(shape)
+                .buttonStyle(.plain)
+                .onHover { hover = $0 }
+                .help(String(localized: "문의 · 버그 제보"))
+                .accessibilityLabel(String(localized: "문의 · 버그 제보"))
             }
-            .buttonStyle(.plain)
-            .onHover { hover = $0 }
-            .help(String(localized: "문의 · 버그 제보"))
-            .accessibilityLabel(String(localized: "문의 · 버그 제보"))
         }
+        .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.feedbackButton: $0] }
+    }
+}
+
+/// Non-modal one-time speech bubble anchored directly beneath the top-right feedback button.
+struct FeedbackTipCallout: View {
+    let targetRect: CGRect
+    let containerSize: CGSize
+    let dismiss: () -> Void
+
+    var body: some View {
+        let width = min(272, max(200, containerSize.width - 24))
+        let bubbleLeft = min(max(12, targetRect.midX - width * 0.72), max(12, containerSize.width - width - 12))
+        let caretX = min(max(20, targetRect.midX - bubbleLeft), width - 20)
+        let top = targetRect.maxY + 6
+
+        VStack(alignment: .leading, spacing: 0) {
+            Path { path in
+                path.move(to: CGPoint(x: caretX - 7, y: 7))
+                path.addLine(to: CGPoint(x: caretX, y: 0))
+                path.addLine(to: CGPoint(x: caretX + 7, y: 7))
+                path.closeSubpath()
+            }
+            .fill(Color(Theme.hud))
+            .frame(width: width, height: 7)
+            .padding(.bottom, -1)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 9) {
+                    Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Color(Theme.waveNow))
+                        .padding(.top, 1)
+                    Text("사용 중 버그나 불편한 점, 의견이 있으면 여기에서 바로 제보해 주세요.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color(Theme.hudInk))
+                        .lineSpacing(2.5)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("알겠어요", action: dismiss)
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Color(Theme.waveNow))
+                }
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
+            .frame(width: width, alignment: .leading)
+            .studioHUD(radius: 10)
+        }
+        .offset(x: bubbleLeft, y: top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .zIndex(12)
     }
 }
 

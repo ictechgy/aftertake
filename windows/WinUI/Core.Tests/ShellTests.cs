@@ -532,6 +532,36 @@ internal static partial class Program
             Check(!upgradePrefs.WelcomeThankYouPending,
                 "Prior release notes version blocks welcome arming on upgrade");
 
+            // One-time feedback tip callout policy & JSON round-trip.
+            string tipPath = Path.Combine(root, "feedback-tip-prefs.json");
+            var tipPrefs = new AppPreferences { OnboardingSkipped = true, FeedbackTipSeen = false };
+            tipPrefs.Save(tipPath);
+            var loadedTip = AppPreferences.Load(tipPath);
+            Check(!loadedTip.FeedbackTipSeen, "FeedbackTipSeen roundtrips false");
+            var tipTour = new OnboardingLogic(loadedTip, false);
+            Check(tipTour.ShouldShowFeedbackTip(modalOpen: false, firstLaunchPending: false),
+                "Feedback tip shows for existing users even when onboarding is skipped");
+            Check(!tipTour.ShouldShowFeedbackTip(modalOpen: true, firstLaunchPending: false),
+                "Feedback tip waits while a modal dialog is open");
+            Check(!tipTour.ShouldShowFeedbackTip(modalOpen: false, firstLaunchPending: true),
+                "Feedback tip waits while first-launch setup is pending");
+            var pendingWelcomeTipPrefs = new AppPreferences { WelcomeThankYouPending = true };
+            Check(!new OnboardingLogic(pendingWelcomeTipPrefs, false).ShouldShowFeedbackTip(modalOpen: false, firstLaunchPending: false),
+                "Feedback tip waits while welcome thank-you is pending");
+            Check(!new OnboardingLogic(new AppPreferences(), true).ShouldShowFeedbackTip(modalOpen: false, firstLaunchPending: false),
+                "Feedback tip suppressed in test/self-check runs");
+            var tourOpenTip = new OnboardingLogic(new AppPreferences(), false);
+            tourOpenTip.Start(library: true, replay: false);
+            Check(!tourOpenTip.ShouldShowFeedbackTip(modalOpen: false, firstLaunchPending: false),
+                "Feedback tip waits while spotlight tour is open");
+            Check(tipTour.DismissFeedbackTip() && !tipTour.DismissFeedbackTip(),
+                "DismissFeedbackTip transitions once");
+            loadedTip.Save(tipPath);
+            var reloadedTip = AppPreferences.Load(tipPath);
+            Check(reloadedTip.FeedbackTipSeen
+                && !new OnboardingLogic(reloadedTip, false).ShouldShowFeedbackTip(modalOpen: false, firstLaunchPending: false),
+                "FeedbackTipSeen roundtrips true and suppresses future display");
+
             // FeedbackClient allowlist, validation, diagnostics toggle and mocked transport.
             Check(FeedbackClient.IsAllowedEndpoint(FeedbackClient.DefaultEndpointUrl), "Default feedback endpoint allowed");
             Check(!FeedbackClient.IsAllowedEndpoint("http://justd2veloper.com/api/aftertake/feedback"), "HTTP feedback endpoint rejected");

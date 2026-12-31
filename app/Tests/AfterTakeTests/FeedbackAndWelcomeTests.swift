@@ -369,4 +369,57 @@ final class FeedbackAndWelcomeTests: XCTestCase {
         model.showWelcomeThankYouAlert = false
         XCTAssertFalse(model.anyModalOrAlertOpen)
     }
+
+    func testFeedbackTipPolicy() {
+        XCTAssertTrue(FeedbackTipPolicy.shouldShow(
+            alreadySeen: false, anyModalOrAlertOpen: false, keyCapturingOverlayOpen: false,
+            isDropTargeted: false, pendingInitialTourOrWelcome: false,
+            isDebugRun: false, isRunningTests: false, isScriptedRun: false, skipOnboardingEnv: false
+        ))
+        XCTAssertFalse(FeedbackTipPolicy.shouldShow(
+            alreadySeen: true, anyModalOrAlertOpen: false, keyCapturingOverlayOpen: false,
+            isDropTargeted: false, pendingInitialTourOrWelcome: false,
+            isDebugRun: false, isRunningTests: false, isScriptedRun: false, skipOnboardingEnv: false
+        ))
+        XCTAssertFalse(FeedbackTipPolicy.shouldShow(
+            alreadySeen: false, anyModalOrAlertOpen: true, keyCapturingOverlayOpen: false,
+            isDropTargeted: false, pendingInitialTourOrWelcome: false,
+            isDebugRun: false, isRunningTests: false, isScriptedRun: false, skipOnboardingEnv: false
+        ))
+        XCTAssertFalse(FeedbackTipPolicy.shouldShow(
+            alreadySeen: false, anyModalOrAlertOpen: false, keyCapturingOverlayOpen: true,
+            isDropTargeted: false, pendingInitialTourOrWelcome: false,
+            isDebugRun: false, isRunningTests: false, isScriptedRun: false, skipOnboardingEnv: false
+        ))
+        XCTAssertFalse(FeedbackTipPolicy.shouldShow(
+            alreadySeen: false, anyModalOrAlertOpen: false, keyCapturingOverlayOpen: false,
+            isDropTargeted: true, pendingInitialTourOrWelcome: false,
+            isDebugRun: false, isRunningTests: false, isScriptedRun: false, skipOnboardingEnv: false
+        ))
+        XCTAssertFalse(FeedbackTipPolicy.shouldShow(
+            alreadySeen: false, anyModalOrAlertOpen: false, keyCapturingOverlayOpen: false,
+            isDropTargeted: false, pendingInitialTourOrWelcome: true,
+            isDebugRun: false, isRunningTests: false, isScriptedRun: false, skipOnboardingEnv: false
+        ))
+        XCTAssertFalse(FeedbackTipPolicy.shouldShow(
+            alreadySeen: false, anyModalOrAlertOpen: false, keyCapturingOverlayOpen: false,
+            isDropTargeted: false, pendingInitialTourOrWelcome: false,
+            isDebugRun: true, isRunningTests: false, isScriptedRun: false, skipOnboardingEnv: false
+        ))
+        XCTAssertFalse(FeedbackTipPolicy.shouldShow(
+            alreadySeen: false, anyModalOrAlertOpen: false, keyCapturingOverlayOpen: false,
+            isDropTargeted: false, pendingInitialTourOrWelcome: false,
+            isDebugRun: false, isRunningTests: true, isScriptedRun: false, skipOnboardingEnv: false
+        ))
+        XCTAssertFalse(FeedbackTipPolicy.shouldShow(
+            alreadySeen: false, anyModalOrAlertOpen: false, keyCapturingOverlayOpen: false,
+            isDropTargeted: false, pendingInitialTourOrWelcome: false,
+            isDebugRun: false, isRunningTests: false, isScriptedRun: true, skipOnboardingEnv: false
+        ))
+        XCTAssertFalse(FeedbackTipPolicy.shouldShow(
+            alreadySeen: false, anyModalOrAlertOpen: false, keyCapturingOverlayOpen: false,
+            isDropTargeted: false, pendingInitialTourOrWelcome: false,
+            isDebugRun: false, isRunningTests: false, isScriptedRun: false, skipOnboardingEnv: true
+        ))
+    }
 }

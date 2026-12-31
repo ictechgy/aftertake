@@ -21,6 +21,7 @@ public sealed class AppPreferences
     public bool OnboardingSkipped { get; set; }
     public bool WelcomeThankYouPending { get; set; }
     public bool WelcomeThankYouSeen { get; set; }
+    public bool FeedbackTipSeen { get; set; }
     public string? LastSeenReleaseNotesVersion { get; set; }
     public Dictionary<string, bool> GuidesSeen { get; set; } = new();
 

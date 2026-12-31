@@ -3,7 +3,7 @@ import SwiftUI
 
 enum SpotlightTarget: Hashable {
     case waveform, stageControls, rightPanel, saveButton, spectrogram, stemGutter
-    case activityBanner, libraryStart, libraryList, aiStatus
+    case activityBanner, libraryStart, libraryList, aiStatus, feedbackButton
 }
 
 struct SpotlightAnchorKey: PreferenceKey {

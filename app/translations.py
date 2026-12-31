@@ -3559,6 +3559,10 @@ T: dict[str, tuple[str, str, str]] = {
         'You’re all set. Import a song or drag it into this window to get started. Whenever you have feedback or run into an issue, use the Feedback · Report Bug button at the top right.',
         '初期設定が完了しました。曲を読み込むかウィンドウにドラッグして始めましょう。気になる点やご意見は右上の「お問い合わせ・バグ報告」ボタンからいつでもお知らせください。',
         '已完成初始设置。导入歌曲或将其拖入此窗口即可开始使用。使用过程中如有问题或建议，随时可点击右上角的“反馈与问题报告”按钮告诉我们。'),
+    '사용 중 버그나 불편한 점, 의견이 있으면 여기에서 바로 제보해 주세요.': (
+        'Found a bug or have feedback? You can report or message us right here anytime.',
+        '不具合や気になる点、ご意見があればここからいつでも報告・お問い合わせいただけます。',
+        '使用过程中如遇到问题或有任何建议，随时可从这里直接反馈给我们。'),
     'AfterTake를 사용해 주셔서 고마워요. 보내 주신 의견 덕분에 이번 업데이트도 만들 수 있었어요.': (
         'Thank you for using AfterTake — your feedback helped shape this update.',
         'AfterTake をご利用いただきありがとうございます。皆さまのご意見のおかげで、今回のアップデートをお届けできました。',

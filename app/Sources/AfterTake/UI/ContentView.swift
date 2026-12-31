@@ -23,6 +23,7 @@ struct ContentView: View {
     @AppStorage("languagePromptSeen") private var languagePromptSeen = false
     @AppStorage(WelcomeThankYouPolicy.pendingDefaultsKey) private var welcomeThankYouPending = false
     @AppStorage(WelcomeThankYouPolicy.seenDefaultsKey) private var welcomeThankYouSeen = false
+    @AppStorage(FeedbackTipPolicy.seenDefaultsKey) private var feedbackTipSeen = false
     @AppStorage("guideSeen.detailToggle") private var guideSeenDetailToggle = false
     @AppStorage("guideSeen.stems") private var guideSeenStems = false
     @AppStorage("guideSeen.stemsDownload") private var guideSeenStemsDownload = false
@@ -188,6 +189,31 @@ struct ContentView: View {
                     timelineStemsGutterRect: model.timelineStemsGutterRect
                 )
                 .transition(.opacity)
+            } else if let anchor = anchors[.feedbackButton],
+                      FeedbackTipPolicy.shouldShow(
+                          alreadySeen: feedbackTipSeen,
+                          anyModalOrAlertOpen: anySheetOpen,
+                          keyCapturingOverlayOpen: keyCapturingOverlay,
+                          isDropTargeted: isDropTargeted,
+                          pendingInitialTourOrWelcome: welcomeThankYouPending
+                              || (!libraryTourSeen && !onboardingSkipped && model.root == nil && model.beat == nil),
+                          isDebugRun: AppModel.debugRun,
+                          isRunningTests: AppModel.underTest,
+                          isScriptedRun: ProcessInfo.processInfo.environment["AFTERTAKE_SCRIPT"] != nil,
+                          skipOnboardingEnv: ProcessInfo.processInfo.environment["AFTERTAKE_SKIP_ONBOARDING"] == "1"
+                      ) {
+                GeometryReader { geo in
+                    FeedbackTipCallout(
+                        targetRect: geo[anchor],
+                        containerSize: geo.size,
+                        dismiss: {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                feedbackTipSeen = true
+                            }
+                        }
+                    )
+                }
+                .transition(.opacity)
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
@@ -260,6 +286,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $model.showFeedbackSheet) {
             FeedbackSheet(model: model)
+        }
+        .onChange(of: model.showFeedbackSheet) { _, open in
+            if open && !feedbackTipSeen { feedbackTipSeen = true }
         }
         .alert(String(localized: "AfterTake를 사용해 주셔서 감사합니다"), isPresented: $model.showWelcomeThankYouAlert) {
             Button(String(localized: "시작하기"), role: .cancel) {}

@@ -48,6 +48,10 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         Visibility = Visibility.Collapsed,
     };
     private readonly UpdateChecker _updater = new();
+    private Button? _feedbackButton;
+    private Border? _feedbackTipHost;
+    private FrameworkElement? _feedbackTipCaret;
+    private bool _firstLaunchPending = true;
     private UpdateInfo? _availableUpdate;
     private UpdateCheckResult? _lastUpdateResult;
     private EngineJobs _jobs;
@@ -211,6 +215,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         SetWindowSize();
         WatchPointer();
         _root.ActualThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(OnActualThemeChanged);
+        _root.SizeChanged += (_, _) => PositionFeedbackTip();
         _root.Loaded += FirstLaunch;
         _root.PreviewKeyDown += OnTourKey;
         ShowLibrary();
@@ -773,7 +778,119 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private Task ShowNoticesAsync() => NoticesDialog.ShowAsync(this);
 
-    private Task ShowFeedbackAsync() => FeedbackDialog.ShowAsync(this);
+    private Task ShowFeedbackAsync()
+    {
+        DismissFeedbackTip();
+        return FeedbackDialog.ShowAsync(this);
+    }
+
+    private void DismissFeedbackTip()
+    {
+        if (_tour.DismissFeedbackTip()) SavePreferences();
+        if (_feedbackTipHost is not null)
+        {
+            _root.Children.Remove(_feedbackTipHost);
+            _feedbackTipHost = null;
+            _feedbackTipCaret = null;
+        }
+    }
+
+    private void UpdateFeedbackTip()
+    {
+        bool show = !_disposed
+            && _feedbackButton is { Visibility: Visibility.Visible }
+            && _tour.ShouldShowFeedbackTip(_dialogs.Busy, _firstLaunchPending);
+        if (!show)
+        {
+            if (_feedbackTipHost is not null)
+            {
+                _root.Children.Remove(_feedbackTipHost);
+                _feedbackTipHost = null;
+                _feedbackTipCaret = null;
+            }
+            return;
+        }
+        if (_feedbackTipHost is null)
+        {
+            var caret = new Microsoft.UI.Xaml.Shapes.Polygon
+            {
+                Points =
+                {
+                    new Windows.Foundation.Point(0, 7),
+                    new Windows.Foundation.Point(7, 0),
+                    new Windows.Foundation.Point(14, 7),
+                },
+                Width = 14,
+                Height = 7,
+                Fill = Ui.Brush("AfterTakeHudBrush"),
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            _feedbackTipCaret = caret;
+
+            var dismissBtn = StudioUi.QuietButton(Strings.T("알겠어요"), DismissFeedbackTip);
+            dismissBtn.Foreground = Ui.Brush("AfterTakeWaveNowBrush");
+            dismissBtn.Padding = new Thickness(8, 3, 8, 3);
+            dismissBtn.MinHeight = 26;
+            dismissBtn.HorizontalAlignment = HorizontalAlignment.Right;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(dismissBtn, "FeedbackTip.Dismiss");
+
+            var card = new Border
+            {
+                Width = 276,
+                Background = Ui.Brush("AfterTakeHudBrush"),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(13, 11, 13, 11),
+                Child = StudioUi.Column(8,
+                    StudioUi.Across(9,
+                        (new FontIcon
+                        {
+                            Glyph = "\uED15",
+                            FontSize = 14,
+                            Foreground = Ui.Brush("AfterTakeWaveNowBrush"),
+                            VerticalAlignment = VerticalAlignment.Top,
+                        }, 0),
+                        (StudioUi.Label(Strings.T("사용 중 버그나 불편한 점, 의견이 있으면 여기에서 바로 제보해 주세요."), 12.5, color: "AfterTakeHudInkBrush"), -1)),
+                    dismissBtn),
+            };
+
+            var stack = new StackPanel { Spacing = 0 };
+            stack.Children.Add(caret);
+            stack.Children.Add(card);
+
+            _feedbackTipHost = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Visibility = Visibility.Collapsed,
+                Child = stack,
+            };
+            _root.Children.Add(_feedbackTipHost);
+        }
+        PositionFeedbackTip();
+        _ = DispatcherQueue.TryEnqueue(PositionFeedbackTip);
+    }
+
+    private void PositionFeedbackTip()
+    {
+        if (_disposed || _feedbackTipHost is null || _feedbackButton is null
+            || _feedbackButton.Visibility != Visibility.Visible
+            || _feedbackButton.XamlRoot is null
+            || _root.ActualWidth < 100
+            || _feedbackButton.ActualWidth <= 0)
+        {
+            if (_feedbackTipHost is not null) _feedbackTipHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var rect = _feedbackButton.TransformToVisual(_root)
+            .TransformBounds(new Windows.Foundation.Rect(0, 0, _feedbackButton.ActualWidth, _feedbackButton.ActualHeight));
+        double bubbleW = Math.Min(276, Math.Max(200, _root.ActualWidth - 24));
+        double left = Math.Clamp(rect.X + rect.Width / 2 - bubbleW * 0.72, 12, Math.Max(12, _root.ActualWidth - bubbleW - 12));
+        double top = Math.Clamp(rect.Bottom + 6, 48, Math.Max(48, _root.ActualHeight - 120));
+        double caretLeft = Math.Clamp(rect.X + rect.Width / 2 - left - 7, 14, bubbleW - 28);
+        _feedbackTipHost.Margin = new Thickness(left, top, 0, 0);
+        if (_feedbackTipCaret is not null) _feedbackTipCaret.Margin = new Thickness(caretLeft, 0, 0, -1);
+        _feedbackTipHost.Visibility = Visibility.Visible;
+    }
 
     private Task ShowWelcomeThankYouAsync() => ShowDialogAsync(new ContentDialog
     {
