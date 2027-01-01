@@ -38,13 +38,29 @@ enum SpotlightStep: Int, CaseIterable, Identifiable {
         }
     }
 
+    /// The artwork's stage at the head of the card. nil: it plays on the control itself (the drag, the save button).
+    var showcase: CGSize? {
+        switch self {
+        case .mark, .save: nil
+        case .stage, .panel: CGSize(width: 300, height: 164)
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .mark: "flag"
+        case .stage: "sidebar.left"
+        case .panel: "sidebar.right"
+        case .save: "square.and.arrow.down"
+        }
+    }
+
     var accent: NSColor { self == .mark ? Theme.markTone : Theme.waveNow }
 
     var cutoutRadius: CGFloat {
         switch self {
-        case .mark: 14
+        case .mark, .panel: 12
         case .stage, .save: 10
-        case .panel: 12
         }
     }
 
@@ -123,6 +139,18 @@ enum ContextualGuide: String, CaseIterable, Identifiable {
         }
     }
 
+    var symbol: String {
+        switch self {
+        case .detailClosed, .detailOpened: "rectangle.expand.vertical"
+        case .stems: "square.stack.3d.up"
+        case .stemsDownload: "arrow.down.circle"
+        case .markerDetail: "flag"
+        case .checkupTab: "magnifyingglass"
+        case .masterTab: "opticaldisc"
+        case .spectrogram: "waveform.path.ecg"
+        }
+    }
+
     var accent: NSColor {
         switch self {
         case .markerDetail, .checkupTab, .spectrogram: Theme.markTone
@@ -179,12 +207,53 @@ enum ContextualGuide: String, CaseIterable, Identifiable {
 
 // MARK: - Window coordinates
 
+/// How a card's artwork and its words share one surface.
+enum SpotlightCardForm: Equatable {
+    /// Words only: the artwork plays on the control the card is about.
+    case words
+    /// The artwork's stage above the words.
+    case stacked(CGSize)
+    /// The stage to the left of the words, for a card that lies under a wide target.
+    case beside(CGSize)
+
+    static let inset: CGFloat = 12
+
+    /// The card around words of this size (their own padding included).
+    func cardSize(words: CGSize) -> CGSize {
+        switch self {
+        case .words: words
+        case .stacked(let art): CGSize(width: max(words.width, art.width + 2 * Self.inset),
+                                       height: Self.inset + art.height + words.height)
+        case .beside(let art): CGSize(width: Self.inset + art.width + words.width,
+                                      height: max(art.height + 2 * Self.inset, words.height))
+        }
+    }
+
+    /// Where the stage lies in a card.
+    func stageRect(in card: CGRect) -> CGRect? {
+        switch self {
+        case .words: nil
+        case .stacked(let art): CGRect(x: card.midX - art.width / 2, y: card.minY + Self.inset,
+                                       width: art.width, height: art.height)
+        case .beside(let art): CGRect(x: card.minX + Self.inset, y: card.minY + Self.inset,
+                                      width: art.width, height: card.height - 2 * Self.inset)
+        }
+    }
+}
+
 enum SpotlightLayout {
     static let cardWidth: CGFloat = 324
+    /// The words of a card before they are measured.
     static let cardEstimatedHeight: CGFloat = 178
-    private static let tallCardHeight: CGFloat = 254
     private static let captionGap: CGFloat = 14
+    private static let sideGap: CGFloat = 16
     private static let bottomMargin: CGFloat = 24
+
+    static func form(for step: SpotlightStep) -> SpotlightCardForm { step.showcase.map { .stacked($0) } ?? .words }
+
+    static func guideForm(for guide: ContextualGuide, downloadInBanner: Bool = false) -> SpotlightCardForm {
+        guide == .stemsDownload && downloadInBanner ? .beside(guide.lottieSize) : .stacked(guide.lottieSize)
+    }
 
     private static func waveformRect(_ anchors: [SpotlightTarget: CGRect], in size: CGSize) -> CGRect {
         anchors[.waveform] ?? CGRect(x: 64, y: 52, width: max(200, size.width - 64 - 344),
@@ -217,8 +286,8 @@ enum SpotlightLayout {
                 rect = CGRect(x: waveform.minX + 18, y: waveform.minY + 44,
                               width: waveform.width - 36, height: waveform.height - 62)
             } else {
-                rect = CGRect(x: waveform.minX + 18, y: waveform.minY + 12,
-                              width: waveform.width - 36, height: waveform.height - 24)
+                // Close to the lanes' own edges, so no lane name or section label is cut in half.
+                rect = waveform.insetBy(dx: 4, dy: 4)
             }
         case .stage:
             if let target {
@@ -227,9 +296,7 @@ enum SpotlightLayout {
                 rect = CGRect(x: 0, y: 52, width: 64, height: max(200, windowSize.height - 52)).insetBy(dx: 2, dy: 2)
             }
         case .panel:
-            let panel = panelRect(anchors, in: windowSize)
-            rect = CGRect(x: panel.minX + 4, y: panel.minY + 4, width: panel.width - 8,
-                          height: min(panel.height - 8, max(240, windowSize.height * 0.66)))
+            rect = panelRect(anchors, in: windowSize).insetBy(dx: 4, dy: 4)
         case .save:
             let button = target ?? CGRect(x: max(8, windowSize.width - 122), y: 11, width: 106, height: 34)
             rect = button.insetBy(dx: -6, dy: -5)
@@ -239,39 +306,29 @@ enum SpotlightLayout {
 
     private static let saveHalo = CGPoint(x: 160, y: 26)
 
-    // The AppKit bar starts at x = 4. Both artwork halos (54, 151) sit 2pt right of the button centers (52, 149).
-    static let stageArtworkOffset = CGSize(width: -2, height: 0)
-
-    static func gestureRect(for step: SpotlightStep, cutout: CGRect, in windowSize: CGSize) -> CGRect {
-        let rect: CGRect
+    /// Where the artwork plays over the control itself; nil for a step whose artwork has a stage in the card.
+    /// The drag goes over the middle of `lane`, the original's waveform, when enough of it shows to hold the drag.
+    static func gestureRect(for step: SpotlightStep, cutout: CGRect, lane: CGRect? = nil, in windowSize: CGSize) -> CGRect? {
         switch step {
         case .mark:
             let width = min(360, max(180, cutout.width - 24))
             let height = min(140, max(96, cutout.height - 20))
-            rect = CGRect(x: cutout.midX - width / 2, y: cutout.midY - height / 2, width: width, height: height)
-        case .stage:
-            if isLeftRailCutout(cutout, in: windowSize) {
-                let maxTop = max(16, windowSize.height - 164 - tallCardHeight - captionGap - bottomMargin)
-                rect = CGRect(x: cutout.maxX + 16, y: min(maxTop, max(68, cutout.minY + 8)), width: 300, height: 164)
-            } else {
-                rect = CGRect(x: cutout.minX - 2, y: cutout.minY - 2, width: 300, height: 164)
+            var middle = CGPoint(x: cutout.midX, y: cutout.midY)
+            if let lane = lane?.intersection(cutout), lane.height >= 88 {
+                middle = CGPoint(x: max(cutout.minX + width / 2, min(lane.midX, cutout.maxX - width / 2)),
+                                 y: max(cutout.minY + height / 2, min(lane.midY, cutout.maxY - height / 2)))
             }
-        case .panel:
-            let width = min(300, max(180, cutout.width - 16))
-            rect = CGRect(x: cutout.midX - width / 2, y: cutout.minY + 12, width: width, height: 180)
+            // Move the whole composition at an edge so the renderer keeps its scale.
+            return CGRect(x: max(0, min(middle.x - width / 2, windowSize.width - width)),
+                          y: max(0, min(middle.y - height / 2, windowSize.height - height)),
+                          width: min(width, windowSize.width), height: min(height, windowSize.height))
+        case .stage, .panel:
+            return nil
         case .save:
             return CGRect(x: min(max(8, cutout.midX - saveHalo.x), max(8, windowSize.width - 248)),
                           y: min(max(4, cutout.midY - saveHalo.y), max(4, windowSize.height - 124)),
                           width: 240, height: 120)
         }
-        return clampedGesture(rect, in: windowSize)
-    }
-
-    // Move the whole composition at an edge so the renderer keeps its scale.
-    private static func clampedGesture(_ rect: CGRect, in windowSize: CGSize) -> CGRect {
-        return CGRect(x: max(0, min(rect.minX, windowSize.width - rect.width)),
-                      y: max(0, min(rect.minY, windowSize.height - rect.height)),
-                      width: min(rect.width, windowSize.width), height: min(rect.height, windowSize.height))
     }
 
     /// The save button can be closer to the top/right edges than the artwork's transparent margins.
@@ -281,7 +338,7 @@ enum SpotlightLayout {
                height: cutout.midY - (gesture.minY + saveHalo.y))
     }
 
-    static func captionOrigin(for step: SpotlightStep, cutout: CGRect, gesture: CGRect,
+    static func captionOrigin(for step: SpotlightStep, cutout: CGRect, gesture: CGRect?,
                               cardSize: CGSize, in windowSize: CGSize) -> CGPoint {
         let right = windowSize.width - cardSize.width - 20
         let bottom = windowSize.height - cardSize.height - bottomMargin
@@ -289,34 +346,28 @@ enum SpotlightLayout {
         case .mark:
             return CGPoint(x: max(16, right), y: max(72, min(bottom, cutout.midY - cardSize.height / 2)))
         case .stage:
-            return stageCaptionOrigin(cutout: cutout, gesture: gesture, cardSize: cardSize, in: windowSize)
+            return controlCaptionOrigin(cutout: cutout, cardSize: cardSize, in: windowSize)
         case .panel:
-            return CGPoint(x: max(20, min(cutout.minX - cardSize.width - 24, right)),
-                           y: max(72, min(bottom, cutout.minY + 32)))
+            return CGPoint(x: max(16, min(cutout.minX - cardSize.width - 24, right)),
+                           y: max(16, min(bottom, cutout.minY + 16)))
         case .save:
             return CGPoint(x: max(20, min(right, cutout.maxX - cardSize.width)),
-                           y: min(bottom, max(gesture.maxY + 14, cutout.maxY + 86)))
+                           y: min(bottom, max((gesture?.maxY ?? cutout.maxY) + captionGap, cutout.maxY + 86)))
         }
     }
 
-    private static func stageCaptionOrigin(cutout: CGRect, gesture: CGRect, cardSize: CGSize,
-                                           in windowSize: CGSize) -> CGPoint {
+    /// The card for a control on the left rail: beside the rail. For one that sits elsewhere: the first side with room.
+    private static func controlCaptionOrigin(cutout: CGRect, cardSize: CGSize, in windowSize: CGSize) -> CGPoint {
         let right = windowSize.width - cardSize.width - 16
         let bottom = windowSize.height - cardSize.height - bottomMargin
+        let after = cutout.maxX + sideGap, before = cutout.minX - cardSize.width - sideGap
         if isLeftRailCutout(cutout, in: windowSize) {
-            if gesture.maxY + captionGap + cardSize.height <= windowSize.height - bottomMargin {
-                return CGPoint(x: max(16, min(right, gesture.minX)), y: gesture.maxY + captionGap)
-            }
-            let x = gesture.maxX + 16 <= right ? gesture.maxX + 16 : gesture.minX - cardSize.width - 16
-            return CGPoint(x: max(16, x), y: max(16, min(bottom, gesture.minY)))
+            return CGPoint(x: max(16, min(right, after)), y: max(16, min(bottom, max(68, cutout.minY + 8))))
         }
-        let target = gesture.union(cutout)
-        // A lowered stage or taller translation may leave room only beside the artwork.
-        if target.maxY >= bottom {
-            let x = target.maxX + 16 <= right ? target.maxX + 16 : target.minX - cardSize.width - 16
-            return CGPoint(x: max(16, x), y: max(16, min(bottom, gesture.minY)))
+        if cutout.maxY + captionGap <= bottom {
+            return CGPoint(x: max(16, min(right, cutout.minX)), y: cutout.maxY + captionGap)
         }
-        return CGPoint(x: max(16, min(right, cutout.minX)), y: min(bottom, target.maxY + captionGap))
+        return CGPoint(x: after <= right ? after : max(16, before), y: max(16, min(bottom, cutout.minY)))
     }
 
     static func guideCutoutRect(for guide: ContextualGuide, anchors: [SpotlightTarget: CGRect],
@@ -348,13 +399,11 @@ enum SpotlightLayout {
                               height: min(260, max(140, wf.height - 128)))
             }
         case .rightPanel:
-            let panel = panelRect(anchors, in: windowSize).insetBy(dx: 4, dy: 4)
-            rect = CGRect(x: panel.minX, y: panel.minY, width: panel.width,
-                          height: min(panel.height, max(260, windowSize.height * 0.78)))
+            rect = panelRect(anchors, in: windowSize).insetBy(dx: 4, dy: 4)
         case .spectrogram:
             if let live = anchors[.spectrogram], !live.isEmpty {
                 // Keep +2 on the left so the fold chevron at Col.chevron (8pt) stays clear,
-                // and -6 on the right so the 7pt coral glow clears the right-panel caption card.
+                // and -6 on the right so the halo clears the caption card over the right panel.
                 rect = CGRect(x: live.minX + 2, y: live.minY + 2,
                               width: max(120, live.width - 8), height: max(48, live.height - 4))
             } else {
@@ -368,73 +417,39 @@ enum SpotlightLayout {
         return clippedCutout(rect, in: windowSize)
     }
 
-    static func guideGestureRect(for guide: ContextualGuide, cutout: CGRect, stemsInGutter: Bool,
-                                 downloadInBanner: Bool = false, downloadInStageButton: Bool = false,
-                                 in windowSize: CGSize) -> CGRect {
-        let size = guide.lottieSize
-        let lowestTop = windowSize.height - size.height - tallCardHeight - bottomMargin
-        let origin: CGPoint
-        switch guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
-                               downloadInStageButton: downloadInStageButton) {
-        case .detailButton, .stemsButton:
-            if isLeftRailCutout(cutout, in: windowSize) {
-                let maxTop = max(16, windowSize.height - size.height - tallCardHeight - captionGap - bottomMargin)
-                origin = CGPoint(x: cutout.maxX + 16, y: min(maxTop, max(68, cutout.minY + 8)))
-            } else if case .detailButton = guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
-                                                            downloadInStageButton: downloadInStageButton) {
-                origin = CGPoint(x: cutout.minX - 2, y: cutout.minY - 2)
-            } else {
-                origin = CGPoint(x: cutout.minX, y: cutout.maxY + 8)
-            }
-        case .stemGutter:
-            // Keep room for the longer caption as the window crosses the compact-height threshold.
-            let y = windowSize.height < 640 ? 68 : max(68, min(cutout.midY - size.height / 2, lowestTop - captionGap))
-            origin = CGPoint(x: min(cutout.maxX + 20, max(16, windowSize.width - size.width - 16)), y: y)
-        case .rightPanel:
-            origin = CGPoint(x: max(16, min(cutout.minX - size.width - 24, windowSize.width - size.width - 20)),
-                             y: max(68, min(cutout.minY + 8, lowestTop)))
-        case .spectrogram:
-            let captionX = max(16, windowSize.width - cardWidth - 16)
-            let x = captionX + (cardWidth - size.width) / 2
-            let maxTop = max(16, windowSize.height - size.height - tallCardHeight - captionGap - bottomMargin)
-            let y = min(maxTop, max(68, cutout.minY))
-            origin = CGPoint(x: x, y: y)
-        case .activityBanner:
-            let totalW = size.width + 18 + cardWidth
-            let startX = max(16, min(windowSize.width - totalW - 16, (windowSize.width - totalW) / 2))
-            let y = min(windowSize.height - size.height - bottomMargin, cutout.maxY + 20)
-            origin = CGPoint(x: startX, y: y)
-        }
-        return clampedGesture(CGRect(origin: origin, size: size), in: windowSize)
-    }
-
-    static func guideCaptionOrigin(for guide: ContextualGuide, cutout: CGRect, gesture: CGRect,
-                                   cardSize: CGSize, stemsInGutter: Bool, downloadInBanner: Bool = false,
+    static func guideCaptionOrigin(for guide: ContextualGuide, cutout: CGRect, cardSize: CGSize,
+                                   stemsInGutter: Bool, downloadInBanner: Bool = false,
                                    downloadInStageButton: Bool = false,
                                    in windowSize: CGSize) -> CGPoint {
-        let x: CGFloat
+        let right = windowSize.width - cardSize.width - 16
+        let bottom = windowSize.height - cardSize.height - bottomMargin
+        let x: CGFloat, y: CGFloat
         switch guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
                                downloadInStageButton: downloadInStageButton) {
         case .detailButton, .stemsButton:
-            return stageCaptionOrigin(cutout: cutout, gesture: gesture, cardSize: cardSize, in: windowSize)
+            return controlCaptionOrigin(cutout: cutout, cardSize: cardSize, in: windowSize)
         case .stemGutter:
-            x = gesture.minX
+            x = cutout.maxX + 20
+            y = max(68, cutout.midY - cardSize.height / 2)
         case .rightPanel:
-            x = gesture.maxX - cardSize.width
+            x = cutout.minX - cardSize.width - 24
+            y = max(68, cutout.minY + 8)
         case .spectrogram:
-            x = windowSize.width - cardSize.width - 16
+            x = right
+            y = max(68, cutout.minY)
         case .activityBanner:
-            return CGPoint(x: max(16, min(windowSize.width - cardSize.width - 16, gesture.maxX + 18)),
-                           y: max(16, min(windowSize.height - cardSize.height - bottomMargin, cutout.maxY + 20)))
+            x = (windowSize.width - cardSize.width) / 2
+            y = cutout.maxY + 20
         }
-        return CGPoint(x: max(16, min(windowSize.width - cardSize.width - 16, x)),
-                       y: max(16, min(windowSize.height - cardSize.height - bottomMargin, gesture.maxY + captionGap)))
+        return CGPoint(x: max(16, min(right, x)), y: max(16, min(bottom, y)))
     }
 }
 
 struct SpotlightScrimShape: Shape {
     var cutout: CGRect
     var cornerRadius: CGFloat
+    /// How far the scrim goes on above its own area, to cover the title bar too.
+    var above: CGFloat = 0
 
     var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
         get { .init(.init(cutout.origin.x, cutout.origin.y), .init(cutout.size.width, cutout.size.height)) }
@@ -449,6 +464,7 @@ struct SpotlightScrimShape: Shape {
     /// release makes of a `.continuous` rounded rect added into a path that already holds another shape.
     func path(in rect: CGRect) -> Path {
         let hole = cutout.intersection(rect)
+        let rect = CGRect(x: rect.minX, y: rect.minY - above, width: rect.width, height: rect.height + above)
         guard !hole.isEmpty else { return Path(rect) }
         let corners = CGSize(width: cornerRadius, height: cornerRadius)
         let holePath = Path(roundedRect: hole, cornerSize: corners, style: .continuous).cgPath
@@ -485,69 +501,291 @@ private struct SpotlightBackdrop: View {
     let cutout: CGRect
     let radius: CGFloat
     let accent: NSColor
+    /// The title bar over the workbench; nothing over a sheet.
+    var above: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        SpotlightScrimShape(cutout: cutout, cornerRadius: radius)
-            .fill(Color.black.opacity(colorScheme == .dark ? 0.72 : 0.58), style: FillStyle(eoFill: true))
+        let scrim = SpotlightScrimShape(cutout: cutout, cornerRadius: radius, above: above)
+        let dark = colorScheme == .dark
+        scrim
+            .fill(Color(red: 0.035, green: 0.043, blue: 0.065).opacity(dark ? 0.66 : 0.52), style: FillStyle(eoFill: true))
             // The visible hole is also modal. Do not forward a tap to the highlighted control.
             .contentShape(Rectangle())
             .onTapGesture {}
             .overlay {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color(accent).opacity(0.92), lineWidth: 2)
-                    .shadow(color: Color(accent).opacity(0.48), radius: 7)
-                    .frame(width: cutout.width, height: cutout.height)
-                    .position(x: cutout.midX, y: cutout.midY)
-                    .allowsHitTesting(false)
+                // The light falls on the scrim only: what is lit stays as it is.
+                ZStack {
+                    ring(outset: 0)
+                        .stroke(Color(accent), lineWidth: 5)
+                        .blur(radius: 9)
+                        .opacity(dark ? 0.50 : 0.62)
+                    ring(outset: 3.5)
+                        .strokeBorder(Color(accent).opacity(0.26), lineWidth: 3.5)
+                }
+                .mask(scrim.fill(Color.black, style: FillStyle(eoFill: true)))
+                .allowsHitTesting(false)
             }
+            .overlay { ring(outset: 0).strokeBorder(Color(accent), lineWidth: 1.5).allowsHitTesting(false) }
             .accessibilityHidden(true)
+    }
+
+    private func ring(outset: CGFloat) -> SpotlightRing {
+        SpotlightRing(cutout: cutout.insetBy(dx: -outset, dy: -outset), cornerRadius: radius + outset)
     }
 }
 
+/// The cutout's outline in the window's own space, so it moves with the scrim's hole.
+private struct SpotlightRing: InsettableShape {
+    var cutout: CGRect
+    var cornerRadius: CGFloat
+    var inset: CGFloat = 0
+
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+        get { .init(.init(cutout.origin.x, cutout.origin.y), .init(cutout.size.width, cutout.size.height)) }
+        set {
+            cutout = CGRect(x: newValue.first.first, y: newValue.first.second,
+                            width: newValue.second.first, height: newValue.second.second)
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        Path(roundedRect: cutout.insetBy(dx: inset, dy: inset), cornerRadius: max(0, cornerRadius - inset), style: .continuous)
+    }
+
+    func inset(by amount: CGFloat) -> SpotlightRing {
+        var ring = self
+        ring.inset += amount
+        return ring
+    }
+}
+
+/// The frame an animation plays in: a recess in the card, in the window shell's tone, so the artwork's own cards stand
+/// out on it in both themes.
+struct ShowcaseStage: View {
+    let lottie: String
+    let size: CGSize
+    var radius: CGFloat = 10
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        LottieView(name: lottie)
+            .id(lottie)
+            .frame(width: size.width, height: size.height)
+            .frame(maxHeight: .infinity)
+            .background(shape.fill(Color(Theme.canvas)))
+            .overlay(shape.strokeBorder(Color(Theme.hairline), lineWidth: 1))
+            .allowsHitTesting(false)
+    }
+}
+
+/// What a card or the help sheet is about: a sign and a few words (or "2 / 4") in the colour of its highlight.
+struct SpotlightBadge: View {
+    let symbol: String
+    let text: String
+    let accent: NSColor
+
+    var body: some View {
+        let red = accent == Theme.markTone
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(verbatim: text)
+                .font(Theme.digits(12, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(Color(red ? Theme.accentText : Theme.waveNow))
+        .padding(.horizontal, 9)
+        .frame(height: 24)
+        .background(Color(red ? Theme.markSoft : Theme.waveFill), in: Capsule())
+    }
+}
+
+/// Where a tour is: one short bar per step, the current one long. Each can be pressed.
+struct StepProgress: View {
+    let titles: [String]
+    let current: Int
+    let accent: NSColor
+    let show: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(titles.indices, id: \.self) { index in
+                let selected = index == current
+                Button { show(index) } label: {
+                    Capsule()
+                        .fill(Color(selected ? accent : Theme.faint))
+                        .frame(width: selected ? 20 : 6, height: 6)
+                        .padding(.horizontal, index == 0 ? 0 : 4)
+                        .padding(.trailing, index == 0 ? 4 : 0)
+                        .frame(height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(titles[index])
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+}
+
+/// The round close key of a card or a sheet.
+struct RoundCloseButton: View {
+    var size: CGFloat = 24
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("닫기", systemImage: "xmark")
+                .labelStyle(.iconOnly)
+                .font(.system(size: size * 0.4, weight: .bold))
+                .foregroundStyle(Color(Theme.sub))
+                .frame(width: size, height: size)
+                .background(Circle().fill(Color(Theme.well)))
+                .overlay(Circle().strokeBorder(Color(Theme.cardEdge), lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.cancelAction)
+    }
+}
+
+/// A raised card over the scrim: the card surface, a hairline, light on its top edge and a soft shadow under it.
 private struct SpotlightCard<Close: View, Controls: View>: View {
+    let symbol: String
     let badge: String
     let accent: NSColor
     let title: String
     let message: String
+    var form: SpotlightCardForm = .words
+    var lottie = ""
     var width: CGFloat = SpotlightLayout.cardWidth
     @ViewBuilder let close: () -> Close
     @ViewBuilder let controls: () -> Controls
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(verbatim: badge)
-                    .font(Theme.digits(12, weight: .bold))
-                    .foregroundStyle(Color(accent == Theme.markTone ? Theme.accentText : Theme.waveNow))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color(accent).opacity(0.14), in: Capsule())
-                Spacer()
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let dark = colorScheme == .dark
+        Group {
+            switch form {
+            case .words:
+                words
+            case .stacked(let art):
+                VStack(spacing: 0) {
+                    ShowcaseStage(lottie: lottie, size: art).padding(.top, SpotlightCardForm.inset)
+                    words
+                }
+            case .beside(let art):
+                HStack(spacing: 0) {
+                    ShowcaseStage(lottie: lottie, size: art)
+                        .padding(.vertical, SpotlightCardForm.inset)
+                        .padding(.leading, SpotlightCardForm.inset)
+                    words
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background {
+            shape.fill(Color(Theme.cardBg))
+                .shadow(color: .black.opacity(dark ? 0.50 : 0.24), radius: 26, y: 14)
+                .shadow(color: .black.opacity(dark ? 0.35 : 0.12), radius: 3, y: 1)
+        }
+        .overlay(shape.strokeBorder(Color(Theme.cardEdge), lineWidth: 1))
+        .overlay {
+            shape.inset(by: 1).strokeBorder(
+                LinearGradient(colors: [.white.opacity(dark ? 0.10 : 0.8), .white.opacity(0)], startPoint: .top,
+                               endPoint: UnitPoint(x: 0.5, y: 0.3)), lineWidth: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                SpotlightBadge(symbol: symbol, text: badge, accent: accent)
+                Spacer(minLength: 8)
                 close()
             }
             Text(title)
                 .font(.system(size: 16, weight: .bold))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-            Text(message)
-                .font(.system(size: 13))
-                .foregroundStyle(Color(Theme.sub))
+                .tracking(-0.2)
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 10) { controls() }
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 11)
+            Text(message)
+                .font(.system(size: 13))
+                .foregroundStyle(Color(Theme.soft))
+                .lineSpacing(3.5)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+            HStack(spacing: 8) { controls() }
+                .padding(.top, 15)
         }
         .foregroundStyle(Color(Theme.ink))
-        .padding(16)
+        .padding(.horizontal, 18)
+        .padding(.top, 14)
+        .padding(.bottom, 16)
         .frame(width: width)
-        .fixedSize(horizontal: false, vertical: true)
-        .studioCard(fill: Theme.cardBg)
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(Color(Theme.cardEdge), lineWidth: 1))
-        .shadow(color: Color(Theme.shadow).opacity(2.2), radius: 14, y: 6)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
     }
 }
+
+/// A tour card's buttons: where it is and the arrow keys on the left, back and on at the right.
+private struct TourControls: View {
+    let titles: [String]
+    let current: Int
+    let accent: NSColor
+    let show: (Int) -> Void
+    let finish: () -> Void
+
+    var body: some View {
+        let last = current == titles.count - 1
+        let progress = StepProgress(titles: titles, current: current, accent: accent, show: show)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                progress
+                HStack(spacing: 3) {
+                    KeyCap(key: "←")
+                    KeyCap(key: "→")
+                }
+                .accessibilityHidden(true)
+            }
+            progress
+        }
+        Spacer(minLength: 4)
+        if current > 0 {
+            Button("이전") { show(current - 1) }
+                .buttonStyle(OutlineButtonStyle(tall: true))
+                .fixedSize()
+        }
+        Button(last ? String(localized: "시작하기") : String(localized: "다음")) {
+            if last { finish() } else { show(current + 1) }
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        .keyboardShortcut(.defaultAction)
+        .fixedSize()
+    }
+}
+
+/// "건너뛰기" with the key that does it.
+private struct SkipButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Button("건너뛰기", action: action)
+                .buttonStyle(TextButtonStyle())
+                .keyboardShortcut(.cancelAction)
+            KeyCap(key: "esc").accessibilityHidden(true)
+        }
+    }
+}
+
+/// How a tour moves from one step to the next.
+private let spotlightMotion = Animation.smooth(duration: 0.36)
 
 // MARK: - First-click guides
 
@@ -563,7 +801,7 @@ struct ContextualSpotlightOverlay: View {
     var timelineStemsGutterRect: CGRect = .zero
 
     @FocusState private var focused: Bool
-    @State private var cardHeight = SpotlightLayout.cardEstimatedHeight
+    @State private var cardHeight: CGFloat?
 
     var body: some View {
         GeometryReader { geometry in
@@ -584,40 +822,24 @@ struct ContextualSpotlightOverlay: View {
                                                          stemsInGutter: stemsInGutter,
                                                          downloadInBanner: downloadInBanner,
                                                          downloadInStageButton: downloadInStageButton, in: size)
-            let gesture = SpotlightLayout.guideGestureRect(for: guide, cutout: cutout,
-                                                           stemsInGutter: stemsInGutter,
-                                                           downloadInBanner: downloadInBanner,
-                                                           downloadInStageButton: downloadInStageButton, in: size)
-            let cardSize = CGSize(width: SpotlightLayout.cardWidth, height: cardHeight)
-            let origin = SpotlightLayout.guideCaptionOrigin(for: guide, cutout: cutout, gesture: gesture,
-                                                             cardSize: cardSize, stemsInGutter: stemsInGutter,
-                                                             downloadInBanner: downloadInBanner,
-                                                             downloadInStageButton: downloadInStageButton, in: size)
             let placement = guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
                                             downloadInStageButton: downloadInStageButton)
-            let isDetail = placement == .detailButton
-            let useStageOffset = isDetail && !SpotlightLayout.isLeftRailCutout(cutout, in: size)
+            let form = SpotlightLayout.guideForm(for: guide, downloadInBanner: downloadInBanner)
+            let words = CGSize(width: SpotlightLayout.cardWidth, height: SpotlightLayout.cardEstimatedHeight)
+            let estimate = form.cardSize(words: words)
+            let cardSize = CGSize(width: estimate.width, height: cardHeight ?? estimate.height)
+            let origin = SpotlightLayout.guideCaptionOrigin(for: guide, cutout: cutout, cardSize: cardSize,
+                                                            stemsInGutter: stemsInGutter,
+                                                            downloadInBanner: downloadInBanner,
+                                                            downloadInStageButton: downloadInStageButton, in: size)
+            let onButton = placement == .detailButton || placement == .stemsButton || placement == .activityBanner
 
-            SpotlightBackdrop(cutout: cutout,
-                              radius: isDetail || placement == .stemsButton || placement == .activityBanner ? 10 : 12,
-                              accent: guide.accent)
+            SpotlightBackdrop(cutout: cutout, radius: onButton ? 10 : 12, accent: guide.accent,
+                              above: geometry.safeAreaInsets.top)
 
-            LottieView(name: guide.lottieName)
-                .id(guide)
-                .frame(width: gesture.width, height: gesture.height)
-                .offset(useStageOffset ? SpotlightLayout.stageArtworkOffset : .zero)
-                .position(x: gesture.midX, y: gesture.midY)
-                .allowsHitTesting(false)
-
-            SpotlightCard(badge: guide.badge, accent: guide.accent, title: guide.title, message: guide.body) {
-                Button(action: onDismiss) {
-                    Label("닫기", systemImage: "xmark")
-                        .labelStyle(.iconOnly)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(TextButtonStyle())
-                .keyboardShortcut(.cancelAction)
+            SpotlightCard(symbol: guide.symbol, badge: guide.badge, accent: guide.accent, title: guide.title,
+                          message: guide.body, form: form, lottie: guide.lottieName) {
+                RoundCloseButton(action: onDismiss)
             } controls: {
                 Button("모든 안내 끄기", action: onDisableAll)
                     .buttonStyle(TextButtonStyle())
@@ -629,7 +851,6 @@ struct ContextualSpotlightOverlay: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
             .offset(x: origin.x, y: origin.y)
         }
-        .clipped()
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
@@ -646,11 +867,12 @@ struct ContextualSpotlightOverlay: View {
 struct SpotlightOnboardingOverlay: View {
     @Binding var step: SpotlightStep?
     let anchors: [SpotlightTarget: SwiftUI.Anchor<CGRect>]
+    var timelineWaveRect: CGRect = .zero
     let onFinish: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
-    @State private var cardHeight = SpotlightLayout.cardEstimatedHeight
+    @State private var cardHeight: CGFloat?
 
     var body: some View {
         if let current = step {
@@ -658,25 +880,35 @@ struct SpotlightOnboardingOverlay: View {
                 let size = geometry.size
                 let rects = anchors.mapValues { geometry[$0] }
                 let cutout = SpotlightLayout.cutoutRect(for: current, anchors: rects, in: size)
-                let gesture = SpotlightLayout.gestureRect(for: current, cutout: cutout, in: size)
-                let cardSize = CGSize(width: SpotlightLayout.cardWidth, height: cardHeight)
+                let lane = timelineWaveRect.isEmpty ? nil : rects[.waveform].map {
+                    timelineWaveRect.offsetBy(dx: $0.minX, dy: $0.minY)
+                }
+                let gesture = SpotlightLayout.gestureRect(for: current, cutout: cutout, lane: lane, in: size)
+                let form = SpotlightLayout.form(for: current)
+                let words = CGSize(width: SpotlightLayout.cardWidth, height: SpotlightLayout.cardEstimatedHeight)
+                let estimate = form.cardSize(words: words)
+                let cardSize = CGSize(width: estimate.width, height: cardHeight ?? estimate.height)
                 let origin = SpotlightLayout.captionOrigin(for: current, cutout: cutout, gesture: gesture,
                                                            cardSize: cardSize, in: size)
 
-                SpotlightBackdrop(cutout: cutout, radius: current.cutoutRadius, accent: current.accent)
+                SpotlightBackdrop(cutout: cutout, radius: current.cutoutRadius, accent: current.accent,
+                              above: geometry.safeAreaInsets.top)
 
-                LottieView(name: current.lottieName)
-                    .id(current)
-                    .frame(width: gesture.width, height: gesture.height)
-                    .offset(artworkOffset(for: current, cutout: cutout, gesture: gesture, in: size))
-                    .position(x: gesture.midX, y: gesture.midY)
-                    .allowsHitTesting(false)
+                if let gesture {
+                    LottieView(name: current.lottieName)
+                        .id(current)
+                        .frame(width: gesture.width, height: gesture.height)
+                        .offset(current == .save ? SpotlightLayout.saveArtworkOffset(cutout: cutout, gesture: gesture) : .zero)
+                        .position(x: gesture.midX, y: gesture.midY)
+                        .allowsHitTesting(false)
+                }
 
-                caption(for: current)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                caption(for: current, form: form)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        withAnimation(reduceMotion || cardHeight == nil ? nil : spotlightMotion) { cardHeight = height }
+                    }
                     .offset(x: origin.x, y: origin.y)
             }
-            .clipped()
             .focusable()
             .focusEffectDisabled()
             .focused($focused)
@@ -696,54 +928,19 @@ struct SpotlightOnboardingOverlay: View {
         }
     }
 
-    private func artworkOffset(for current: SpotlightStep, cutout: CGRect, gesture: CGRect, in size: CGSize) -> CGSize {
-        switch current {
-        case .stage: SpotlightLayout.isLeftRailCutout(cutout, in: size) ? .zero : SpotlightLayout.stageArtworkOffset
-        case .save: SpotlightLayout.saveArtworkOffset(cutout: cutout, gesture: gesture)
-        case .mark, .panel: .zero
-        }
-    }
-
-    private func caption(for current: SpotlightStep) -> some View {
-        SpotlightCard(badge: "\(current.rawValue + 1) / \(SpotlightStep.allCases.count)", accent: current.accent,
-                      title: current.title, message: current.body) {
-            Button("건너뛰기", action: onFinish)
-                .buttonStyle(TextButtonStyle())
-                .keyboardShortcut(.cancelAction)
+    private func caption(for current: SpotlightStep, form: SpotlightCardForm) -> some View {
+        let steps = SpotlightStep.allCases
+        return SpotlightCard(symbol: current.symbol, badge: "\(current.rawValue + 1) / \(steps.count)", accent: current.accent,
+                             title: current.title, message: current.body, form: form, lottie: current.lottieName) {
+            SkipButton(action: onFinish)
         } controls: {
-            progressDots(current)
-            Spacer(minLength: 4)
-            Button("이전") { previous(from: current) }
-                .buttonStyle(TextButtonStyle(size: 13))
-                .disabled(current == .mark)
-            Button(current == .save ? String(localized: "시작하기") : String(localized: "다음")) {
-                advance(from: current)
-            }
-            .buttonStyle(PrimaryButtonStyle())
-            .keyboardShortcut(.defaultAction)
-        }
-    }
-
-    private func progressDots(_ current: SpotlightStep) -> some View {
-        HStack(spacing: 0) {
-            ForEach(SpotlightStep.allCases) { item in
-                let selected = item == current
-                Button { show(item) } label: {
-                    Circle()
-                        .fill(Color(selected ? current.accent : Theme.faint))
-                        .frame(width: selected ? 9 : 7, height: selected ? 9 : 7)
-                        .frame(width: 22, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(item.title)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
+            TourControls(titles: steps.map(\.title), current: current.rawValue, accent: current.accent,
+                         show: { show(steps[$0]) }, finish: onFinish)
         }
     }
 
     private func show(_ destination: SpotlightStep) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) {
+        withAnimation(reduceMotion ? nil : spotlightMotion) {
             step = destination
         }
     }
@@ -791,6 +988,14 @@ enum LibrarySpotlightStep: Int, CaseIterable, Identifiable {
         }
     }
 
+    var symbol: String {
+        switch self {
+        case .importSong: "music.note"
+        case .projectList: "music.note.list"
+        case .aiStatus: "cpu"
+        }
+    }
+
     var accent: NSColor {
         self == .projectList ? Theme.markTone : Theme.waveNow
     }
@@ -821,20 +1026,14 @@ enum LibrarySpotlightStep: Int, CaseIterable, Identifiable {
 
 enum LibrarySpotlightLayout {
     static let cardWidth: CGFloat = SpotlightLayout.cardWidth
+    /// Words in the longest translation; the room a card needs under its target.
     private static let tallCardHeight: CGFloat = 254
-    private static let captionGap: CGFloat = 14
-    private static let sideGap: CGFloat = 18
+    private static let gap: CGFloat = 18
     private static let bottomMargin: CGFloat = 24
 
     private static func clipped(_ rect: CGRect, in size: CGSize) -> CGRect {
         let out = rect.intersection(CGRect(origin: .zero, size: size))
         return out.isNull ? .zero : out
-    }
-
-    private static func clampedGesture(_ rect: CGRect, in size: CGSize) -> CGRect {
-        CGRect(x: max(0, min(rect.minX, size.width - rect.width)),
-               y: max(0, min(rect.minY, size.height - rect.height)),
-               width: min(rect.width, size.width), height: min(rect.height, size.height))
     }
 
     static func cutoutRect(for step: LibrarySpotlightStep, anchors: [SpotlightTarget: CGRect],
@@ -843,7 +1042,7 @@ enum LibrarySpotlightLayout {
         switch step {
         case .importSong:
             let target = anchors[.libraryStart] ?? CGRect(x: max(28, windowSize.width - 320), y: 74, width: 280, height: 40)
-            raw = target.insetBy(dx: -6, dy: -6)
+            raw = besideCard(target.insetBy(dx: -6, dy: -6), art: step.lottieSize, in: windowSize)
         case .projectList:
             let target = anchors[.libraryList] ?? CGRect(x: max(28, (windowSize.width - 684) / 2), y: 124,
                                                          width: min(684, windowSize.width - 56), height: 120)
@@ -857,61 +1056,48 @@ enum LibrarySpotlightLayout {
         return clipped(raw, in: windowSize)
     }
 
-    static func gestureRect(for step: LibrarySpotlightStep, cutout: CGRect, in windowSize: CGSize) -> CGRect {
-        let size = step.lottieSize
-        let maxTop = max(16, windowSize.height - size.height - tallCardHeight - captionGap - bottomMargin)
-        let rect: CGRect
+    /// A card under a wide target lies down; one beside its target stands up.
+    static func form(for step: LibrarySpotlightStep, cutout: CGRect, in windowSize: CGSize) -> SpotlightCardForm {
         switch step {
-        case .aiStatus:
-            let captionX = max(16, windowSize.width - cardWidth - 16)
-            let x = captionX + (cardWidth - size.width) / 2
-            let y = min(maxTop, max(56, cutout.maxY + 14))
-            rect = CGRect(origin: CGPoint(x: x, y: y), size: size)
-        case .projectList:
-            let totalW = size.width + sideGap + cardWidth
-            let startX = max(16, min(windowSize.width - totalW - 16, (windowSize.width - totalW) / 2))
-            let y = min(windowSize.height - size.height - bottomMargin, cutout.maxY + 18)
-            rect = CGRect(origin: CGPoint(x: startX, y: y), size: size)
-        case .importSong:
-            if windowSize.height - cutout.maxY - bottomMargin >= tallCardHeight + 18 {
-                let totalW = size.width + sideGap + cardWidth
-                let startX = max(16, min(windowSize.width - totalW - 16, (windowSize.width - totalW) / 2))
-                let y = min(windowSize.height - size.height - bottomMargin, cutout.maxY + 18)
-                rect = CGRect(origin: CGPoint(x: startX, y: y), size: size)
-            } else {
-                let captionX = windowSize.width - cutout.maxX >= cardWidth + 32
-                    ? min(windowSize.width - cardWidth - 16, cutout.maxX + 20)
-                    : max(16, cutout.minX - cardWidth - 20)
-                let x = captionX + (cardWidth - size.width) / 2
-                let y = min(maxTop, max(56, cutout.minY))
-                rect = CGRect(origin: CGPoint(x: x, y: y), size: size)
-            }
+        case .aiStatus: .stacked(step.lottieSize)
+        case .projectList: .beside(step.lottieSize)
+        case .importSong: fitsUnder(cutout, in: windowSize) ? .beside(step.lottieSize) : .stacked(step.lottieSize)
         }
-        return clampedGesture(rect, in: windowSize)
     }
 
-    static func captionOrigin(for step: LibrarySpotlightStep, cutout: CGRect, gesture: CGRect,
-                              cardSize: CGSize, in windowSize: CGSize) -> CGPoint {
-        let maxX = windowSize.width - cardSize.width - 16
-        let maxY = windowSize.height - cardSize.height - bottomMargin
+    /// A wide target in a small window has no room under it or beside it: light as much of it, from its leading edge
+    /// where its button is, as leaves the card its place.
+    private static func besideCard(_ target: CGRect, art: CGSize, in windowSize: CGSize) -> CGRect {
+        let words = CGSize(width: cardWidth, height: tallCardHeight)
+        let card = SpotlightCardForm.stacked(art).cardSize(words: words).width
+        guard !fitsUnder(target, in: windowSize), target.minX < card + 36,
+              windowSize.width - target.maxX < card + 36 else { return target }
+        var lit = target
+        lit.size.width = max(120, windowSize.width - card - 36 - target.minX)
+        return lit
+    }
+
+    private static func fitsUnder(_ cutout: CGRect, in windowSize: CGSize) -> Bool {
+        windowSize.height - cutout.maxY - bottomMargin >= tallCardHeight + gap
+    }
+
+    static func captionOrigin(for step: LibrarySpotlightStep, cutout: CGRect, cardSize: CGSize,
+                              in windowSize: CGSize) -> CGPoint {
+        let right = windowSize.width - cardSize.width - 16
+        let bottom = windowSize.height - cardSize.height - bottomMargin
+        let x: CGFloat, y: CGFloat
         switch step {
         case .aiStatus:
-            return CGPoint(x: max(16, maxX),
-                           y: max(16, min(maxY, gesture.maxY + captionGap)))
-        case .projectList:
-            return CGPoint(x: max(16, min(maxX, gesture.maxX + sideGap)),
-                           y: max(16, min(maxY, cutout.maxY + 18)))
-        case .importSong:
-            if windowSize.height - cutout.maxY - bottomMargin >= tallCardHeight + 18 {
-                return CGPoint(x: max(16, min(maxX, gesture.maxX + sideGap)),
-                               y: max(16, min(maxY, cutout.maxY + 18)))
-            }
-            let captionX = windowSize.width - cutout.maxX >= cardWidth + 32
-                ? min(maxX, cutout.maxX + 20)
-                : max(16, cutout.minX - cardSize.width - 20)
-            return CGPoint(x: max(16, captionX),
-                           y: max(16, min(maxY, gesture.maxY + captionGap)))
+            x = right
+            y = max(56, cutout.maxY + 14)
+        case .importSong where !fitsUnder(cutout, in: windowSize):
+            x = windowSize.width - cutout.maxX >= cardSize.width + 32 ? cutout.maxX + 20 : cutout.minX - cardSize.width - 20
+            y = max(56, cutout.minY)
+        case .projectList, .importSong:
+            x = (windowSize.width - cardSize.width) / 2
+            y = cutout.maxY + gap
         }
+        return CGPoint(x: max(16, min(right, x)), y: max(16, min(bottom, y)))
     }
 }
 
@@ -922,7 +1108,7 @@ struct LibrarySpotlightOverlay: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
-    @State private var cardHeight = SpotlightLayout.cardEstimatedHeight
+    @State private var cardHeight: CGFloat?
 
     var body: some View {
         if let current = step {
@@ -930,40 +1116,29 @@ struct LibrarySpotlightOverlay: View {
                 let size = geometry.size
                 let rects = anchors.mapValues { geometry[$0] }
                 let cutout = LibrarySpotlightLayout.cutoutRect(for: current, anchors: rects, in: size)
-                let gesture = LibrarySpotlightLayout.gestureRect(for: current, cutout: cutout, in: size)
-                let cardSize = CGSize(width: LibrarySpotlightLayout.cardWidth, height: cardHeight)
-                let origin = LibrarySpotlightLayout.captionOrigin(for: current, cutout: cutout, gesture: gesture,
-                                                                  cardSize: cardSize, in: size)
+                let form = LibrarySpotlightLayout.form(for: current, cutout: cutout, in: size)
+                let words = CGSize(width: LibrarySpotlightLayout.cardWidth, height: SpotlightLayout.cardEstimatedHeight)
+                let estimate = form.cardSize(words: words)
+                let cardSize = CGSize(width: estimate.width, height: cardHeight ?? estimate.height)
+                let origin = LibrarySpotlightLayout.captionOrigin(for: current, cutout: cutout, cardSize: cardSize, in: size)
+                let steps = LibrarySpotlightStep.allCases
 
-                SpotlightBackdrop(cutout: cutout, radius: current.cutoutRadius, accent: current.accent)
+                SpotlightBackdrop(cutout: cutout, radius: current.cutoutRadius, accent: current.accent,
+                              above: geometry.safeAreaInsets.top)
 
-                LottieView(name: current.lottieName)
-                    .id(current)
-                    .frame(width: gesture.width, height: gesture.height)
-                    .position(x: gesture.midX, y: gesture.midY)
-                    .allowsHitTesting(false)
-
-                SpotlightCard(badge: "\(current.rawValue + 1) / \(LibrarySpotlightStep.allCases.count)",
-                              accent: current.accent, title: current.title, message: current.body) {
-                    Button("건너뛰기", action: onFinish)
-                        .buttonStyle(TextButtonStyle())
-                        .keyboardShortcut(.cancelAction)
+                SpotlightCard(symbol: current.symbol, badge: "\(current.rawValue + 1) / \(steps.count)",
+                              accent: current.accent, title: current.title, message: current.body,
+                              form: form, lottie: current.lottieName) {
+                    SkipButton(action: onFinish)
                 } controls: {
-                    progressDots(current)
-                    Spacer(minLength: 4)
-                    Button("이전") { previous(from: current) }
-                        .buttonStyle(TextButtonStyle(size: 13))
-                        .disabled(current == .importSong)
-                    Button(current == .aiStatus ? String(localized: "시작하기") : String(localized: "다음")) {
-                        advance(from: current)
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .keyboardShortcut(.defaultAction)
+                    TourControls(titles: steps.map(\.title), current: current.rawValue, accent: current.accent,
+                                 show: { show(steps[$0]) }, finish: onFinish)
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    withAnimation(reduceMotion || cardHeight == nil ? nil : spotlightMotion) { cardHeight = height }
+                }
                 .offset(x: origin.x, y: origin.y)
             }
-            .clipped()
             .focusable()
             .focusEffectDisabled()
             .focused($focused)
@@ -983,26 +1158,8 @@ struct LibrarySpotlightOverlay: View {
         }
     }
 
-    private func progressDots(_ current: LibrarySpotlightStep) -> some View {
-        HStack(spacing: 0) {
-            ForEach(LibrarySpotlightStep.allCases) { item in
-                let selected = item == current
-                Button { show(item) } label: {
-                    Circle()
-                        .fill(Color(selected ? current.accent : Theme.faint))
-                        .frame(width: selected ? 9 : 7, height: selected ? 9 : 7)
-                        .frame(width: 22, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(item.title)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-    }
-
     private func show(_ destination: LibrarySpotlightStep) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) {
+        withAnimation(reduceMotion ? nil : spotlightMotion) {
             step = destination
         }
     }
@@ -1038,7 +1195,7 @@ struct AISetupAnchorKey: PreferenceKey {
 enum AISetupSpotlightLayout {
     static let lottieSize = CGSize(width: 248, height: 136)
     static let cardWidth: CGFloat = 314
-    static let gap: CGFloat = 14
+    static let form = SpotlightCardForm.beside(lottieSize)
     static let margin: CGFloat = 16
     static let cutoutGap: CGFloat = 12
 
@@ -1050,26 +1207,12 @@ enum AISetupSpotlightLayout {
         return out.isNull ? .zero : out
     }
 
-    static func placement(cutout: CGRect, cardSize: CGSize,
-                          in sheetSize: CGSize) -> (gesture: CGRect, captionOrigin: CGPoint) {
-        let totalW = lottieSize.width + gap + cardSize.width
-        let startX = max(margin, min(sheetSize.width - totalW - margin, (sheetSize.width - totalW) / 2))
-        let bandH = max(lottieSize.height, cardSize.height)
-        let spaceAbove = cutout.minY - margin
-        let spaceBelow = sheetSize.height - cutout.maxY - margin
-        let rawY: CGFloat
-        if spaceAbove >= spaceBelow {
-            rawY = cutout.minY - cutoutGap - bandH
-        } else {
-            rawY = cutout.maxY + cutoutGap
-        }
-        let maxY = max(margin, sheetSize.height - margin - bandH)
-        let bandTop = max(margin, min(maxY, rawY))
-        let gesture = CGRect(x: startX, y: bandTop + (bandH - lottieSize.height) / 2,
-                             width: lottieSize.width, height: lottieSize.height)
-        let captionOrigin = CGPoint(x: startX + lottieSize.width + gap,
-                                    y: bandTop + (bandH - cardSize.height) / 2)
-        return (gesture, captionOrigin)
+    /// The card over or under the highlighted block, on the side with more room.
+    static func captionOrigin(cutout: CGRect, cardSize: CGSize, in sheetSize: CGSize) -> CGPoint {
+        let above = cutout.minY - margin, below = sheetSize.height - cutout.maxY - margin
+        let y = above >= below ? cutout.minY - cutoutGap - cardSize.height : cutout.maxY + cutoutGap
+        return CGPoint(x: max(margin, (sheetSize.width - cardSize.width) / 2),
+                       y: max(margin, min(sheetSize.height - margin - cardSize.height, y)))
     }
 }
 
@@ -1083,7 +1226,7 @@ struct AISetupSpotlightOverlay: View {
     let onDisableAll: () -> Void
 
     @FocusState private var focused: Bool
-    @State private var cardHeight = SpotlightLayout.cardEstimatedHeight
+    @State private var cardHeight: CGFloat?
 
     /// The card's words for the setup state: AI connection when the engine is ready; with uv but no engine
     /// folder, put AfterTake.app back in its build folder; with neither, install uv.
@@ -1111,26 +1254,18 @@ struct AISetupSpotlightOverlay: View {
             let size = geometry.size
             let rects = anchors.mapValues { geometry[$0] }
             let cutout = AISetupSpotlightLayout.cutoutRect(engineReady: engineReady, anchors: rects, in: size)
-            let cardSize = CGSize(width: AISetupSpotlightLayout.cardWidth, height: cardHeight)
-            let placed = AISetupSpotlightLayout.placement(cutout: cutout, cardSize: cardSize, in: size)
+            let form = AISetupSpotlightLayout.form
+            let words = CGSize(width: AISetupSpotlightLayout.cardWidth, height: SpotlightLayout.cardEstimatedHeight)
+            let estimate = form.cardSize(words: words)
+            let cardSize = CGSize(width: estimate.width, height: cardHeight ?? estimate.height)
+            let origin = AISetupSpotlightLayout.captionOrigin(cutout: cutout, cardSize: cardSize, in: size)
 
             SpotlightBackdrop(cutout: cutout, radius: 10, accent: accent)
 
-            LottieView(name: "guide-ai-connect")
-                .frame(width: placed.gesture.width, height: placed.gesture.height)
-                .position(x: placed.gesture.midX, y: placed.gesture.midY)
-                .allowsHitTesting(false)
-
-            SpotlightCard(badge: badge, accent: accent, title: title, message: message,
+            SpotlightCard(symbol: engineReady ? "cpu" : "gearshape", badge: badge, accent: accent, title: title,
+                          message: message, form: form, lottie: "guide-ai-connect",
                           width: AISetupSpotlightLayout.cardWidth) {
-                Button(action: onDismiss) {
-                    Label("닫기", systemImage: "xmark")
-                        .labelStyle(.iconOnly)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(TextButtonStyle())
-                .keyboardShortcut(.cancelAction)
+                RoundCloseButton(action: onDismiss)
             } controls: {
                 Button("모든 안내 끄기", action: onDisableAll)
                     .buttonStyle(TextButtonStyle())
@@ -1140,7 +1275,7 @@ struct AISetupSpotlightOverlay: View {
                     .keyboardShortcut(.defaultAction)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
-            .offset(x: placed.captionOrigin.x, y: placed.captionOrigin.y)
+            .offset(x: origin.x, y: origin.y)
         }
         .clipped()
         .focusable()

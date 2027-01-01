@@ -166,7 +166,8 @@ struct ContentView: View {
                 }
                 .transition(.opacity)
             } else if spotlightStep != nil, model.root != nil, model.beat == nil, !anySheetOpen {
-                SpotlightOnboardingOverlay(step: $spotlightStep, anchors: anchors) {
+                SpotlightOnboardingOverlay(step: $spotlightStep, anchors: anchors,
+                                           timelineWaveRect: model.timelineWaveRect) {
                     withAnimation(.easeOut(duration: 0.18)) {
                         spotlightStep = nil
                     }

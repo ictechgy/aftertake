@@ -122,7 +122,7 @@ final class WorkbenchV3RegressionTests: XCTestCase {
     }
 
     @MainActor
-    func testSpotlightRailAnchorsPlaceArtworkBesideRail() {
+    func testSpotlightRailAnchorsPlaceCardBesideRail() {
         let size = CGSize(width: 1280, height: 800)
         let railDetail = CGRect(x: 6, y: 66, width: 52, height: 48)
         let railStems = CGRect(x: 6, y: 172, width: 52, height: 48)
@@ -134,16 +134,21 @@ final class WorkbenchV3RegressionTests: XCTestCase {
             .rightPanel: CGRect(x: 916, y: 56, width: 364, height: 744),
         ]
         let mark = SpotlightLayout.cutoutRect(for: .mark, anchors: anchors, in: size)
-        XCTAssertEqual(mark.minY, 68, accuracy: 0.001)
+        XCTAssertEqual(mark.minY, 60, accuracy: 0.001)
 
         let detailCutout = SpotlightLayout.guideCutoutRect(for: .detailOpened, anchors: anchors, stemsInGutter: false, in: size)
         XCTAssertLessThanOrEqual(detailCutout.maxX, 70)
-        let detailGesture = SpotlightLayout.guideGestureRect(for: .detailOpened, cutout: detailCutout, stemsInGutter: false, in: size)
-        XCTAssertGreaterThanOrEqual(detailGesture.minX, detailCutout.maxX)
+        let words = CGSize(width: SpotlightLayout.cardWidth, height: SpotlightLayout.cardEstimatedHeight)
+        let detailOrigin = SpotlightLayout.guideCaptionOrigin(
+            for: .detailOpened, cutout: detailCutout,
+            cardSize: SpotlightLayout.guideForm(for: .detailOpened).cardSize(words: words), stemsInGutter: false, in: size)
+        XCTAssertGreaterThanOrEqual(detailOrigin.x, detailCutout.maxX)
 
         let stageCutout = SpotlightLayout.cutoutRect(for: .stage, anchors: anchors, in: size)
-        let stageGesture = SpotlightLayout.gestureRect(for: .stage, cutout: stageCutout, in: size)
-        XCTAssertGreaterThanOrEqual(stageGesture.minX, stageCutout.maxX)
+        let stageOrigin = SpotlightLayout.captionOrigin(
+            for: .stage, cutout: stageCutout, gesture: nil,
+            cardSize: SpotlightLayout.form(for: .stage).cardSize(words: words), in: size)
+        XCTAssertGreaterThanOrEqual(stageOrigin.x, stageCutout.maxX)
     }
 
     @MainActor

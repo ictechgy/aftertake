@@ -1,5 +1,7 @@
 using AfterTake.Core;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -129,43 +131,73 @@ public sealed partial class MainWindow
         UpdateFeedbackTip();
         var hint = CurrentHint();
         bool guide = _tour.Guide != null;
-        string count = guide ? "" : $"  {_tour.Index + 1} / {_tour.Count}";
-        var header = Across(8, (Row(6, PillBadge(T(hint.Badge) + count)), -1),
-            (QuietButton(T(guide ? "모든 안내 끄기" : "건너뛰기"), () =>
-            {
-                if (guide) _tour.DisableAll(); else _tour.Skip();
-                DrawTour();
-            }), 0));
-        var dots = Row(0);
+        var (glyph, mark) = TourLook();
+        string accent = mark ? "AfterTakeMarkToneBrush" : "AfterTakeWaveNowBrush";
+        Button quiet = guide
+            ? SymbolButton("\uE711", T("닫기"), () => { _tour.Skip(); DrawTour(); }, "Esc")
+            : QuietButton("", () => { _tour.Skip(); DrawTour(); });
         if (!guide)
+        {
+            quiet.Content = Row(8, Label(T("건너뛰기"), 13, color: "AfterTakeSoftBrush"), KeyCap("Esc"));
+            AutomationProperties.SetName(quiet, T("건너뛰기"));
+        }
+        // The button's own padding hangs over the card's, so its words end where the lines below them do.
+        quiet.Margin = new Thickness(0, -4, -7, -4);
+        var header = Across(8, (TourBadge(glyph, T(hint.Badge), mark), -1), (quiet, 0));
+        FrameworkElement lead;
+        if (guide) lead = QuietButton(T("모든 안내 끄기"), () => { _tour.DisableAll(); DrawTour(); });
+        else
+        {
+            var steps = Row(0);
             for (int i = 0; i < _tour.Count; i++)
             {
                 int step = i;
-                var dot = QuietButton("", () => { _tour.GoTo(step); DrawTour(); });
-                dot.Content = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4),
-                    Background = Ui.Brush(i == _tour.Index ? "AfterTakeWaveNowBrush" : "AfterTakeRailBrush") };
-                dot.Padding = new Thickness(0);
-                dot.MinWidth = dot.MinHeight = 24;
-                Named(dot, $"{i + 1} / {_tour.Count}", "TourStep." + (i + 1));
-                dots.Children.Add(dot);
+                bool current = i == _tour.Index;
+                var pill = QuietButton("", () => { _tour.GoTo(step); DrawTour(); });
+                pill.Content = new Border { Width = current ? 20 : 6, Height = 6, CornerRadius = new CornerRadius(3),
+                    Background = Ui.Brush(current ? accent : "AfterTakeFaintBrush") };
+                pill.Padding = new Thickness(0);
+                pill.MinWidth = pill.MinHeight = 24;
+                Named(pill, $"{i + 1} / {_tour.Count}", "TourStep." + (i + 1));
+                steps.Children.Add(pill);
             }
-        var back = QuietButton(T("이전"), () => { _tour.Previous(); DrawTour(); });
+            var keys = Row(4, KeyCap("←"), KeyCap("→"));
+            keys.Margin = new Thickness(8, 0, 0, 0);
+            steps.Children.Add(keys);
+            lead = steps;
+        }
+        lead.HorizontalAlignment = HorizontalAlignment.Left;
+        // A step's 24px target is wider than the pill in it: its first pill starts under the words.
+        lead.Margin = new Thickness(guide ? -7 : _tour.Index == 0 ? -2 : -9, 0, 0, 0);
+        var back = OutlineButton(T("이전"), () => { _tour.Previous(); DrawTour(); });
+        back.MinHeight = 34;
         if (_tour.Index == 0) back.Visibility = Visibility.Collapsed;
         var next = PrimaryButton(T(guide ? "알겠어요" : _tour.Index == _tour.Count - 1 ? "시작하기" : "다음"),
             () => { _tour.Next(); DrawTour(); });
+        next.MinWidth = 64;
+        var title = Label(Ui.Keys(T(hint.Title)), 18, true);
+        title.LineHeight = 25;
         var body = Label(Ui.Keys(T(hint.Body)), 14, color: "AfterTakeSoftBrush");
-        body.LineHeight = 21;
-        _tourCard = Column(12, header, Label(Ui.Keys(T(hint.Title)), 18, true), body, Across(10, (dots, -1), (back, 0), (next, 0)));
-        var card = StudioCard(_tourCard, 20);
-        card.Background = Ui.Brush("AfterTakeCardBgBrush");
-        card.BorderBrush = Ui.Brush("AfterTakeCardEdgeBrush");
+        body.LineHeight = 22;
+        _tourCard = Column(14, header, Column(6, title, body), Across(8, (lead, -1), (back, 0), (next, 0)));
+        _tourCard.Margin = new Thickness(20, 18, 20, 18);
+        var card = TourCard(_tourCard);
         var layer = new Canvas { Background = Ui.Brush("AfterTakeClearBrush"), TabFocusNavigation = KeyboardNavigationMode.Cycle };
-        var shade = Ui.Color("AfterTakeHudColor");
-        shade.A = 163;
+        // The shadow's ink: dark in both themes, so the window goes down behind the card and not up to a grey.
+        var shade = Ui.Color("AfterTakeShadowColor");
+        shade.A = (byte)(Ui.Theme == ElementTheme.Dark ? 168 : 133);
         var scrim = new Microsoft.UI.Xaml.Shapes.Path { Fill = new SolidColorBrush(shade) };
-        var glow = new Border { BorderBrush = Ui.Brush("AfterTakeWaveNowBrush"), BorderThickness = new Thickness(6), Opacity = .28, CornerRadius = new CornerRadius(15) };
-        var ring = new Border { BorderBrush = Ui.Brush("AfterTakeWaveNowBrush"), BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(12) };
+        // A thin line around what is lit, and two bands that fade out from it over the scrim.
+        Border Ring(int outset, double thickness, double opacity) => new()
+        {
+            BorderBrush = Ui.Brush(accent), BorderThickness = new Thickness(thickness), Opacity = opacity,
+            CornerRadius = new CornerRadius(CutoutRadius + outset), IsHitTestVisible = false
+        };
+        var halo = Ring(8, 4, .14);
+        var glow = Ring(4, 4, .34);
+        var ring = Ring(0, 1.5, 1);
         layer.Children.Add(scrim);
+        layer.Children.Add(halo);
         layer.Children.Add(glow);
         layer.Children.Add(ring);
         layer.Children.Add(card);
@@ -192,13 +224,14 @@ public sealed partial class MainWindow
                 border.Width = right - x + 2 * outset;
                 border.Height = bottom - y + 2 * outset;
             }
+            Frame(halo, 8);
             Frame(glow, 4);
             Frame(ring, 0);
             card.Width = Math.Min(396, w - 24);
             card.Measure(new Size(card.Width, double.PositiveInfinity));
             double ch = card.DesiredSize.Height;
             double left = (x + right - card.Width) / 2;
-            double top = bottom + 14;
+            double top = bottom + 16;
             bool leftRailTarget = target == _railHost || target == _detailButton || target == _stemsButton;
             if (leftRailTarget && right <= 80 && right + card.Width + 28 < w)
             {
@@ -209,7 +242,7 @@ public sealed partial class MainWindow
             {
                 if (x > card.Width + 28) { left = x - card.Width - 16; top = (y + bottom - ch) / 2; }
                 else if (right + card.Width + 28 < w) { left = right + 16; top = y; }
-                else top = y - ch - 14;
+                else top = y - ch - 16;
             }
             Canvas.SetLeft(card, Math.Clamp(left, 12, Math.Max(12, w - card.Width - 12)));
             Canvas.SetTop(card, Math.Clamp(top, 12, Math.Max(12, h - ch - 12)));
@@ -219,6 +252,82 @@ public sealed partial class MainWindow
         layer.Loaded += (_, _) => { Position(); next.Focus(FocusState.Programmatic); };
     }
 
+    /// <summary>The picture of what the card is about (the rail's own where it has one), and whether it is about marking.</summary>
+    private (string Glyph, bool Mark) TourLook()
+    {
+        if (_tour.Guide is { } guide) return guide switch
+        {
+            ContextualGuide.Stems => ("\uE81E", false),
+            ContextualGuide.StemsDownload => ("\uE896", false),
+            ContextualGuide.MarkerDetail => ("\uE7C1", true),
+            ContextualGuide.CheckupTab => ("\uE721", true),
+            ContextualGuide.MasterTab => ("\uE93C", false),
+            ContextualGuide.Spectrogram => ("\uE9D9", true),
+            _ => ("\uE923", false)
+        };
+        if (_tour.Library) return (LibrarySpotlightStep)_tour.Index switch
+        {
+            LibrarySpotlightStep.ProjectList => ("\uE8FD", true),
+            LibrarySpotlightStep.AiStatus => ("\uE99A", false),
+            _ => ("\uE8D6", false)
+        };
+        return (SongSpotlightStep)_tour.Index switch
+        {
+            SongSpotlightStep.Mark => ("\uE7C1", true),
+            SongSpotlightStep.Stage => ("\uE90C", false),
+            SongSpotlightStep.Panel => ("\uE90D", false),
+            _ => ("\uE74E", false)
+        };
+    }
+
+    /// <summary>A guide's name, or how far the tour is, beside its picture.</summary>
+    private Border TourBadge(string glyph, string name, bool mark)
+    {
+        string count = $"{_tour.Index + 1} / {_tour.Count}", ink = mark ? "AfterTakeAccentTextBrush" : "AfterTakeWaveNowBrush";
+        var words = Label(_tour.Guide != null ? name : count, 12, true, ink);
+        if (_tour.Guide == null) AutomationProperties.SetName(words, $"{name} {count}");
+        return new Border
+        {
+            Child = Row(6, new FontIcon { Glyph = glyph, FontSize = 12, Foreground = Ui.Brush(ink) }, words),
+            Background = Ui.Brush(mark ? "AfterTakeMarkSoftBrush" : "AfterTakeWaveFillBrush"),
+            Padding = new Thickness(10, 4, 10, 5), CornerRadius = new CornerRadius(13),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center
+        };
+    }
+
+    /// <summary>A key that does the same as the button by it. Narrator reads the button only.</summary>
+    private static Border KeyCap(string key)
+    {
+        var label = Label(key, 11, color: "AfterTakeSubBrush");
+        label.HorizontalAlignment = HorizontalAlignment.Center;
+        AutomationProperties.SetAccessibilityView(label, AccessibilityView.Raw);
+        return new Border
+        {
+            Child = label, MinWidth = 20, Height = 18, Padding = new Thickness(5, 0, 5, 1), CornerRadius = new CornerRadius(4),
+            BorderBrush = Ui.Brush("AfterTakeEdgeBrush"), BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+    }
+
+    /// <summary>The card: its edge, a light along the top inside it, and a shadow on the scrim.</summary>
+    private static Border TourCard(UIElement content)
+    {
+        var light = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        light.GradientStops.Add(new GradientStop { Color = Ui.Color("AfterTakeGlowEdgeColor"), Offset = 0 });
+        light.GradientStops.Add(new GradientStop { Color = Ui.Color("AfterTakeClearColor"), Offset = .4 });
+        var inside = new Grid();
+        inside.Children.Add(new Border { BorderBrush = light, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(15), IsHitTestVisible = false });
+        inside.Children.Add(content);
+        return new Border
+        {
+            Child = inside, CornerRadius = new CornerRadius(16), Background = Ui.Brush("AfterTakeCardBgBrush"),
+            BorderBrush = Ui.Brush("AfterTakeCardEdgeBrush"), BorderThickness = new Thickness(1),
+            Shadow = new ThemeShadow(), Translation = new System.Numerics.Vector3(0, 0, 48)
+        };
+    }
+
+    private const int CutoutRadius = 12;
+
     private static PathGeometry Cutout(double w, double h, double x, double y, double r, double b)
     {
         var geometry = new PathGeometry { FillRule = FillRule.EvenOdd };
@@ -226,7 +335,7 @@ public sealed partial class MainWindow
         foreach (var p in new[] { new Point(w, 0), new Point(w, h), new Point(0, h) })
             outer.Segments.Add(new LineSegment { Point = p });
         geometry.Figures.Add(outer);
-        const int radius = 12;
+        const int radius = CutoutRadius;
         var inner = new PathFigure { StartPoint = new Point(x + radius, y), IsClosed = true };
         void Edge(Point end, Point corner, Point turn)
         {

@@ -3,26 +3,26 @@
 
 Writes app/Resources/Lottie/spotlight-{drag,stage,panel,save}.json and
 guide-{detail-toggle,stems,marker,checkup,master,spectrogram}.json: plain Bodymovin/Lottie 5.7.14 shape animations
-(60 fps, 180 frames = a 3 s loop, a `hero` marker on the settled frame). All of them are overlays: the tour
-and the guides play them straight over AfterTake's dimmed window, so they have no background.
+(60 fps, 180 frames = a 3 s loop, a `hero` marker on the settled frame). None has a background of its own.
 
-The three gestures that point at a real control (drag, panel, save) draw only a pointer, tap ripples, focus
-rings, a marked span and small signs of what the control does. The stage gesture and the six guides also
-show what happens after the press, in small cards: a `@lane` fill at 90...94 %, a 1 pt border and a
-`@canvas` edge around it. A card is the ground for what is drawn on it.
+Two of them play straight over the dimmed window, on the control they are about: `spotlight-drag` on the waveform and
+`spotlight-save` under the save button. They draw a pointer, tap ripples and small signs of what the control does.
+All the others play in the framed stage at the head of the tour's or the guide's card. What they show is drawn on
+cards: a `@lane` fill at 90...94 %, a 1 pt border and a `@canvas` edge around it. A card is the ground for what is
+drawn on it. `spotlight-stage`, `spotlight-panel` and `guide-detail-toggle` are one card each: a small AfterTake
+window.
 
-Where things are (the app places the overlay by these numbers, so the check below holds them fixed):
+Where things are (the app places the overlays by these numbers, so the check below holds them fixed):
   spotlight-drag       360 x 140  drag (88, 76) -> (264, 76); marked span x 88...264, y 38...114; marker at
                                   y 20
-  spotlight-stage      300 x 164  vertical left rail x 10...56, y 10...154; taps at (33, 28) (정밀) and
-                                  (33, 84) (스템); stage opens downward x 66...178, y 10...154; three stem
-                                  lanes x 186...290, y 16...46, 62...92, 108...138, fed from (56, 84)
-  spotlight-panel      300 x 180  highlight bar x 24...276, y 12...28; listen, listen, choose at y 66...156
-  spotlight-save       240 x 120  focus ring 96 x 34 at (160, 26); pointer (114, 92) -> (160, 28); done at
-                                  (74, 82)
-  guide-detail-toggle  300 x 156  vertical left rail x 10...56, y 10...146; ring on top rail tile
-                                  (34 x 26 at (33, 29)), pressed twice; timeline x 66...288, y 10...146
-                                  that folds to y 10...50 and opens again
+  spotlight-stage      300 x 164  the window x 10...290, y 10...154 with its rail; tap at (29, 86) (스템) brings two
+                                  stem lanes; the line under the zoomed lane is dragged (169, 93) -> (169, 107)
+  spotlight-panel      300 x 164  the window; the side panel from x 117 with three tabs at x 151, 203, 255, y 30:
+                                  the markers, the check-up, the finished song
+  spotlight-save       240 x 120  pointer (114, 92) -> (160, 28), 2 pt under the button's middle (160, 26); the new
+                                  file at (74, 82)
+  guide-detail-toggle  300 x 156  the window x 10...290, y 10...146; the rail's top tile (29, 28) pressed twice: the
+                                  song lane grows from y 18...44 to y 18...138 and goes back
   guide-stems          300 x 168  three stem lanes x 12...288 (y 10...42, 48...80, 86...118): solo at
                                   (246, 26), notes at (270, 26); the note strip y 126...158
   guide-marker         300 x 160  kinds of sound y 10...42 (first kind at (49, 26)); the fix y 50...102;
@@ -48,8 +48,8 @@ How the files are built so that every player agrees:
     inside a layer only a paint's own opacity changes;
   * a spring is three keyframes (40 % -> 112 % -> 100 %), never an easing curve that leaves 0...1;
   * nothing is scaled to zero, and only paths are trimmed;
-  * there are no masks: a card opens by its rectangle growing, and the rows under its fold line are
-    squeezed toward that line in step with it, so they stay inside the card;
+  * there are no masks: a lane opens by its rectangle growing, and what is drawn in it is stretched in step
+    with it, so it stays inside the lane;
   * the first and the last frame are empty, and every animated value ends where it began: frame 180 is
     frame 0. Values that moved go back while nothing is drawn (frames 176...180).
 
@@ -96,54 +96,59 @@ SPECS = {
     "spotlight-stage": {
         "w": 300, "h": 164, "hero": 112, "tight": {},
         "anchors": [
-            ("rail card", "card", 112, "box", (10, 10, 56, 154)),
-            ("rail ring detail", "ring", 112, "box", (16, 15, 50, 41)),
-            ("rail ring stems", "ring", 112, "box", (16, 71, 50, 97)),
-            ("button ripple detail", "ripple", 26, "centre", (33, 28)),
-            ("button ripple stems", "ripple", 66, "centre", (33, 84)),
-            ("pointer", "pointer", 20, "box", (33, 28, None, None)),
-            ("pointer", "pointer", 60, "box", (33, 84, None, None)),
-            ("stage card", "card", 16, "box", (66, 10, 178, 50)),
-            ("stage card", "card", 112, "box", (66, 10, 178, 154)),
-            ("stem lane vocal", "card", 112, "box", (186, 16, 290, 46)),
-            ("stem lane drum", "card", 112, "box", (186, 62, 290, 92)),
-            ("stem lane bass", "card", 112, "box", (186, 108, 290, 138)),
+            ("window", "card", 112, "box", (10, 10, 290, 154)),
+            ("rail", "tile 3 on", 112, "centre", (29, 86)),
+            ("pointer", "pointer", 20, "box", (29, 86, None, None)),
+            ("tap ripple", "ring", 28, "centre", (29, 86)),
+            ("pointer", "pointer", 64, "box", (169, 93, None, None)),
+            ("pointer", "pointer", 88, "box", (169, 107, None, None)),
+            ("lane zoom", "well", 20, "box", (56, 50, 282, 146)),
+            ("lane zoom", "well", 60, "box", (56, 50, 282, 90)),
+            ("lane zoom", "well", 112, "box", (56, 50, 282, 104)),
+            ("lane vocal", "well", 112, "box", (56, 110, 282, 126)),
+            ("lane drums", "well", 112, "box", (56, 130, 282, 146)),
+            ("grip", "grip", 112, "centre", (169, 107)),
         ],
     },
     "spotlight-panel": {
-        "w": 300, "h": 180, "hero": 115, "tight": {},
+        "w": 300, "h": 164, "hero": 115, "tight": {},
         "anchors": [
-            ("highlight bar", "bar tint", 115, "box", (24, 12, 276, 28)),
-            ("badge original", "disc", 115, "centre", (108, 94)),
-            ("badge fixed", "disc", 115, "centre", (192, 94)),
-            ("choice", "ring", 115, "centre", (150, 136)),
+            ("window", "card", 115, "box", (10, 10, 290, 154)),
+            ("tabs", "pill", 20, "centre", (151, 30)),
+            ("tabs", "pill", 64, "centre", (203, 30)),
+            ("tabs", "pill", 115, "centre", (255, 30)),
+            ("pointer", "pointer", 34, "box", (203, 32, None, None)),
+            ("pointer", "pointer", 76, "box", (255, 32, None, None)),
+            ("page markers", "row 1", 20, "box", (125, 48, 281, 77)),
+            ("page checkup", "song well", 64, "box", (125, 48, 281, 77)),
+            ("page master", "button", 115, "box", (125, 117, 281, 146)),
         ],
     },
     "spotlight-save": {
         "w": 240, "h": 120, "hero": 115, "tight": {},
         "anchors": [
-            ("focus ring", "ring", 115, "box", (112, 9, 208, 43)),
             ("pointer", "pointer", 12, "box", (114, 92, None, None)),
             ("pointer", "pointer", 40, "box", (160, 28, None, None)),
             ("tap ripple", "ripple", 46, "centre", (160, 28)),
-            ("saved", "disc", 115, "centre", (74, 82)),
+            ("saved", "card", 115, "centre", (74, 82)),
+            ("saved check", "disc", 115, "centre", (88, 98)),
         ],
     },
     "guide-detail-toggle": {
         "w": 300, "h": 156, "hero": 112, "tight": {},
         "anchors": [
-            ("rail card", "card", 112, "box", (10, 10, 56, 146)),
-            ("rail ring", "ring", 112, "box", (16, 16, 50, 42)),
-            ("button ripple fold", "ripple", 26, "centre", (33, 29)),
-            ("button ripple open", "ripple", 72, "centre", (33, 29)),
-            ("pointer", "pointer", 20, "box", (33, 29, None, None)),
-            ("pointer", "pointer", 66, "box", (33, 29, None, None)),
-            ("timeline card", "card", 16, "box", (66, 10, 288, 146)),
-            ("timeline card", "card", 52, "box", (66, 10, 288, 50)),
-            ("timeline card", "card", 112, "box", (66, 10, 288, 146)),
-            ("markers", "dot 2", 16, "centre", (178, 21)),      # the markers do not move when it folds
-            ("markers", "dot 2", 52, "centre", (178, 21)),
-            ("markers", "dot 2", 112, "centre", (178, 21)),
+            ("window", "card", 112, "box", (10, 10, 290, 146)),
+            ("rail", "tile 1 on", 112, "centre", (29, 28)),
+            ("tap ripple fold", "ring", 26, "centre", (29, 28)),
+            ("tap ripple open", "ring", 72, "centre", (29, 28)),
+            ("pointer", "pointer", 20, "box", (29, 28, None, None)),
+            ("pointer", "pointer", 66, "box", (29, 28, None, None)),
+            ("lane song", "well", 16, "box", (56, 18, 282, 44)),
+            ("lane song", "well", 52, "box", (56, 18, 282, 138)),   # folded: the song takes the whole stage
+            ("lane song", "well", 112, "box", (56, 18, 282, 44)),
+            ("markers", "dot 2", 16, "centre", (173, 24)),          # the markers do not move when it folds
+            ("markers", "dot 2", 52, "centre", (173, 24)),
+            ("markers", "dot 2", 112, "centre", (173, 24)),
         ],
     },
     "guide-stems": {
@@ -261,7 +266,6 @@ TINT = 40.0                                   # a paint at this opacity or less 
 EDGE_EXTRA = 2.0                              # an edge stroke is at least this much wider than its line
 CARD, CARD_TOKEN = "card", "@lane"            # a card: a group named "card..." filled with @lane,
 CARD_SOLID = (85.0, 95.0)                     # this solid (%), on a @canvas edge like any other fill
-FLAT = 6.0                                    # a folded row's height (%); nothing is scaled to zero
 
 # cubic-bezier(x1, y1, x2, y2): `o` of a keyframe is (x1, y1), `i` is (x2, y2). All stay inside 0...1.
 EASE = {
@@ -406,13 +410,6 @@ def check_path(cx, cy, size):
     """A check mark about `size` wide, drawn from its short arm."""
     return sh([(cx - 0.46 * size, cy + 0.04 * size), (cx - 0.13 * size, cy + 0.36 * size),
                (cx + 0.46 * size, cy - 0.32 * size)])
-
-
-def circle_path(cx, cy, r):
-    """A circle as a path (so it can be trimmed), clockwise from twelve o'clock."""
-    k = r * KAPPA
-    return sh([(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)],
-              i=[(-k, 0), (0, -k), (k, 0), (0, k)], o=[(k, 0), (0, k), (-k, 0), (0, -k)], closed=True)
 
 
 def arc_path(cx, cy, r, a0, a1):
@@ -658,346 +655,284 @@ def ring_layer(nm, centre, t, token, d0=7, d1=20, w=1.5, last=18, peak=85):
                  o=Anim((t, 0, "lin"), (t + 3, peak, "out"), (t + last, 0)))
 
 
-def button_ring(nm, cx, cy, width, o, tint):
-    """A focus ring 1 pt inside a real 30 pt button, so the button's own edge shows lit."""
-    ring = [rc((cx, cy), (width - 2, 28), 6)]
-    return layer(nm, [filled("tint", ring, "@waveNow", o=tint)] + stack(edged("ring", ring, "@waveNow", 1.5, edge=1.0)),
-                 o=o)
+# ---------------------------------------------------------------------------------------------------------
+# The mini window: AfterTake's workbench in one card. The rail is a strip inside it, never a card of its own, so
+# beside the real rail it reads as a picture of the window and not as a second rail.
+
+RAIL_X, RAIL_EDGE = 29.0, 48.0               # the rail's middle and its line
+LANE0, LANE1 = 56.0, 282.0                   # the lanes beside it
+TILE_YS = (28.0, 57.0, 86.0, 115.0)          # 정밀, 스펙트럼, 스템, 가사
 
 
-def mini_stage(x0, x1, top, zoom_h, spec_h, cell, folds, start_open, fade, border, dots, seed, nm):
-    """A small timeline in a card: the whole song on top with its markers, and under it the detail rows (a
-    zoomed waveform and a spectrogram) that open downward and fold away again.
+def window(bottom, o):
+    return layer("window", card([box_rc((10, 10, 290, bottom), 11)], lane=94), o=o)
 
-    `folds` are (first frame, last frame, opens) in order; `fade` is the card's (in0, in1, out0, out1);
-    `dots` are the x of the markers on the whole song. Returns the layers, bottom-up."""
-    closed, opened = top + 40.0, top + 44.0 + zoom_h + 4.0 + spec_h + 6.0
-    in0, in1, out0, out1 = fade
-    left, right, mid = x0 + 6.0, x1 - 6.0, (x0 + x1) / 2.0
-    width = right - left
 
-    def rect(bottom):
-        return (mid, (top + bottom) / 2.0), (x1 - x0, bottom - top)
+def rail_glyph(n, token, o=100):
+    """The signs on the real rail's four tiles, drawn small."""
+    x, y = RAIL_X, TILE_YS[n]
+    if n == 0:       # a bar that opens up and down
+        return [stroked("glyph 1", [rc((x, y), (11, 3.6), 1.6), sh([(x - 2.6, y - 4.6), (x, y - 7), (x + 2.6, y - 4.6)]),
+                                    sh([(x - 2.6, y + 4.6), (x, y + 7), (x + 2.6, y + 4.6)])], token, 1.3, o=o)]
+    if n == 1:       # a pulse
+        return [stroked("glyph 2", [sh([(x - 7, y + 0.5), (x - 3.6, y + 0.5), (x - 1.4, y - 5.5), (x + 1.6, y + 5.5),
+                                        (x + 3.6, y + 0.5), (x + 7, y + 0.5)])], token, 1.3, o=o)]
+    if n == 2:       # a stack of sheets
+        return [stroked("glyph 3", [sh([(x, y - 6), (x + 6.5, y - 2.6), (x, y + 0.8), (x - 6.5, y - 2.6)], closed=True),
+                                    sh([(x - 6.5, y + 0.8), (x, y + 4.2), (x + 6.5, y + 0.8)]),
+                                    sh([(x - 6.5, y + 4), (x, y + 7.4), (x + 6.5, y + 4)])], token, 1.2, o=o)]
+    return [stroked("glyph 4", [sh([(x - 6, y - 4.5), (x + 6, y - 4.5)]), sh([(x - 6, y), (x + 3.5, y)]),
+                                sh([(x - 6, y + 4.5), (x + 5, y + 4.5)])], token, 1.4, o=o)]
 
-    # The card, and how its detail rows fold: like paper, squeezed toward the fold line in step with the
-    # card's lower edge, so they never show outside it. They fade at the flat end of the move.
-    pos, size, squeeze, fade, is_open = [], [], [], ([(in0, 0, "out"), (in1, 100, "lin")] if start_open else []), start_open
-    for t0, t1, opens in folds:
-        a, b = rect(opened if is_open else closed), rect(opened if opens else closed)
-        pos += [(t0, a[0], "soft"), (t1, b[0], "lin")]
-        size += [(t0, a[1], "soft"), (t1, b[1], "lin")]
-        squeeze += [(t0, (100, 100 if is_open else FLAT), "soft"), (t1, (100, 100 if opens else FLAT), "lin")]
-        if opens:
-            fade += [(t0 + round(0.1 * (t1 - t0)), 0, "soft"), (t0 + round(0.5 * (t1 - t0)), 100, "lin")]
-        else:
-            fade += [(t0 + round(0.45 * (t1 - t0)), 100, "soft"), (t1 - 1, 0, "lin")]
-        is_open = opens
-    if fade[-1][1]:
-        fade += [(out0, 100, "inout"), (out1, 0)]
-    body = [rc(back(*pos), back(*size), 8)]
 
-    def rows(nm, groups):
-        # Squeezed toward a line inside the closed card: a row's lower edge stays above the card's even for taller lanes.
-        return layer(nm, groups, p=(mid, closed - 8), a=(mid, closed - 8), s=back(*squeeze), o=Anim(*fade))
+def rail(bottom, on, o):
+    """The rail: its line and its tiles. `on[n]` is how lit tile n is, 0...100 or keyframes."""
+    def off(v):
+        return Anim(*[(f[0], 100 - f[1]) + tuple(f[2:]) for f in v.frames]) if isinstance(v, Anim) else 100 - v
 
-    # The whole song, and the window on it that the zoomed row shows.
-    cy = top + 16.0
-    heights = [15.0 * h for h in levels(int((width - 4) / 3.0), seed, 0.35, 1.0, song_shape)]
-    w0, w1 = left + 0.36 * width, left + 0.60 * width
-    window = [box_rc((w0, top + 7.5, w1, top + 24.5), 3)]
-    song = layer(nm, card(body, border) + [
-        filled("song well", [box_rc((left, top + 6, right, top + 26), 4)], "@well"),
-        filled("song wave", bars(left + 2, right - 2, cy, heights), "@wave"),
-        filled("window tint", window, "@waveNow", o=16),
-        stroked("window", window, "@waveNow", 1.25),
-    ], o=show(in0, in1, out0, out1))
+    groups = [stroked("rail line", [sh([(RAIL_EDGE, 11), (RAIL_EDGE, bottom - 1)])], "@hairline", 1.0, lc=1)]
+    for n in range(4):
+        tile = [rc((RAIL_X, TILE_YS[n]), (28, 24), 6.5)]
+        groups += [filled("tile %d on" % (n + 1), tile, "@waveFill", o=on[n]),
+                   stroked("tile %d edge" % (n + 1), tile, "@waveEdge", 1.0, o=on[n])]
+        groups += rail_glyph(n, "@dim", o=off(on[n])) + rail_glyph(n, "@waveNow", o=on[n])
+    return layer("rail", groups, o=o)
 
-    marks = []
-    for n, x in enumerate(dots):
-        marks += [filled("span %d" % (n + 1), [box_rc((x - 1, top + 8, x + (9, 14, 7)[n % 3], top + 24), 2)],
-                         "@markTone", o=20),
-                  stroked("stem %d" % (n + 1), [sh([(x, top + 12), (x, top + 23.5)])], "@markTone", 1.0),
-                  filled("dot %d" % (n + 1), [el((x, top + 11), (5.5, 5.5))], "@markTone")]
-    markers = layer("markers", marks, o=show(in0, in1, out0, out1))
 
-    # The fold line: two chevrons, up and down. The one it last moved by is lit.
-    gy = top + 33.0
-    up = [sh([(mid - 4, gy - 1.75), (mid, gy - 5.25), (mid + 4, gy - 1.75)])]
-    down = [sh([(mid - 4, gy + 1.75), (mid, gy + 5.25), (mid + 4, gy + 1.75)])]
+def stretch(frames, whole):
+    """Keyframes (frame, top, bottom, ease) of a lane's edges, as the lane's position and size and as the
+    transform that stretches what was drawn for `whole` = (top, bottom) with it."""
+    mid0, high0 = (whole[0] + whole[1]) / 2.0, whole[1] - whole[0]
+    x, w = (LANE0 + LANE1) / 2.0, LANE1 - LANE0
+    pos, size, scale = [], [], []
+    for f in frames:
+        ease = tuple(f[3:])
+        mid, high = (f[1] + f[2]) / 2.0, f[2] - f[1]
+        pos.append((f[0], (x, mid)) + ease)
+        size.append((f[0], (w, high)) + ease)
+        scale.append((f[0], (100, 100.0 * high / high0)) + ease)
+    if len(frames) == 1:     # a lane that never moves
+        return pos[0][1], size[0][1], {"p": pos[0][1], "a": (x, mid0), "s": scale[0][1]}
+    return back(*pos), back(*size), {"p": back(*pos), "a": (x, mid0), "s": back(*scale)}
 
-    def lit(kind):
-        frames, on = [], False
-        for t0, _, opens in folds:
-            if opens == kind:
-                frames += [(t0, 0, "out"), (t0 + 6, 100, "lin")]
-                on = True
-            elif on:
-                frames += [(t0, 100, "soft"), (t0 + 6, 0, "lin")]
-                on = False
-        return back(*frames) if frames else 0
 
-    grip = layer("fold line", [
-        stroked("rules", [sh([(left + 2, gy), (mid - 12, gy)]), sh([(mid + 12, gy), (right - 2, gy)])],
-                "@hairline", 1.0),
-        stroked("chevron up", up, "@faint", 1.6),
-        stroked("chevron down", down, "@faint", 1.6),
-        stroked("chevron up lit", up, "@waveNow", 1.6, o=lit(False)),
-        stroked("chevron down lit", down, "@waveNow", 1.6, o=lit(True)),
-    ], o=show(in0, in1, out0, out1))
+def song_lane(frames, seed, o, marks, lens=None):
+    """The whole song with its markers. The bars stretch with the lane; a marker's dot stays where it is."""
+    whole = (18.0, 44.0)
+    pos, size, move = stretch(frames, whole)
+    heights = [19.0 * h for h in levels(56, seed, 0.35, 1.0, song_shape)]
+    groups = [filled("well", [rc(pos, size, 5)], "@waveFill", o=100),
+              filled("wave", bars(LANE0 + 4, LANE1 - 4, 31.0, heights, 1.9), "@wave", **move)]
+    for n, (x, w) in enumerate(marks):
+        groups.append(filled("span %d" % (n + 1), [box_rc((x, whole[0], x + w, whole[1]), 0)], "@markTone", o=20, **move))
+    out = [layer("lane song", groups, o=o)]
+    if lens:
+        box = [box_rc((lens[0], 20, lens[1], 42), 3.5)]
+        out.append(layer("lens", [filled("lens tint", box, "@waveNow", o=12), stroked("lens line", box, "@waveNow", 1.25)],
+                         o=o))
+    out.append(layer("markers", [filled("dot %d" % (n + 1), [el((x, 24), (5.5, 5.5))], "@markTone")
+                                 for n, (x, _) in enumerate(marks)], o=o))
+    return out
 
-    # The zoomed waveform: the window's part of the song, large, with the marker that lies in it.
-    ztop = top + 44.0
-    zy = ztop + zoom_h / 2.0
-    count = int((width - 6) / 5.0)
-    tall = [(zoom_h - 8) * h for h in levels(count, seed + 7, 0.3, 1.0, lambda u: 0.55 + 0.45 * math.sin(u * 9.0) ** 2)]
-    m0, m1 = left + 0.40 * width, left + 0.58 * width
-    zoom = rows("detail wave", [
-        filled("zoom well", [box_rc((left, ztop, right, ztop + zoom_h), 4)], "@waveFill"),
-        filled("zoom span", [box_rc((m0, ztop + 2, m1, ztop + zoom_h - 2), 3)], "@markTone", o=18),
-        filled("zoom wave", bars(left + 3, right - 3, zy, tall, 3.0), "@waveNow"),
-        filled("zoom dot", [el((m0 + 5, ztop + 6), (5, 5))], "@markTone"),
-    ])
 
-    # The spectrogram: three rows of cells, soft, middling and loud.
-    stop = ztop + zoom_h + 4.0
-    cols = int((width - 6) / cell)
-    cell_h = (spec_h - 6 - 3) / 3.0
-    energy = levels(cols * 3, seed + 13, 0.0, 1.0)
-    cells = ([], [], [])
-    for r in range(3):
-        for c in range(cols):
-            e = energy[r * cols + c] * (0.55 + 0.45 * song_shape(c / float(cols - 1))) + 0.14 * r
-            cells[0 if e < 0.38 else 1 if e < 0.68 else 2].append(
-                rc((left + 3 + cell * (c + 0.5), stop + 3 + cell_h / 2.0 + r * (cell_h + 1.5)), (cell - 1.5, cell_h), 1.25))
-    spectrum = rows("detail spectrum", [
-        filled("spectrum well", [box_rc((left, stop, right, stop + spec_h), 4)], "@well"),
-        filled("cells soft", cells[0], "@waveNow", o=22),
-        filled("cells mid", cells[1], "@waveNow", o=52),
-        filled("cells loud", cells[2], "@waveNow", o=90),
-    ])
-
-    return [song, markers, grip, zoom, spectrum]
+def zoom_lane(frames, seed, o, span):
+    """The part of the song under the lens, large, with the marker that lies in it."""
+    whole = (50.0, 90.0)
+    pos, size, move = stretch(frames, whole)
+    tall = [32.0 * h for h in levels(37, seed, 0.3, 1.0, lambda u: 0.5 + 0.5 * math.sin(u * 8.2 + 0.4) ** 2)]
+    return layer("lane zoom", [
+        filled("well", [rc(pos, size, 5)], "@waveFill"),
+        filled("span", [box_rc((span[0], whole[0], span[1], whole[1]), 0)], "@markTone", o=18, **move),
+        filled("wave", bars(LANE0 + 5, LANE1 - 5, 70.0, tall, 3.0), "@waveNow", **move),
+    ], o=o)
 
 
 # ---------------------------------------------------------------------------------------------------------
-# 2. Stage: the vertical left workbench rail. One tile opens the detail view beside it (and folds it away
-#    again); the stems tile splits the song into lanes; bottom dots stand for AI, feedback and settings.
-
-def rail_tile_ring(nm, cx, cy, w, h, o, tint):
-    ring = [rc((cx, cy), (w, h), 6)]
-    return layer(nm, [filled("tint", ring, "@waveNow", o=tint)] + stack(edged("ring", ring, "@waveNow", 1.5, edge=1.0)),
-                 o=o)
-
+# 2. Stage: the rail's tiles turn lanes on, and the line between two lanes is dragged to share the room.
 
 def scene_stage():
-    rx = 33.0
-    tile_ys = (28.0, 56.0, 84.0, 112.0)          # 정밀, 스펙트럼, 스템, 가사
-    y_detail, y_stems = tile_ys[0], tile_ys[2]
-    tap1, glide0, glide1, tap2 = 20, 42, 56, 60
-    out0, out1 = 153, 169                        # the stage folds back from 149; then all of it fades
-    lit0, dim0 = 96, 98
+    tap, grab, drop = 22, 66, 88
+    out0, out1 = 151, 167
+    up = show(4, 14, out0, out1)
+    gx, g0, g1 = 169.0, 93.0, 107.0              # the line between the lanes, before and after the drag
 
-    # Vertical left workbench rail card (46 x 144).
-    rail_items = card([box_rc((10, 10, 56, 154), 9)], lane=92)
-    for idx, ty in enumerate(tile_ys):
-        rail_items.append(filled("tile %d" % (idx + 1), [rc((rx, ty), (32, 22), 5.5)], "@well"))
-        if idx == 0:
-            rail_items.append(stroked("detail glyph", [sh([(rx - 5, ty - 3), (rx, ty + 2), (rx + 5, ty - 3)])],
-                                      "@sub", 1.4))
-        elif idx == 1:
-            rail_items.append(stroked("spec glyph", [smooth_path([(rx - 6, ty + 1), (rx - 3, ty - 3.5),
-                                                                  (rx, ty + 3), (rx + 3, ty - 2.5),
-                                                                  (rx + 6, ty + 1)])], "@sub", 1.3))
-        elif idx == 2:
-            rail_items.append(filled("stems glyph", [rc((rx, ty - 3), (11, 2.2), 1.1),
-                                                     rc((rx, ty), (11, 2.2), 1.1),
-                                                     rc((rx, ty + 3), (11, 2.2), 1.1)], "@sub"))
-        else:
-            rail_items.append(filled("lyrics glyph", [rc((rx - 1, ty - 3), (9, 2), 1),
-                                                      rc((rx + 1, ty), (11, 2), 1),
-                                                      rc((rx - 2, ty + 3), (7, 2), 1)], "@sub"))
-    rail_items.append(stroked("rail divider", [sh([(20, 128), (46, 128)])], "@hairline", 1.0))
-    for k, dx in enumerate((-10, 0, 10)):
-        rail_items.append(filled("util %d" % (k + 1), [el((rx + dx, 140), (5, 5))],
-                                 "@wave" if k == 0 else "@faint"))
-    rail = layer("rail card", rail_items, o=show(4, 12, out0, out1))
+    lit = back((tap + 1, 0, "out"), (tap + 8, 100))
+    song = song_lane([(tap, 18, 44)], 20261220, up, ((104.0, 11.0), (196.0, 15.0)), lens=(148.0, 214.0))
+    zoom = zoom_lane([(tap + 4, 50, 146, "soft"), (tap + 24, 50, 90, "lin"), (grab + 2, 50, 90, "inout"), (drop, 50, 104)],
+                     20261227, up, (146.0, 186.0))
 
-    def ring(nm, cy, t):
-        return rail_tile_ring(nm, rx, cy, 34, 26, show(t, t + 7, out0, out1),
-                              back((t, 0, "out"), (t + 5, 24, "soft"), (t + 22, 10)))
+    def stem(nm, n, icon, wave, token):
+        tops = ((96.0, 119.0), (110.0, 126.0)) if n == 0 else ((123.0, 146.0), (130.0, 146.0))
+        pos, size, move = stretch([(grab + 2,) + tops[0] + ("inout",), (drop,) + tops[1]], tops[0])
+        y = sum(tops[0]) / 2.0
+        y1 = sum(tops[1]) / 2.0
+        ride = back((grab + 2, (0, 0), "inout"), (drop, (0, y1 - y)))
+        t = tap + 13 + 5 * n
+        return layer(nm, [filled("well", [rc(pos, size, 5)], "@well")]
+                     + [dict(g, it=g["it"][:-1] + [tr(p=ride)]) for g in icon(66.0, y, token)]
+                     + [filled("wave", wave(y), token, **move)],
+                     p=back((t, (0, 7), "out"), (t + 14, (0, 0))), o=show(t, t + 10, out0, out1))
 
-    # Right of the rail: a compact timeline stage that expands downward (50 -> 154).
-    stage = mini_stage(66.0, 178.0, 10.0, 52.0, 38.0, 6.0, [(tap1 + 4, tap1 + 26, True), (149, 163, False)],
-                       False, (6, 14, out0, out1), "@waveNow", (94.0, 148.0), 20261220, "stage card")
+    def voice(y):
+        return bars(80, LANE1 - 6, y, [17.0 * h for h in levels(42, 41, 0.3, 1.0,
+                                       lambda u: 0.16 + 0.84 * max(0.0, math.sin(u * 15.0)) ** 0.6)], 2.0)
 
-    # Brief resize-line cue along the divider between zoomed wave and spectrum.
-    resize_cue = layer("resize cue", stack(
-        edged("divider", [sh([(68, 108), (176, 108)])], "@waveNow", 2.0, edge=1.0),
-    ), o=Anim((50, 0, "out"), (58, 95, "lin"), (74, 95, "inout"), (88, 0)))
+    def hits(y):
+        return [rc((84 + 24.0 * k + 4.0 * j, y), (2.0, h), 1.0) for k in range(8) for j, h in enumerate((16, 9, 5, 2.5))]
 
-    # From the rail's stems tile (56, 84): one branch feeds three stem lanes (x 186...290).
-    x0, x1, turn = 186.0, 290.0, 6.0
-    tops = (16.0, 62.0, 108.0)
-    trunk_x = 182.0
+    def small_mic(x, y, token):
+        return [filled("icon", [rc((x, y - 1.6), (4, 7), 2)], token),
+                stroked("icon stand", [sh([(x - 3.6, y - 0.6), (x, y + 3.2), (x + 3.6, y - 0.6)],
+                                          i=[(0, 0), (-2, 0), (0, 2)], o=[(0, 2), (2, 0), (0, 0)]),
+                                       sh([(x, y + 3.2), (x, y + 5.2)])], token, 1.2)]
 
-    def branch(y):
-        if abs(y - y_stems) < 12:
-            return sh([(56.0, y_stems), (x0 - 1.0, y)])
-        step = -1 if y < y_stems else 1
-        return sh([(56.0, y_stems), (trunk_x - turn, y_stems), (trunk_x, y_stems + step * turn),
-                   (trunk_x, y - step * turn), (trunk_x + turn * 0.6, y), (x0 - 1.0, y)],
-                  i=[(0, 0), (0, 0), (0, -step * turn * KAPPA), (0, 0), (-turn * 0.6 * KAPPA, 0), (0, 0)],
-                  o=[(0, 0), (turn * KAPPA, 0), (0, 0), (0, step * turn * KAPPA), (0, 0), (0, 0)])
+    lanes = [stem("lane vocal", 0, small_mic, voice, "@waveNow"),
+             stem("lane drums", 1, lambda x, y, token: drum_icon(x, y, token, d=9.0, w=1.2), hits, "@dim")]
 
-    lines = []
-    for n, top in enumerate(tops):
-        t = tap2 + 5 + 3 * n
-        lines.append(edged("branch %d" % (n + 1), [branch(top + 15)], "@waveNow", 1.5, edge=1.0,
-                           trim=tm(e=back((t, 0, "soft"), (t + 16, 100)))))
-    branches = layer("stem branches", stack(*lines), o=show(tap2 + 5, tap2 + 7, out0, out1))
-
-    def lane(nm, n, icon, wave, token, under=(), over=()):
-        top, t = tops[n], tap2 + 12 + 5 * n
-        cy = top + 15.0
-        body = [box_rc((x0, top, x1, top + 30), 8)]
-        o = 100 if n == 0 else back((dim0, 100, "soft"), (dim0 + 10, 42))
-        groups = card(body) + list(under) + [filled("chip", [rc((202, cy), (18, 18), 5.5)], "@well", o=o)] \
-            + icon(202.0, cy, token, o=o) + list(over) + wave(cy, o) + [
-                stroked("lamp", [el((278, cy), (9, 9))], "@edge", 1.25, o=o),
-                filled("port edge", [el((x0, cy), (8.5, 8.5))], EDGE),
-                filled("port", [el((x0, cy), (5, 5))], "@waveNow"),
-            ]
-        if n == 0:
-            groups += [
-                stroked("lamp lit", [el((278, cy), (9, 9))], "@waveNow", 1.25,
-                        o=back((lit0, 0, "out"), (lit0 + 6, 100))),
-                filled("lamp dot", [el((278, cy), (5, 5))], "@waveNow", o=back((lit0, 0, "out"), (lit0 + 5, 100)),
-                       p=(278, cy), a=(278, cy), s=back(*pop(lit0, lo=50, over=118, up=6, settle=5))),
-            ]
-        return layer(nm, groups, p=(238, cy), a=(238, cy),
-                     s=popped(t, out0, out1, lo=90, over=102.5, up=8, settle=6), o=show(t, t + 6, out0, out1))
-
-    def voice(cy, o):
-        heights = [16.0 * h for h in levels(18, 41, 0.25, 1.0, lambda u: 0.3 + 0.7 * abs(math.sin(u * 7.4)))]
-        return [filled("wave", bars(216, 268, cy, heights, 2.0), "@waveNow", o=o)]
-
-    def hits(cy, o):
-        beat = []
-        for k in range(3):
-            beat += [rc((218 + 16.5 * k + 3.5 * j, cy), (2.0, h), 1.0) for j, h in enumerate((14, 8, 4.5, 2.5))]
-        return [filled("wave", beat, "@sub", o=o)]
-
-    def low(cy, o):
-        return [stroked("wave", [smooth_path(wave_pts(216, 268, cy, (0, -5, 5, -5, 5, -5, 5, 0)))], "@sub", 1.75, o=o)]
-
-    vocal_body = [box_rc((x0, tops[0], x1, tops[0] + 30), 8)]
-    pulse = []
-    for n, t in enumerate((84, 96)):
-        pulse.append(stroked("beat %d" % (n + 1), [el((202, tops[1] + 15), (11, 11))], "@sub", 1.25,
-                             o=Anim((t, 0, "lin"), (t + 2, 40, "out"), (t + 11, 0)), p=(202, tops[1] + 15),
-                             a=(202, tops[1] + 15), s=back((t, (100, 100), "out"), (t + 11, (185, 185)))))
-    lanes = [
-        lane("stem lane vocal", 0, mic_icon, voice, "@waveNow", under=[
-            filled("lit tint", vocal_body, "@waveNow", o=back((lit0, 0, "out"), (lit0 + 10, 10))),
-            stroked("lit border", vocal_body, "@waveNow", 1.0, o=back((lit0, 0, "out"), (lit0 + 10, 100))),
-        ]),
-        lane("stem lane drum", 1, drum_icon, hits, "@sub", over=pulse),
-        lane("stem lane bass", 2, bass_icon, low, "@sub"),
-    ]
+    at = back((grab + 2, (gx, g0), "inout"), (drop, (gx, g1)))
+    held = Anim((grab - 2, 0, "out"), (grab + 4, 100, "lin"), (drop + 2, 100, "inout"), (drop + 14, 0))
+    grip = layer("grip", [
+        stroked("line", [sh([(LANE0 + 2, g0), (LANE1 - 2, g0)])], "@waveNow", 1.5, o=held, p=at, a=(gx, g0)),
+        filled("grip", [rc((gx, g0), (26, 3.5), 1.75)], "@waveNow", p=at, a=(gx, g0)),
+    ], o=show(tap + 22, tap + 32, out0, out1))
 
     hand = pointer(
-        p=back((4, (54, 48), "out"), (16, (rx, y_detail), "lin"), (glide0, (rx, y_detail), "inout"),
-               (glide1, (rx, y_stems), "lin"), (tap2 + 8, (rx, y_stems), "soft"), (tap2 + 22, (62, 98))),
-        taps=(tap1, tap2), o=show(4, 12, out0, out1))
+        p=back((4, (62, 122), "out"), (19, (RAIL_X, TILE_YS[2]), "lin"), (tap + 14, (RAIL_X, TILE_YS[2]), "inout"),
+               (grab - 6, (gx, g0), "lin"), (grab + 2, (gx, g0), "inout"), (drop, (gx, g1), "lin"),
+               (drop + 6, (gx, g1), "soft"), (drop + 20, (gx + 16, g1 + 12))),
+        s=Anim((tap, (100, 100), "soft"), (tap + 4, (84, 84), "out"), (tap + 12, (100, 100), "lin"),
+               (grab - 4, (100, 100), "soft"), (grab + 1, (84, 84), "lin"), (drop, (84, 84), "out"),
+               (drop + 8, (100, 100))),
+        o=show(4, 12, out0, out1))
 
     return comp("spotlight-stage", [
-        rail,
-        ring("rail ring detail", y_detail, tap1),
-        ring("rail ring stems", y_stems, tap2),
-        branches, *stage, resize_cue, *lanes,
-        ripple("button ripple detail", (rx, y_detail), tap1, "@waveNow", d1=26),
-        ripple("button ripple stems", (rx, y_stems), tap2, "@waveNow", d1=26),
-        hand,
+        window(154.0, up), rail(154.0, (100, 0, lit, 0), up), *song, zoom, *lanes, grip,
+        ring_layer("tap ripple", (RAIL_X, TILE_YS[2]), tap, "@waveNow", d0=8, d1=26, w=1.75, last=20), hand,
     ])
 
 
 # ---------------------------------------------------------------------------------------------------------
-# 3. Panel: this is where a marked spot is fixed. Hear the original, hear the fix, keep the better one.
+# 3. Panel: three tabs on one side panel. The markers, what the check-up found, the finished song.
 
 def scene_panel():
-    ax, bx, by = 108.0, 192.0, 94.0              # the original and the fix
-    kx, ky, kr = 150.0, 136.0, 17.0              # the choice
-    tap_a, tap_b, tap_k = 24, 60, 96
+    tap1, tap2 = 34, 76
     out0, out1 = 152, 168
+    up = show(4, 14, out0, out1)
+    px0, px1, edge = 125.0, 281.0, 117.0         # the panel's content and its left line
+    tabs = (151.0, 203.0, 255.0)
+    ty, cell = 30.0, 52.0
 
-    def bar_box(right):
-        return ((24 + right) / 2, 20), (right - 24, 16)
+    # What the panel is beside: the lanes, quiet.
+    left0, left1 = 18.0, 109.0
+    lanes = [filled("well 1", [box_rc((left0, 18, left1, 44), 5)], "@waveFill"),
+             filled("wave 1", bars(left0 + 4, left1 - 4, 31, [19 * h for h in levels(24, 91, 0.35, 1.0, song_shape)], 1.9),
+                    "@wave"),
+             filled("well 2", [box_rc((left0, 50, left1, 96), 5)], "@waveFill"),
+             filled("wave 2", bars(left0 + 5, left1 - 5, 73, [36 * h for h in levels(15, 17, 0.3, 1.0)], 3.0), "@wave"),
+             filled("well 3", [box_rc((left0, 102, left1, 121), 5)], "@well"),
+             filled("wave 3", bars(left0 + 5, left1 - 5, 111.5, [13 * h for h in levels(20, 5, 0.2, 1.0)], 2.0), "@edge"),
+             filled("well 4", [box_rc((left0, 127, left1, 146), 5)], "@well"),
+             filled("wave 4", bars(left0 + 5, left1 - 5, 136.5, [13 * h for h in levels(20, 77, 0.2, 1.0)], 2.0), "@edge"),
+             filled("span", [box_rc((52, 50, 70, 96), 0)], "@markTone", o=18)]
+    beside = layer("lanes", lanes, o=up)
+    line = layer("panel edge", [stroked("line", [sh([(edge, 11), (edge, 153)])], "@hairline", 1.0, lc=1),
+                                filled("grip", [rc((edge, 82), (3.5, 24), 1.75)], "@edge")], o=up)
 
-    (c0, s0), (c1, s1) = bar_box(40), bar_box(276)
-    # A highlighter's stroke over whatever the panel says there: a tint with no line, so the words stay whole.
-    box = [rc(back((6, c0, "inout"), (40, c1)), back((6, s0, "inout"), (40, s1)), 8)]
-    bar = layer("highlight bar", [filled("bar tint", box, "@waveNow", o=22)], o=show(6, 12, out0, out1))
+    # The tabs: one groove, one pill that slides.
+    def tab_glyph(n, token, o):
+        x, y = tabs[n] - 11.0, ty
+        if n == 0:       # a flag
+            g = [stroked("tab 1 sign", [sh([(x - 3, y + 5), (x - 3, y - 4.6), (x + 4, y - 4.6), (x + 1.8, y - 1.7),
+                                            (x + 4, y + 1.2), (x - 3, y + 1.2)])], token, 1.3, o=o)]
+        elif n == 1:     # a lens
+            g = [stroked("tab 2 sign", [el((x - 0.8, y - 0.8), (7.6, 7.6)), sh([(x + 2.1, y + 2.1), (x + 4.8, y + 4.8)])],
+                         token, 1.3, o=o)]
+        else:            # a disc
+            g = [stroked("tab 3 sign", [el((x, y), (9.6, 9.6)), el((x, y), (2.6, 2.6))], token, 1.3, o=o)]
+        return g + [filled("tab %d word" % (n + 1), [rc((tabs[n] + 7.5, y), (18, 3.4), 1.7)], token, o=o)]
 
-    def bars(cx, heights, tokens):
-        return [filled("glyph bar %d" % (n + 1), [rc((cx + dx, by), (2.6, h), 1.3)], token)
-                for n, (dx, h, token) in enumerate(zip((-8, -4, 0, 4, 8), heights, tokens))]
+    lit = (back((tap1 + 2, 100, "soft"), (tap1 + 12, 0)),
+           Anim((tap1 + 2, 0, "soft"), (tap1 + 12, 100, "lin"), (tap2 + 2, 100, "soft"), (tap2 + 12, 0)),
+           back((tap2 + 2, 0, "soft"), (tap2 + 12, 100)))
 
-    def badge(nm, cx, token, glyph, born, tap, rest=100):
-        """A round badge that pops in, gives under a press, and ends at `rest` % once the choice is made."""
-        frames = pop(born)[:-1] + [(born + 18, (100, 100), "lin"), (tap, (100, 100), "soft"),
-                                   (tap + 4, (92, 92), "out"), (tap + 12, (100, 100), "lin")]
-        if rest != 100:
-            frames += [(tap_k + 2, (100, 100), "inout"), (tap_k + 14, (rest, rest), "lin")]
-        frames += [(out0, (rest, rest), "inout"), (out1, (rest - 8, rest - 8), "lin"),
-                   (RESET, (rest - 8, rest - 8), "lin"), (OP, (40, 40))]
-        return layer(nm, [filled("disc edge", [el((cx, by), (36, 36))], EDGE),
-                          filled("disc", [el((cx, by), (32, 32))], token)] + glyph,
-                     p=(cx, by), a=(cx, by), s=Anim(*frames), o=show(born, born + 6, out0, out1))
+    def unlit(v):
+        return Anim(*[(f[0], 100 - f[1]) + tuple(f[2:]) for f in v.frames])
 
-    # The original: uneven, with one spike. It steps back (smaller, still solid) once the fix is chosen.
-    original = badge("badge original", ax, "@ink",
-                     bars(ax, (6, 13, 8, 16, 5), ("@primaryInk",) * 3 + ("@markTone", "@primaryInk")), 4, tap_a,
-                     rest=82)
-    fixed = badge("badge fixed", bx, "@waveNow", bars(bx, (7, 11, 14, 11, 7), ("@primaryInk",) * 5), 10, tap_b)
+    pill = [rc(back((tap1 + 2, (tabs[0], ty), "inout"), (tap1 + 16, (tabs[1], ty), "lin"),
+                    (tap2 + 2, (tabs[1], ty), "inout"), (tap2 + 16, (tabs[2], ty))), (cell - 2, 20), 5.5)]
+    groove = [filled("groove", [box_rc((px0 - 1, 18, px1 + 1, 42), 7.5)], "@well"),
+              filled("pill", pill, "@waveFill"), stroked("pill edge", pill, "@waveEdge", 1.0)]
+    for n in range(3):
+        groove += tab_glyph(n, "@dim", unlit(lit[n])) + tab_glyph(n, "@waveNow", lit[n])
+    strip = layer("tabs", groove, o=up)
 
-    def sound(nm, cx, mid, r, half, token, o):
-        return layer(nm, stack(edged("arc", [arc_path(cx, by, r, mid - half, mid + half)], token, 1.75)), o=o)
+    def page(nm, groups, t_in, t_out):
+        """A page comes from the right a little and goes without moving on."""
+        o = [(4, 0, "out"), (14, 100, "lin")] if t_in is None else [(t_in + 6, 0, "out"), (t_in + 16, 100, "lin")]
+        o += [(out0, 100, "inout"), (out1, 0)] if t_out is None else [(t_out + 2, 100, "soft"), (t_out + 9, 0)]
+        p = (0, 0) if t_in is None else back((t_in + 6, (9, 0), "out"), (t_in + 22, (0, 0)))
+        return layer(nm, groups, p=p, o=Anim(*o))
 
-    def heard(t, stay):
-        """Two swells from frame t. The fix keeps sounding; the original stops for it."""
-        frames = [(t, 0, "out"), (t + 8, 100, "soft"), (t + 15, 35, "out"), (t + 23, 100, "lin")]
-        return Anim(*(frames + ([(out0, 100, "inout"), (out1, 0)] if stay else
-                                [(t + 24, 100, "soft"), (t + 33, 0)])))
+    tops = (48.0, 82.5, 117.0)
 
-    arcs = [
-        sound("sound original near", ax, 180, 22, 34, "@ink", heard(tap_a + 2, False)),
-        sound("sound original far", ax, 180, 28, 29, "@ink", heard(tap_a + 6, False)),
-        sound("sound fixed near", bx, 0, 22, 34, "@waveNow", heard(tap_b + 2, True)),
-        sound("sound fixed far", bx, 0, 28, 29, "@waveNow", heard(tap_b + 6, True)),
-    ]
+    def row(n, top, h=29.0):
+        box = [box_rc((px0, top, px1, top + h), 6)]
+        return [filled("row %d" % n, box, "@waveFill", o=55), stroked("row %d edge" % n, box, "@hairline", 1.0)]
 
-    choice = layer("choice", [
-        filled("ground", [el((kx, ky), (2 * kr, 2 * kr))], EDGE, o=back((tap_k, 0, "out"), (tap_k + 10, 100))),
-        filled("glow", [el((kx, ky), (2 * kr, 2 * kr))], "@waveNow",
-               o=back((tap_k + 6, 0, "out"), (tap_k + 16, 14))),
-    ] + stack(
-        edged("ring", [circle_path(kx, ky, kr)], "@waveNow", 2.5,
-              trim=tm(e=back((tap_k, 0, "inout"), (tap_k + 13, 100)))),
-        edged("check", [check_path(kx, ky, 15)], "@waveNow", 2.75,
-              trim=tm(e=back((tap_k + 7, 0, "out"), (tap_k + 17, 100)))),
-    ), o=show(tap_k, tap_k + 2, out0, out1))
+    def words(n, x, y, w, w2):
+        return [filled("words %d" % n, [rc((x + w / 2.0, y - 4), (w, 3.6), 1.8)], "@sub"),
+                filled("more %d" % n, [rc((x + w2 / 2.0, y + 4), (w2, 3), 1.5)], "@faint")]
+
+    markers = []
+    for n, (top, w, w2) in enumerate(zip(tops, (58, 42, 66), (84, 70, 52))):
+        y = top + 14.5
+        markers += row(n + 1, top) + [
+            filled("number %d" % (n + 1), [rc((px0 + 14, y), (13, 13), 4)], "@markTone", o=18),
+            stroked("number %d edge" % (n + 1), [rc((px0 + 14, y), (13, 13), 4)], "@markTone", 1.2),
+            filled("number %d dot" % (n + 1), [el((px0 + 14, y), (4, 4))], "@markTone"),
+        ] + words(n + 1, px0 + 28, y, w, w2) + [
+            stroked("go %d" % (n + 1), [sh([(px1 - 13, y - 3.5), (px1 - 9.5, y), (px1 - 13, y + 3.5)])], "@faint", 1.4)]
+
+    checkup = [filled("song well", [box_rc((px0, tops[0], px1, tops[0] + 29), 6)], "@waveFill"),
+               filled("song wave", bars(px0 + 5, px1 - 5, tops[0] + 14.5,
+                                        [21 * h for h in levels(38, 20261220, 0.35, 1.0, song_shape)], 2.0), "@wave"),
+               filled("finds", [box_rc((163, tops[0], 173, tops[0] + 29), 0), box_rc((233, tops[0], 245, tops[0] + 29), 0)],
+                      "@markTone", o=24),
+               filled("find dots", [el((168, tops[0] + 5), (5, 5)), el((239, tops[0] + 5), (5, 5))], "@markTone")]
+    for n, (top, w, w2) in enumerate(zip(tops[1:], (50, 62), (76, 58))):
+        y = top + 14.5
+        checkup += row(n + 2, top) + [
+            filled("play %d ground" % n, [el((px0 + 14, y), (15, 15))], "@waveNow"),
+            filled("play %d" % n, [sh([(px0 + 12.2, y - 3.2), (px0 + 17.4, y), (px0 + 12.2, y + 3.2)], closed=True)],
+                   "@primaryInk"),
+        ] + words(n + 2, px0 + 28, y, w, w2) + [filled("find %d" % n, [el((px1 - 12, y), (6, 6))], "@markTone")]
+
+    master = []
+    for n, (y, at) in enumerate(((57.0, 0.70), (77.0, 0.46), (97.0, 0.84))):
+        x0, x1 = px0 + 24, px1 - 4
+        knob = x0 + (x1 - x0) * at
+        master += [filled("fader %d sign" % n, [el((px0 + 7, y), (7, 7))], "@faint"),
+                   filled("fader %d bed" % n, [box_rc((x0, y - 1.75, x1, y + 1.75), 1.75)], "@edge"),
+                   filled("fader %d" % n, [box_rc((x0, y - 1.75, knob, y + 1.75), 1.75)], "@waveNow"),
+                   filled("fader %d knob" % n, [el((knob, y), (11, 11))], "@lane"),
+                   stroked("fader %d knob edge" % n, [el((knob, y), (10, 10))], "@waveNow", 1.75)]
+    master += [filled("button", [box_rc((px0, tops[2], px1, tops[2] + 29), 7)], "@ink"),
+               stroked("check", [check_path(px0 + 56, tops[2] + 14.5, 10)], "@primaryInk", 2.0,
+                       trim=tm(e=back((tap2 + 20, 0, "out"), (tap2 + 34, 100)))),
+               filled("button word", [rc((px0 + 89, tops[2] + 14.5), (40, 4), 2)], "@primaryInk")]
 
     hand = pointer(
-        p=back((4, (86, 132), "out"), (20, (ax + 4, by + 5), "lin"), (44, (ax + 4, by + 5), "inout"),
-               (56, (bx + 4, by + 5), "lin"), (80, (bx + 4, by + 5), "inout"), (92, (kx + 11, ky + 9), "lin"),
-               (tap_k + 4, (kx + 11, ky + 9), "soft"), (tap_k + 16, (kx + 28, ky + 13))),
-        taps=(tap_a, tap_b, tap_k), o=show(4, 12, out0, out1))
+        p=back((8, (226, 96), "out"), (28, (tabs[1], ty + 2), "lin"), (tap1 + 16, (tabs[1], ty + 2), "inout"),
+               (tap2 - 6, (tabs[2], ty + 2), "lin"), (tap2 + 10, (tabs[2], ty + 2), "soft"), (tap2 + 28, (264, 52))),
+        taps=(tap1, tap2), o=show(8, 18, out0, out1))
 
     return comp("spotlight-panel", [
-        bar, *arcs, original, fixed,
-        ripple("tap ripple original", (ax, by), tap_a, "@ink", d0=32, d1=48, last=18),
-        ripple("tap ripple fixed", (bx, by), tap_b, "@waveNow", d0=32, d1=48, last=18),
-        choice, hand,
+        window(154.0, up), beside, line, strip,
+        page("page markers", markers, None, tap1), page("page checkup", checkup, tap1, tap2),
+        page("page master", master, tap2, None),
+        ring_layer("tap ripple 1", (tabs[1], ty), tap1, "@waveNow", d0=7, d1=21, last=18),
+        ring_layer("tap ripple 2", (tabs[2], ty), tap2, "@waveNow", d0=7, d1=21, last=18),
+        hand,
     ])
 
 
@@ -1005,92 +940,97 @@ def scene_panel():
 # 4. Save: press the save button; the fixes go out as a new file.
 
 def scene_save():
-    bx, by = 160.0, 26.0                         # the save button's middle
-    tx, ty = 160.0, 28.0                         # the tap
-    dx, dy = 74.0, 82.0                          # the saved badge
+    tx, ty = 160.0, 28.0                         # the tap; the tour's own ring is around the real button
+    dx, dy = 74.0, 82.0                          # the new file
     tap = 40
     out0, out1 = 152, 168
 
-    ring = [rc((bx, by), (96, 34), 8)]
-    focus = layer("focus ring", [
-        filled("tint", ring, "@waveNow", o=Anim((tap, 0, "out"), (tap + 5, 26, "soft"), (tap + 22, 0))),
-    ] + stack(edged("ring", ring, "@waveNow", 2.0, edge=1.0)), o=show(26, 36, out0, out1))
-
-    # From under the button, down and to the left, to the badge.
-    curve = sh([(142, 50), (97, dy)], o=[(0, 22), (0, 0)], i=[(0, 0), (26, 0)])
-    flow = layer("flow", stack(edged("curve", [curve], "@waveNow", 2.25,
-                                     trim=tm(e=back((tap + 8, 0, "inout"), (tap + 38, 100))))),
+    # From under the button, down and to the left, to the file.
+    curve = sh([(146, 52), (102, dy)], o=[(0, 21), (0, 0)], i=[(0, 0), (23, 0)])
+    flow = layer("flow", stack(edged("curve", [curve], "@waveNow", 2.0,
+                                     trim=tm(e=back((tap + 8, 0, "inout"), (tap + 34, 100))))),
                  o=show(tap + 8, tap + 10, out0, out1))
-    head = layer("flow head", stack(edged("head", [sh([(104, dy - 5.5), (97, dy), (104, dy + 5.5)])],
-                                          "@waveNow", 2.25)), o=show(tap + 32, tap + 40, out0, out1))
+    head = layer("flow head", stack(edged("head", [sh([(107.5, dy - 4.75), (102, dy), (107.5, dy + 4.75)])],
+                                          "@waveNow", 2.0)), o=show(tap + 29, tap + 36, out0, out1))
 
-    saved = layer("saved", [
-        filled("disc edge", [el((dx, dy), (30, 30))], EDGE),
-        filled("disc", [el((dx, dy), (26, 26))], "@waveNow"),
-        stroked("check", [check_path(dx, dy, 12.5)], "@primaryInk", 2.75,
-                trim=tm(e=back((tap + 48, 0, "out"), (tap + 62, 100)))),
-    ], p=(dx, dy), a=(dx, dy), s=popped(tap + 40, out0, out1), o=show(tap + 40, tap + 46, out0, out1))
-
-    # Five short ticks around the badge, none on the side the arrow comes from.
-    ticks = []
-    for n, angle in enumerate((60, 120, 180, 240, 300)):
-        a, far = math.radians(angle), (23.5, 21.5)[n % 2]
-        ticks.append(edged("tick %d" % (n + 1), [sh([(dx + 18.5 * math.cos(a), dy + 18.5 * math.sin(a)),
-                                                    (dx + far * math.cos(a), dy + far * math.sin(a))])],
-                           "@waveNow", 2.0))
-    sparkle = layer("sparkle", stack(*ticks), p=(dx, dy), a=(dx, dy),
-                    s=back((tap + 56, (72, 72), "out"), (tap + 68, (100, 100))),
-                    o=show(tap + 56, tap + 62, out0, out1))
+    # A sheet with a turned corner and the song on it: a file of its own, beside the original.
+    x0, y0, x1, y1, fold = dx - 16, dy - 20, dx + 16, dy + 20, 9.0
+    sheet = [sh([(x0 + 4, y0), (x1 - fold, y0), (x1, y0 + fold), (x1, y1 - 4), (x1 - 4, y1), (x0 + 4, y1), (x0, y1 - 4),
+                 (x0, y0 + 4)],
+                i=[(-2.2, 0), (0, 0), (0, 0), (0, 0), (2.2, 0), (0, 0), (0, 2.2), (0, 0)],
+                o=[(0, 0), (0, 0), (0, 0), (0, 2.2), (0, 0), (-2.2, 0), (0, 0), (0, -2.2)], closed=True)]
+    corner = [sh([(x1 - fold, y0 + 1), (x1 - fold, y0 + fold), (x1 - 1, y0 + fold)])]
+    grow = popped(tap + 34, out0, out1, lo=60, over=106)
+    saved = layer("saved", card(sheet, lane=94) + [
+        stroked("corner", corner, "@edge", 1.0),
+        filled("song", [rc((dx - 9 + 4.5 * n, dy + 3), (2.4, h), 1.2) for n, h in enumerate((7, 14, 19, 11, 6))],
+               "@waveNow"),
+    ], p=(dx, dy), a=(dx, dy), s=grow, o=show(tap + 34, tap + 40, out0, out1))
+    cx, cy = dx + 14, dy + 16
+    done = layer("saved check", [
+        filled("disc edge", [el((cx, cy), (20, 20))], EDGE),
+        filled("disc", [el((cx, cy), (16, 16))], "@waveNow"),
+        stroked("check", [check_path(cx, cy, 8)], "@primaryInk", 2.0,
+                trim=tm(e=back((tap + 54, 0, "out"), (tap + 66, 100)))),
+    ], p=(cx, cy), a=(cx, cy), s=popped(tap + 48, out0, out1), o=show(tap + 48, tap + 54, out0, out1))
 
     hand = pointer(
         p=back((12, (114, 92), "soft"), (36, (tx, ty), "lin"), (tap + 8, (tx, ty), "soft"),
-               (tap + 20, (170, 40))),          # after the press it steps off the button's label
+               (tap + 22, (176, 44))),          # after the press it steps off the button's label
         taps=(tap,), o=show(4, 14, out0, out1))
 
     return comp("spotlight-save", [
-        focus, flow, head, saved, sparkle,
-        ripple("tap ripple", (tx, ty), tap, "@waveNow", d1=26),
+        flow, head, saved, done,
+        ripple("tap ripple", (tx, ty), tap, "@waveNow", d1=28),
         hand,
     ])
 
 
 # ---------------------------------------------------------------------------------------------------------
-# 5. Guide, the detail button on the left rail: pressing it folds the detail rows away. The whole song and
-#    its markers stay as they are, and the same tile opens the rows again.
+# 5. Guide, the detail button on the left rail: pressing it folds the detail lanes away and the whole song takes
+#    the stage. Its markers stay where they are, and the same tile opens the lanes again.
 
 def scene_detail_toggle():
-    rx, by = 33.0, 29.0                          # the top rail tile's middle
+    by = TILE_YS[0]
     tap1, tap2 = 20, 66
     out0, out1 = 149, 165
-    folds = [(tap1 + 4, tap1 + 24, False), (tap2 + 6, tap2 + 30, True)]
-    dots = (118.0, 178.0, 240.0)
+    up = show(4, 12, out0, out1)
+    marks = ((92.0, 10.0), (173.0, 14.0), (236.0, 9.0))
 
-    rail_items = card([box_rc((10, 10, 56, 146), 9)], lane=92)
-    for idx, ty in enumerate((29.0, 58.0, 86.0, 114.0)):
-        rail_items.append(filled("tile %d" % (idx + 1), [rc((rx, ty), (32, 22), 5.5)], "@well"))
-    rail_items.append(stroked("detail glyph", [sh([(rx - 5, by - 3), (rx, by + 2), (rx + 5, by - 3)])],
-                              "@waveNow", 1.5))
-    rail = layer("rail card", rail_items, o=show(4, 12, out0, out1))
+    lit = Anim((tap1 + 1, 100, "soft"), (tap1 + 8, 0, "lin"), (tap2 + 1, 0, "soft"), (tap2 + 8, 100))
+    song = song_lane([(tap1 + 6, 18, 44, "soft"), (tap1 + 28, 18, 138, "lin"), (tap2 + 4, 18, 138, "soft"),
+                      (tap2 + 24, 18, 44)], 20261221, up, marks)
+    lanes_o = Anim((4, 0, "out"), (12, 100, "lin"), (tap1 + 3, 100, "soft"), (tap1 + 11, 0, "lin"),
+                   (tap2 + 16, 0, "out"), (tap2 + 28, 100, "lin"), (out0, 100, "inout"), (out1, 0))
+    zoom = zoom_lane([(0, 50, 98)], 20261228, lanes_o, (146.0, 184.0))
 
-    focus = rail_tile_ring("rail ring", rx, by, 34, 26, show(6, 14, out0, out1),
-                           back((tap1, 0, "out"), (tap1 + 5, 26, "soft"), (tap1 + 22, 8, "lin"), (tap2, 8, "out"),
-                                (tap2 + 5, 26, "soft"), (tap2 + 22, 8)))
-    stage = mini_stage(66.0, 288.0, 10.0, 46.0, 36.0, 8.0, folds, True, (6, 14, out0, out1), "@edge", dots,
-                       20261221, "timeline card")
+    # The spectrogram: three rows of cells, soft, middling and loud.
+    cols, left, step = 27, LANE0 + 5, (LANE1 - LANE0 - 10) / 27.0
+    energy, cells = levels(cols * 3, 20261234, 0.0, 1.0), ([], [], [])
+    for r in range(3):
+        for c in range(cols):
+            e = energy[r * cols + c] * (0.55 + 0.45 * song_shape(c / float(cols - 1))) + 0.14 * r
+            cells[0 if e < 0.38 else 1 if e < 0.68 else 2].append(
+                rc((left + step * (c + 0.5), 112.5 + 8.5 * r), (step - 1.6, 7.0), 1.5))
+    spectrum = layer("lane spectrum", [
+        filled("well", [box_rc((LANE0, 104, LANE1, 138), 5)], "@well"),
+        filled("cells soft", cells[0], "@waveNow", o=20), filled("cells mid", cells[1], "@waveNow", o=50),
+        filled("cells loud", cells[2], "@waveNow", o=90)], o=lanes_o)
+
     # Folded: each marker answers once. Nothing was lost.
-    still = [ring_layer("marker ping %d" % (n + 1), (x, 21.0), tap1 + 27 + 4 * n, "@markTone", d0=7, d1=19)
-             for n, x in enumerate(dots)]
+    still = [ring_layer("marker ping %d" % (n + 1), (x, 24.0), tap1 + 27 + 4 * n, "@markTone", d0=7, d1=18)
+             for n, (x, _) in enumerate(marks)]
 
     hand = pointer(
-        p=back((4, (54, 54), "out"), (16, (rx, by), "lin"), (tap1 + 10, (rx, by), "inout"), (tap1 + 22, (62, 46), "lin"),
-               (tap2 - 14, (62, 46), "inout"), (tap2 - 3, (rx, by), "lin"), (tap2 + 9, (rx, by), "soft"),
-               (tap2 + 22, (62, 42))),
+        p=back((4, (62, 66), "out"), (17, (RAIL_X, by), "lin"), (tap1 + 10, (RAIL_X, by), "inout"),
+               (tap1 + 26, (34, 126), "lin"), (tap2 - 16, (34, 126), "inout"), (tap2 - 3, (RAIL_X, by), "lin"),
+               (tap2 + 9, (RAIL_X, by), "soft"), (tap2 + 26, (34, 126))),
         taps=(tap1, tap2), o=show(4, 12, out0, out1))
 
     return comp("guide-detail-toggle", [
-        rail, focus, *stage, *still,
-        ripple("button ripple fold", (rx, by), tap1, "@waveNow", d1=26),
-        ripple("button ripple open", (rx, by), tap2, "@waveNow", d1=26),
+        window(146.0, up), rail(146.0, (lit, 100, 0, 0), up), *song, zoom, spectrum, *still,
+        ring_layer("tap ripple fold", (RAIL_X, by), tap1, "@waveNow", d0=8, d1=26, w=1.75, last=20),
+        ring_layer("tap ripple open", (RAIL_X, by), tap2, "@waveNow", d0=8, d1=26, w=1.75, last=20),
         hand,
     ])
 

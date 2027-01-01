@@ -305,7 +305,7 @@ def scene_mark():
        o=Anim((110, 0, "out"), (116, 100, "lin"), (fade0, 100, "inout"), (fade1 - 2, 0)))
 
     return comp("onboarding-mark", [
-        layer("waveform card", card("card", 24, 44, 296, 120, 12, "@well", "@hairline")),
+        layer("waveform card", card("card", 24, 44, 296, 120, 12, "@lane", "@edge")),
         span,
         layer("waveform", [bars("bars", xs, cy, hs, "@wave")]),
         layer("rough bars", coral),
@@ -381,7 +381,7 @@ def scene_compare():
               o=Anim((slide0, 100, "inout"), (slide0 + 16, 0, "lin"), (back0 + 2, 0, "inout"), (back1, 100))),
         layer("glyph fixed", glyph(bx, b_hs, ["@waveNow"] * 3),
               o=Anim((slide0 + 8, 0, "inout"), (slide1, 100, "lin"), (back0, 100, "inout"), (back0 + 14, 0))),
-        layer("waveform card", card("card", 24, 44, 296, 100, 12, "@well", "@hairline")),
+        layer("waveform card", card("card", 24, 44, 296, 100, 12, "@lane", "@edge")),
         wave("waveform original", "@wave", every),
         wave("waveform spike", "@markTone", spike,
              o=Anim((62, 100, "inout"), (84, 0, "lin"), (192, 0, "inout"), (back1, 100))),
@@ -475,73 +475,125 @@ def scene_save():
 
 
 # ---------------------------------------------------------------------------------------------------------
-# 4. Stems: the whole song opens into three lanes; the vocal is soloed and the others step back.
+# 4. Stems: the rail's stems tile brings two lanes, and the line above them is dragged to share the room.
 
 def scene_stems():
-    hero = 145
-    back0, gone = 188, 200
-    song_hs = [6, 10, 14, 8, 12, 14, 6, 10, 13, 7, 12, 14, 9, 5, 11, 14, 8, 12, 10, 14, 6, 9, 13, 8, 11, 7, 5]
-    song = layer("whole song", card("card", 20, 12, 300, 34, 8, "@well", "@hairline") + [
-        bars("bars", spread(34, 286, len(song_hs)), 23, song_hs, "@wave", w=3.5),
-    ], p=Anim((18, (0, 47), "inout"), (44, (0, 0), "lin"), (192, (0, 0), "inout"), (OP, (0, 47))))
+    """A small AfterTake window: a tile on the left rail brings the stem lanes, and the line under the zoomed lane is
+    dragged to share the room. The same picture as `spotlight-stage`, for the help sheet's size."""
+    hero = 134
+    tap, grab, drop = 30, 84, 108
+    back0, gone = 180, 192                       # the lanes go; the zoomed lane takes its room back until OP
+    rail_x, edge, x0, x1 = 36.0, 55.0, 63.0, 297.0
+    tile_ys = (29.0, 54.0, 79.0, 104.0)
+    mid_x, wide = (x0 + x1) / 2, x1 - x0
 
-    lanes_y = (57.0, 85.0, 113.0)
-    trunk, turn, lane_x0, speed, draw0 = 31.0, 6.0, 44.0, 2.4, 42
-    branches = []
-    for n, y in enumerate(lanes_y):
-        path = sh([(trunk, 34), (trunk, y - turn), (trunk + turn, y), (lane_x0 - 0.5, y)],
-                  i=[(0, 0), (0, 0), (-turn * KAPPA, 0), (0, 0)], o=[(0, 0), (0, turn * KAPPA), (0, 0), (0, 0)])
-        length = (y - turn - 34) + math.pi / 2 * turn + (lane_x0 - 0.5 - trunk - turn)
-        end = draw0 + int(math.ceil(length / speed))
-        branches.append(stroked("branch %d" % (n + 1), [path], "@faint", 1.25,
-                                trim=tm(e=Anim((draw0, 0, "lin"), (end, 100, "lin"), (204, 100, "lin"), (OP, 0)))))
-    tree = layer("branches", branches,
-                 o=Anim((draw0, 0, "lin"), (draw0 + 2, 100, "lin"), (back0, 100, "inout"), (gone, 0)))
+    frame = layer("window", card("window", 16, 12, 304, 128, 11, "@lane", "@edge") + [
+        stroked("rail line", [sh([(edge, 13), (edge, 127)])], "@hairline", 1.0, lc=1)])
 
-    gx, sx = 58.0, 283.0                     # the glyph in a lane's gutter; its solo lamp
-    lane_xs = spread(76, 262, 20)
-    stems_hs = (
-        [3.5, 3.5, 6, 10, 14, 11, 8, 3.5, 3.5, 7, 12, 14, 10, 6, 3.5, 3.5, 8, 12, 9, 5],   # a voice: phrases, rests
-        [14, 3, 5, 3, 12, 3, 5, 3, 14, 3, 5, 3, 12, 3, 5, 3, 14, 3, 5, 3],       # drums: hits
-        [8, 8, 7, 9, 9, 8, 6, 6, 7, 8, 10, 10, 9, 8, 8, 7, 6, 8, 9, 8],          # bass: sustained
-    )
+    # The rail's four tiles: detail, spectrum, stems, lyrics.
+    def glyph(n, token, o=100):
+        x, y = rail_x, tile_ys[n]
+        if n == 0:
+            paths, w = [rc((x, y), (10, 3.4), 1.5), sh([(x - 2.4, y - 4.2), (x, y - 6.4), (x + 2.4, y - 4.2)]),
+                        sh([(x - 2.4, y + 4.2), (x, y + 6.4), (x + 2.4, y + 4.2)])], 1.2
+        elif n == 1:
+            paths, w = [sh([(x - 6.4, y + 0.5), (x - 3.3, y + 0.5), (x - 1.3, y - 5), (x + 1.5, y + 5),
+                            (x + 3.3, y + 0.5), (x + 6.4, y + 0.5)])], 1.2
+        elif n == 2:
+            paths, w = [sh([(x, y - 5.6), (x + 6, y - 2.5), (x, y + 0.6), (x - 6, y - 2.5)], closed=True),
+                        sh([(x - 6, y + 0.6), (x, y + 3.7), (x + 6, y + 0.6)]),
+                        sh([(x - 6, y + 3.6), (x, y + 6.7), (x + 6, y + 3.6)])], 1.1
+        else:
+            paths, w = [sh([(x - 5.5, y - 4), (x + 5.5, y - 4)]), sh([(x - 5.5, y), (x + 3.2, y)]),
+                        sh([(x - 5.5, y + 4), (x + 4.5, y + 4)])], 1.3
+        return stroked("glyph %d" % (n + 1), paths, token, w, o=o)
 
-    def glyph(n, y):
-        if n == 0:   # a microphone
-            r = 4.2
-            cradle = sh([(gx - r, y - 1), (gx, y - 1 + r), (gx + r, y - 1)],
-                        i=[(0, 0), (-r * KAPPA, 0), (0, r * KAPPA)], o=[(0, r * KAPPA), (r * KAPPA, 0), (0, 0)])
-            return [filled("mic", [rc((gx, y - 2.6), (5, 8), 2.5)], "@sub"),
-                    stroked("mic cradle", [cradle], "@sub", 1.2),
-                    stroked("mic stem", [sh([(gx, y - 1 + r), (gx, y + 6)])], "@sub", 1.2)]
-        if n == 1:   # a drum head
-            return [stroked("drum", [el((gx, y), (10, 10))], "@sub", 1.25),
-                    filled("drum centre", [el((gx, y), (3, 3))], "@sub")]
-        return [filled("levels", [bar(gx - 4.5, y, 5, 2), bar(gx, y, 10, 2), bar(gx + 4.5, y, 7, 2)], "@sub")]
+    def tile(n):
+        box = [rc((rail_x, tile_ys[n]), (27, 21), 6)]
+        return [filled("tile %d" % (n + 1), box, "@waveFill"), stroked("tile %d edge" % (n + 1), box, "@waveEdge", 1.0),
+                glyph(n, "@waveNow")]
 
-    lanes = []
-    for n, y in enumerate(lanes_y):
-        t = 50 + 12 * n
-        opacity = [(t, 0, "out"), (t + 12, 100, "lin")]
-        opacity += [(back0, 100, "inout")] if n == 0 else [(108, 100, "inout"), (126, 30, "lin"), (back0, 30, "inout")]
-        lanes.append(layer(("vocal", "drums", "bass")[n] + " lane",
-                           card("lane", lane_x0, y - 11, 300, y + 11, 8, "@well", "@hairline") + glyph(n, y) + [
-                               bars("bars", lane_xs, y, stems_hs[n], "@waveNow" if n == 0 else "@wave", w=3.5),
-                               stroked("solo off", [rc((sx, y), (15, 9), 4.5)], "@edge", 1),
-                           ],
-                           p=Anim((t, (0, -5), "out"), (t + 18, (0, 0), "lin"), (204, (0, 0), "lin"), (OP, (0, -5))),
-                           o=Anim(*(opacity + [(gone, 0)]))))
+    fade = [(tap + 1, 0, "soft"), (tap + 8, 100, "lin"), (back0, 100, "inout"), (gone, 0)]
+    rail = layer("rail", tile(0) + [glyph(1, "@dim"), glyph(3, "@dim"),
+                                    glyph(2, "@dim", o=Anim(*[(f[0], 100 - f[1]) + tuple(f[2:]) for f in fade]))])
+    lit = layer("rail stems", tile(2), o=Anim(*fade))
 
-    vy = lanes_y[0]
-    solo = layer("solo on", [filled("lamp", [rc((sx, vy), (16, 10), 5)], "@waveNow")], p=(sx, vy), a=(sx, vy),
-                 s=Anim(*(pop(104, lo=70, over=116, up=9) + [(204, (100, 100), "lin"), (OP, (70, 70))])),
-                 o=Anim((104, 0, "out"), (109, 100, "lin"), (back0, 100, "inout"), (gone - 2, 0)))
-    ring = layer("solo ring", [
-        stroked("ring", [el((sx, vy), Anim((106, (12, 12), "out"), (128, (28, 28), "lin"), (204, (28, 28), "lin"),
-                                           (OP, (12, 12))))], "@waveNow", 1.25),
-    ], o=Anim((106, 0, "lin"), (108, 55, "out"), (128, 0)))
+    # The whole song, its markers and the lens on it.
+    song_hs = [4, 6, 9, 5, 7, 11, 8, 13, 15, 10, 14, 16, 9, 12, 7, 5, 8, 10, 6, 9, 13, 16, 12, 15, 17, 11, 14, 16, 10, 13,
+               7, 9, 12, 8, 5, 7, 4, 3]
+    song = layer("song", [
+        filled("well", [rc((mid_x, 31), (wide, 22), 5)], "@waveFill"),
+        bars("bars", spread(x0 + 5, x1 - 5, len(song_hs)), 31, song_hs, "@wave", w=2.4),
+        filled("spans", [rc((118, 31), (12, 22), 0), rc((210, 31), (16, 22), 0)], "@markTone", o=20),
+        stroked("lens", [rc((193, 31), (66, 18), 3.5)], "@waveNow", 1.25),
+        filled("dots", [el((112, 25.5), (5, 5)), el((202, 25.5), (5, 5))], "@markTone"),
+    ])
 
-    return comp("onboarding-stems", [tree, song] + lanes + [ring, solo], hero)
+    def stretch(frames, whole):
+        """Keyframes (frame, top, bottom, ease) as a lane's position and size, and the transform that stretches what
+        was drawn for `whole` with it. They end where they began."""
+        first = frames[0]
+        frames = frames + [(OP, first[1], first[2])]
+        pos = [(f[0], (mid_x, (f[1] + f[2]) / 2)) + tuple(f[3:]) for f in frames]
+        size = [(f[0], (wide, f[2] - f[1])) + tuple(f[3:]) for f in frames]
+        part = [(f[0], (100, 100 * (f[2] - f[1]) / (whole[1] - whole[0]))) + tuple(f[3:]) for f in frames]
+        return Anim(*pos), Anim(*size), {"p": Anim(*pos), "a": (mid_x, sum(whole) / 2), "s": Anim(*part)}
+
+    pos, size, move = stretch([(tap + 4, 48, 120, "soft"), (tap + 24, 48, 80, "lin"), (grab + 2, 48, 80, "inout"),
+                               (drop, 48, 90, "lin"), (back0 + 4, 48, 90, "inout")], (48, 80))
+    zoom_hs = [9, 14, 11, 18, 23, 15, 20, 26, 12, 9, 15, 22, 27, 19, 24, 28, 17, 12, 8, 13, 19, 25, 21, 27, 16, 11, 18, 24,
+               14, 20, 12, 8]
+    zoom = layer("zoom", [
+        filled("well", [rc(pos, size, 5)], "@waveFill"),
+        filled("span", [rc((181, 64), (38, 32), 0)], "@markTone", o=18, **move),
+        bars("bars", spread(x0 + 7, x1 - 7, len(zoom_hs)), 64, zoom_hs, "@waveNow", w=3.4, **move),
+    ])
+
+    voice = [1.8, 4, 8, 11, 9, 6, 3, 1.8, 1.8, 3, 7, 10, 12, 9, 7, 4, 1.8, 1.8, 1.8, 5, 9, 12, 10, 7, 9, 5, 3, 1.8, 1.8, 4, 8, 11,
+             8, 5, 2.5, 1.8]
+    drums = [12, 6, 3, 1.8] * 9
+
+    def stem(n, token, hs, tops):
+        (t0, b0), (t1, b1) = tops
+        y, t = (t0 + b0) / 2, tap + 13 + 5 * n
+        pos, size, move = stretch([(grab + 2, t0, b0, "inout"), (drop, t1, b1, "lin"), (gone + 2, t1, b1, "inout")], (t0, b0))
+        ride = {"p": move["p"], "a": move["a"]}
+        sign = [filled("mic", [rc((x0 + 9, y - 1.4), (3.6, 6.4), 1.8)], token, **ride),
+                stroked("mic stand", [sh([(x0 + 5.8, y - 0.4), (x0 + 9, y + 3), (x0 + 12.2, y - 0.4)],
+                                         i=[(0, 0), (-1.8, 0), (0, 1.8)], o=[(0, 1.8), (1.8, 0), (0, 0)])], token, 1.1, **ride)] \
+            if n == 0 else [stroked("drum", [el((x0 + 9, y), (7.5, 7.5)), el((x0 + 9, y), (2.8, 2.8))], token, 1.1, **ride)]
+        return layer(("vocal", "drums")[n] + " lane", [filled("well", [rc(pos, size, 4.5)], "@well")] + sign + [
+            bars("bars", spread(x0 + 22, x1 - 7, len(hs)), y, hs, token, w=2.2, **move)],
+            p=Anim((t, (0, 6), "out"), (t + 14, (0, 0), "lin"), (gone + 2, (0, 0), "lin"), (OP, (0, 6))),
+            o=Anim((t, 0, "out"), (t + 10, 100, "lin"), (back0, 100, "inout"), (gone, 0)))
+
+    lanes = [stem(0, "@waveNow", voice, ((86, 101), (96, 106))), stem(1, "@dim", drums, ((105, 120), (110, 120)))]
+
+    gy0, gy1 = 83.0, 93.0                        # the line between the lanes, before and after the drag
+    at = Anim((grab + 2, (mid_x, gy0), "inout"), (drop, (mid_x, gy1), "lin"), (gone + 2, (mid_x, gy1), "lin"), (OP, (mid_x, gy0)))
+    grip = layer("grip", [
+        stroked("line", [sh([(x0 + 2, gy0), (x1 - 2, gy0)])], "@waveNow", 1.5,
+                o=Anim((grab - 2, 0, "out"), (grab + 4, 100, "lin"), (drop + 2, 100, "inout"), (drop + 14, 0))),
+        filled("grip", [rc((mid_x, gy0), (26, 3.2), 1.6)], "@waveNow"),
+    ], p=at, a=(mid_x, gy0), o=Anim((tap + 24, 0, "out"), (tap + 34, 100, "lin"), (back0, 100, "inout"), (gone, 0)))
+
+    ring = layer("tap ring", [stroked("ring", [el((rail_x, tile_ys[2]), Anim(
+        (tap, (8, 8), "out"), (tap + 20, (25, 25), "lin"), (204, (25, 25), "lin"), (OP, (8, 8))))], "@waveNow", 1.6)],
+        o=Anim((tap, 0, "lin"), (tap + 3, 85, "out"), (tap + 20, 0)))
+
+    arrow = sh([(0, 0), (0, 16.2), (3.7, 12.7), (6.3, 18.8), (8.9, 17.7), (6.3, 11.8), (11.5, 11.8)], closed=True)
+    hand = layer("pointer", [
+        stroked("pointer edge", [arrow], "@canvas", 4.5), filled("pointer", [arrow], "@ink"),
+        stroked("pointer rim", [arrow], "@ink", 1.0),
+    ], p=Anim((8, (72, 98), "out"), (tap - 4, (rail_x, tile_ys[2]), "lin"), (tap + 16, (rail_x, tile_ys[2]), "inout"),
+              (grab - 6, (mid_x, gy0), "lin"), (grab + 2, (mid_x, gy0), "inout"), (drop, (mid_x, gy1), "lin"),
+              (drop + 6, (mid_x, gy1), "soft"), (hero - 2, (mid_x + 18, gy1 + 11), "lin"), (204, (mid_x + 18, gy1 + 11), "lin"),
+              (OP, (72, 98))),
+       s=Anim((tap, (100, 100), "soft"), (tap + 4, (84, 84), "out"), (tap + 12, (100, 100), "lin"),
+              (grab - 4, (100, 100), "soft"), (grab + 1, (84, 84), "lin"), (drop, (84, 84), "out"), (drop + 8, (100, 100))),
+       o=Anim((8, 0, "out"), (16, 100, "lin"), (back0, 100, "inout"), (gone, 0)))
+
+    return comp("onboarding-stems", [frame, rail, lit, song, zoom] + lanes + [grip, ring, hand], hero)
 
 
 SCENES = {"onboarding-mark": scene_mark, "onboarding-compare": scene_compare,

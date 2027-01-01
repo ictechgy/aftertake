@@ -214,6 +214,7 @@ final class AppModel: ObservableObject {
     /// Live visible rects inside `TimelineContentView` (flipped local coordinates) for contextual spotlight cutouts.
     @Published var timelineSpectroRect: CGRect = .zero
     @Published var timelineStemsGutterRect: CGRect = .zero
+    @Published var timelineWaveRect: CGRect = .zero
 
     enum PendingStemAction: String, Identifiable {
         case localVocals

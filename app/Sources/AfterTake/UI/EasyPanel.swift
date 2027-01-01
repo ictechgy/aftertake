@@ -435,6 +435,7 @@ struct EasyHelpSheet: View {
 
     private struct OnboardingStep {
         let lottie: String
+        let symbol: String
         let tab: String
         let title: String
         let text: String
@@ -444,24 +445,28 @@ struct EasyHelpSheet: View {
         [
             OnboardingStep(
                 lottie: "onboarding-mark",
+                symbol: "flag",
                 tab: String(localized: "1. 구간 표시"),
                 title: String(localized: "거슬리는 구간 표시"),
                 text: String(localized: "파형에서 거슬리는 부분을 마우스로 끌어 마커를 표시하거나, 오른쪽 ‘곡 점검’에서 앱이 찾은 곳을 눌러 보세요.")
             ),
             OnboardingStep(
                 lottie: "onboarding-compare",
+                symbol: "arrow.left.arrow.right",
                 tab: String(localized: "2. 비교 · 선택"),
                 title: String(localized: "원본과 수정본 비교"),
                 text: String(localized: "마커를 열어 원본과 수정본을 번갈아 들어 보고, 마음에 드면 ‘이걸로 선택’, 아니면 ‘원본 유지’를 누르세요.")
             ),
             OnboardingStep(
                 lottie: "onboarding-save",
+                symbol: "square.and.arrow.down",
                 tab: String(localized: "3. 곡 저장"),
                 title: String(localized: "고친 곡 저장"),
                 text: String(localized: "다 골랐으면 오른쪽 위 ‘고친 곡 저장…’을 누르세요. 원본 파일은 그대로 두고 새 파일로 저장해요.")
             ),
             OnboardingStep(
                 lottie: "onboarding-stems",
+                symbol: "sidebar.left",
                 tab: String(localized: "4. 레일 · 크기"),
                 title: String(localized: "왼쪽 레일과 크기 조절"),
                 text: String(localized: "왼쪽 레일에서 정밀(⌘0)·스펙트럼(⌘2)·스템·가사를 켜고 끄고, 각 레인 경계선을 끌어 너비와 높이를 조절해요. 더블클릭하면 원래 크기로 돌아와요.")
@@ -473,77 +478,67 @@ struct EasyHelpSheet: View {
         let list = steps
         let index = min(max(0, activeStep), list.count - 1)
         let current = list[index]
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("사용법").font(.system(size: 20, weight: .bold))
-                Text(verbatim: "\(index + 1) / \(list.count)")
-                    .font(Theme.digits(12.5, weight: .semibold))
-                    .foregroundStyle(Color(Theme.sub))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Text("사용법").font(.system(size: 20, weight: .bold)).tracking(-0.2)
+                    .accessibilityAddTraits(.isHeader)
+                SpotlightBadge(symbol: current.symbol, text: "\(index + 1) / \(list.count)", accent: Theme.waveNow)
                 Spacer()
-                Button("닫기", action: close).buttonStyle(EasyButtonStyle()).keyboardShortcut(.cancelAction)
+                RoundCloseButton(size: 28, action: close)
             }
 
-            LottieView(name: current.lottie)
-                .id(index)
-                .frame(height: 176)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(Theme.cardBg)))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(Theme.cardEdge), lineWidth: 1))
+            ShowcaseStage(lottie: current.lottie, size: CGSize(width: 512, height: 180), radius: 12)
+                .fixedSize()
+                .padding(.top, 14)
 
-            HStack(spacing: 4) {
-                ForEach(list.indices, id: \.self) { i in
-                    let selected = i == index
-                    Button { activeStep = i } label: {
-                        Text(list[i].tab)
-                            .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(Color(selected ? Theme.ink : Theme.sub))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.82)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 28)
-                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color(selected ? Theme.segOn : Theme.clear)))
-                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Color(selected ? Theme.cardEdge : Theme.clear), lineWidth: 1))
-                            .shadow(color: selected ? Color(Theme.shadow) : .clear, radius: 2, y: 1)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-                }
-            }
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(Theme.well)))
+            stepSelector(list, index: index)
+                .padding(.top, 10)
 
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(current.title)
                     .font(.system(size: 17, weight: .bold))
+                    .tracking(-0.2)
                     .foregroundStyle(Color(Theme.ink))
                 Text(current.text)
                     .font(.system(size: Easy.body))
-                    .foregroundStyle(Color(Theme.sub))
+                    .foregroundStyle(Color(Theme.soft))
+                    .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(minHeight: 68, alignment: .topLeading)
+            .frame(minHeight: 72, alignment: .topLeading)
+            .padding(.top, 16)
 
-            Text("가사나 발음, 멜로디를 바꾸려면 그 부분을 직접 부르거나 Suno에서 다시 만들어 보세요.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(Color(Theme.sub))
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "lightbulb")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(Theme.waveNow))
+                    .accessibilityHidden(true)
+                Text("가사나 발음, 멜로디를 바꾸려면 그 부분을 직접 부르거나 Suno에서 다시 만들어 보세요.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color(Theme.soft))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(Theme.panel)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color(Theme.hairline), lineWidth: 1))
+            .padding(.top, 12)
 
             HStack(spacing: 8) {
-                Button("안내 말풍선 다시 보기") {
+                Button {
                     model.replayOnboarding()
                     close()
+                } label: {
+                    Label("안내 말풍선 다시 보기", systemImage: "arrow.counterclockwise")
                 }
                 .buttonStyle(EasyButtonStyle(kind: .quiet))
+                .padding(.leading, -8)
                 Spacer()
-                Button("이전") {
-                    if index > 0 { activeStep = index - 1 }
+                if index > 0 {
+                    Button("이전") { activeStep = index - 1 }
+                        .buttonStyle(EasyButtonStyle(kind: .plain))
                 }
-                .buttonStyle(EasyButtonStyle(kind: .plain))
-                .disabled(index == 0)
                 Button(index < list.count - 1 ? String(localized: "다음") : String(localized: "시작하기")) {
                     if index < list.count - 1 {
                         activeStep = index + 1
@@ -553,10 +548,50 @@ struct EasyHelpSheet: View {
                 }
                 .buttonStyle(EasyButtonStyle(kind: .primary))
             }
+            .padding(.top, 16)
         }
-        .padding(24)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 20)
         .frame(width: 560)
-        .background(Color(Theme.canvas))
+        .background(Color(Theme.cardBg))
+    }
+
+    /// The four steps as one segmented control: a sign and a name each, the current one raised from the groove.
+    private func stepSelector(_ list: [OnboardingStep], index: Int) -> some View {
+        HStack(spacing: 2) {
+            ForEach(list.indices, id: \.self) { i in
+                let selected = i == index
+                let cell = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                Button { activeStep = i } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: list[i].symbol)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Color(selected ? Theme.waveNow : Theme.sub))
+                            .accessibilityHidden(true)
+                        Text(list[i].tab)
+                            .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(Color(selected ? Theme.ink : Theme.sub))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 32)
+                    .background {
+                        if selected {
+                            cell.fill(Color(Theme.segOn)).shadow(color: .black.opacity(0.14), radius: 2, y: 1)
+                        }
+                    }
+                    .overlay(cell.strokeBorder(Color(selected ? Theme.edge : Theme.clear), lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(Theme.well)))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color(Theme.cardEdge), lineWidth: 1))
     }
 }
 

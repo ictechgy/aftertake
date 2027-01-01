@@ -17,6 +17,36 @@ final class SpotlightOnboardingTests: XCTestCase {
         ]
     }
 
+    /// The heights the words of a card are checked at: the estimate, and extra lines of localized copy.
+    private let wordHeights = [SpotlightLayout.cardEstimatedHeight, 254]
+
+    /// A card of this form around words of each height, the artwork's stage whole inside it.
+    private func cards(_ form: SpotlightCardForm, width: CGFloat = SpotlightLayout.cardWidth, _ label: String,
+                       heights: [CGFloat]? = nil) -> [CGSize] {
+        (heights ?? wordHeights).map { height in
+            let words = CGSize(width: width, height: height)
+            let card = CGRect(origin: CGPoint(x: 30, y: 40), size: form.cardSize(words: words))
+            switch form {
+            case .words:
+                XCTAssertNil(form.stageRect(in: card), label)
+                XCTAssertEqual(card.size, words, label)
+            case .stacked(let art), .beside(let art):
+                let stage = form.stageRect(in: card)
+                XCTAssertNotNil(stage, label)
+                guard let stage else { break }
+                XCTAssertTrue(card.insetBy(dx: SpotlightCardForm.inset, dy: 0).contains(stage), label)
+                XCTAssertGreaterThanOrEqual(stage.minY, card.minY + SpotlightCardForm.inset, label)
+                XCTAssertLessThanOrEqual(stage.maxY, card.maxY - SpotlightCardForm.inset, label)
+                XCTAssertEqual(stage.width, art.width, label)
+                XCTAssertGreaterThanOrEqual(stage.height, art.height, label)
+                // The words keep their whole room under or beside the stage.
+                if case .stacked = form { XCTAssertEqual(card.maxY - stage.maxY, height, accuracy: 0.001, label) }
+                if case .beside = form { XCTAssertEqual(card.maxX - stage.maxX, width, accuracy: 0.001, label) }
+            }
+            return card.size
+        }
+    }
+
     func testCaptionsClearEveryCutoutAndGestureWithAndWithoutAnchors() {
         for size in windows {
             let window = CGRect(origin: .zero, size: size)
@@ -27,18 +57,20 @@ final class SpotlightOnboardingTests: XCTestCase {
                     let gesture = SpotlightLayout.gestureRect(for: step, cutout: cutout, in: size)
                     XCTAssertFalse(cutout.isEmpty, label)
                     XCTAssertTrue(window.contains(cutout), label)
-                    XCTAssertFalse(gesture.isEmpty, label)
-                    XCTAssertTrue(window.contains(gesture), label)
+                    // The artwork plays on the control or on a stage in the card, never on both and never on neither.
+                    XCTAssertEqual(gesture == nil, step.showcase != nil, label)
+                    if let gesture {
+                        XCTAssertFalse(gesture.isEmpty, label)
+                        XCTAssertTrue(window.contains(gesture), label)
+                    }
 
-                    // Also exercise extra lines of localized copy measured by the overlay.
-                    for height in [SpotlightLayout.cardEstimatedHeight, 254] {
-                        let card = CGSize(width: SpotlightLayout.cardWidth, height: height)
+                    for card in cards(SpotlightLayout.form(for: step), label) {
                         let origin = SpotlightLayout.captionOrigin(for: step, cutout: cutout, gesture: gesture,
                                                                    cardSize: card, in: size)
                         let caption = CGRect(origin: origin, size: card)
                         XCTAssertTrue(window.insetBy(dx: 1, dy: 1).contains(caption), label)
                         XCTAssertFalse(caption.intersects(cutout), label)
-                        XCTAssertFalse(caption.intersects(gesture), label)
+                        if let gesture { XCTAssertFalse(caption.intersects(gesture), label) }
                     }
                 }
             }
@@ -62,36 +94,61 @@ final class SpotlightOnboardingTests: XCTestCase {
         XCTAssertEqual(cutout(.save), CGRect(x: 854, y: 0, width: 106, height: 41))
         for window in windows {
             let panel = SpotlightLayout.cutoutRect(for: .panel, anchors: workbench(window), in: window)
-            XCTAssertEqual(panel.height, window.height * 0.66, accuracy: 0.001)
+            // The whole panel is lit, not its upper two thirds.
+            XCTAssertEqual(panel, workbench(window)[.rightPanel]?.insetBy(dx: 4, dy: 4))
         }
     }
 
-    func testDragAndPanelArtUseNativeSizeAtTheirIntendedCenters() {
+    func testDragArtUsesNativeSizeAtItsIntendedCenter() throws {
         for size in windows {
             let anchors = workbench(size)
             let mark = SpotlightLayout.cutoutRect(for: .mark, anchors: anchors, in: size)
-            let stage = SpotlightLayout.cutoutRect(for: .stage, anchors: anchors, in: size)
-            XCTAssertGreaterThanOrEqual(mark.minX, stage.maxX)
-            let drag = SpotlightLayout.gestureRect(for: .mark, cutout: mark, in: size)
+            // The whole lane area is lit: no lane name or section label is cut by the cutout's edge.
+            XCTAssertEqual(mark, anchors[.waveform]?.insetBy(dx: 4, dy: 4))
+            let drag = try XCTUnwrap(SpotlightLayout.gestureRect(for: .mark, cutout: mark, in: size))
             XCTAssertEqual(drag.size, CGSize(width: 360, height: 140))
             XCTAssertEqual(drag.midX, mark.midX)
             XCTAssertEqual(drag.midY, mark.midY)
             XCTAssertTrue(mark.contains(drag))
 
-            let panel = SpotlightLayout.cutoutRect(for: .panel, anchors: anchors, in: size)
-            let compare = SpotlightLayout.gestureRect(for: .panel, cutout: panel, in: size)
-            XCTAssertEqual(compare.size, CGSize(width: 300, height: 180))
-            XCTAssertEqual(compare.midX, panel.midX)
-            XCTAssertEqual(compare.minY, panel.minY + 12)
-            XCTAssertTrue(panel.contains(compare))
+            // Over the original's lane where it shows, so the drag crosses no lane's edge.
+            let lane = CGRect(x: mark.minX, y: mark.minY + 210, width: mark.width, height: 176)
+            let onLane = try XCTUnwrap(SpotlightLayout.gestureRect(for: .mark, cutout: mark, lane: lane, in: size))
+            XCTAssertEqual(onLane.size, drag.size)
+            XCTAssertEqual(onLane.midY, lane.intersection(mark).midY)
+            // Clear of the lane names, as far as the lit area lets the drag go.
+            let waveform = CGRect(x: mark.minX + 192, y: lane.minY, width: mark.width - 192, height: lane.height)
+            let clear = try XCTUnwrap(SpotlightLayout.gestureRect(for: .mark, cutout: mark, lane: waveform, in: size))
+            XCTAssertEqual(clear.midX, min(waveform.midX, mark.maxX - clear.width / 2))
+            XCTAssertTrue(mark.contains(clear))
+            XCTAssertTrue(mark.contains(onLane))
+            let sliver = CGRect(x: mark.minX, y: mark.minY, width: mark.width, height: 40)
+            XCTAssertEqual(SpotlightLayout.gestureRect(for: .mark, cutout: mark, lane: sliver, in: size), drag)
         }
     }
 
-    func testSaveHaloAlignsWithButtonWhenArtworkFits() {
+    func testStageAndPanelArtworkPlayInTheirCardsAndNotOverTheWorkbench() {
+        for size in windows {
+            let anchors = workbench(size)
+            for step in [SpotlightStep.stage, .panel] {
+                let cutout = SpotlightLayout.cutoutRect(for: step, anchors: anchors, in: size)
+                XCTAssertNil(SpotlightLayout.gestureRect(for: step, cutout: cutout, in: size))
+                let form = SpotlightLayout.form(for: step)
+                XCTAssertEqual(form, .stacked(CGSize(width: 300, height: 164)))
+                for card in cards(form, "\(step) \(size)") {
+                    let origin = SpotlightLayout.captionOrigin(for: step, cutout: cutout, gesture: nil, cardSize: card, in: size)
+                    let stage = form.stageRect(in: CGRect(origin: origin, size: card))
+                    XCTAssertEqual(stage?.intersects(cutout), false, "\(step) \(size)")
+                }
+            }
+        }
+    }
+
+    func testSaveHaloAlignsWithButtonWhenArtworkFits() throws {
         for size in windows {
             let button = CGRect(x: size.width - 154, y: 15, width: 106, height: 34)
             let cutout = SpotlightLayout.cutoutRect(for: .save, anchors: [.saveButton: button], in: size)
-            let gesture = SpotlightLayout.gestureRect(for: .save, cutout: cutout, in: size)
+            let gesture = try XCTUnwrap(SpotlightLayout.gestureRect(for: .save, cutout: cutout, in: size))
             XCTAssertEqual(gesture.size, CGSize(width: 240, height: 120))
             XCTAssertEqual(gesture.minX + 160, cutout.midX)
             XCTAssertEqual(gesture.minY + 26, cutout.midY)
@@ -99,12 +156,12 @@ final class SpotlightOnboardingTests: XCTestCase {
         }
     }
 
-    func testSaveHaloStaysCenteredWhenTopBarClampsTheFrame() {
+    func testSaveHaloStaysCenteredWhenTopBarClampsTheFrame() throws {
         for size in windows {
             for buttonWidth: CGFloat in [64, 106] {
                 let button = CGRect(x: size.width - 16 - buttonWidth, y: 11, width: buttonWidth, height: 34)
                 let cutout = SpotlightLayout.cutoutRect(for: .save, anchors: [.saveButton: button], in: size)
-                let gesture = SpotlightLayout.gestureRect(for: .save, cutout: cutout, in: size)
+                let gesture = try XCTUnwrap(SpotlightLayout.gestureRect(for: .save, cutout: cutout, in: size))
                 XCTAssertEqual(gesture, CGRect(x: size.width - 248, y: 4, width: 240, height: 120))
                 let offset = SpotlightLayout.saveArtworkOffset(cutout: cutout, gesture: gesture)
                 XCTAssertEqual(gesture.minX + offset.width + 160, button.midX)
@@ -113,36 +170,31 @@ final class SpotlightOnboardingTests: XCTestCase {
         }
     }
 
-    func testStageRailCutoutAndArtworkSitBesideLeftRailEvenWithoutExplicitAnchor() {
+    func testStageRailCutoutAndCardSitBesideLeftRailEvenWithoutExplicitAnchor() {
         for size in windows {
             var anchors = workbench(size)
             let explicit = anchors.removeValue(forKey: .stageControls)
             let cutout = SpotlightLayout.cutoutRect(for: .stage, anchors: anchors, in: size)
             XCTAssertEqual(cutout, explicit?.insetBy(dx: 2, dy: 2))
             XCTAssertTrue(SpotlightLayout.isLeftRailCutout(cutout, in: size))
-            let gesture = SpotlightLayout.gestureRect(for: .stage, cutout: cutout, in: size)
-            XCTAssertEqual(gesture.size, CGSize(width: 300, height: 164))
-            XCTAssertEqual(gesture.minX, cutout.maxX + 16)
-            XCTAssertGreaterThanOrEqual(gesture.minY, 68)
+            for card in cards(SpotlightLayout.form(for: .stage), "\(size)") {
+                let origin = SpotlightLayout.captionOrigin(for: .stage, cutout: cutout, gesture: nil, cardSize: card, in: size)
+                XCTAssertEqual(origin.x, cutout.maxX + 16)
+                XCTAssertGreaterThanOrEqual(origin.y, 68)
+            }
         }
     }
 
-    func testStageArtworkAndCaptionStayInsideWindowWithLowOrClippedControls() {
+    func testStageCardStaysInsideWindowWithLowOrClippedControls() {
         let size = windows[0]
         let window = CGRect(origin: .zero, size: size)
         for point in [CGPoint(x: 14, y: 152), CGPoint(x: 820, y: 520)] {
             let controls = CGRect(origin: point, size: CGSize(width: 196, height: 38))
             let cutout = SpotlightLayout.cutoutRect(for: .stage, anchors: [.stageControls: controls], in: size)
-            let gesture = SpotlightLayout.gestureRect(for: .stage, cutout: cutout, in: size)
-            XCTAssertTrue(window.contains(gesture))
-            XCTAssertEqual(gesture.size, CGSize(width: 300, height: 164))
-            for height in [SpotlightLayout.cardEstimatedHeight, 254] {
-                let card = CGSize(width: SpotlightLayout.cardWidth, height: height)
-                let origin = SpotlightLayout.captionOrigin(for: .stage, cutout: cutout, gesture: gesture,
-                                                           cardSize: card, in: size)
+            for card in cards(SpotlightLayout.form(for: .stage), "\(point)") {
+                let origin = SpotlightLayout.captionOrigin(for: .stage, cutout: cutout, gesture: nil, cardSize: card, in: size)
                 let caption = CGRect(origin: origin, size: card)
                 XCTAssertTrue(window.insetBy(dx: 16, dy: 16).contains(caption))
-                XCTAssertFalse(caption.intersects(gesture))
                 XCTAssertFalse(caption.intersects(cutout))
             }
         }
@@ -188,12 +240,10 @@ final class SpotlightOnboardingTests: XCTestCase {
         let label = "\(guide), \(size), gutter: \(gutter), anchors: \(anchors.count)"
         let cutout = SpotlightLayout.guideCutoutRect(for: guide, anchors: anchors,
                                                      stemsInGutter: gutter, in: size)
-        let gesture = SpotlightLayout.guideGestureRect(for: guide, cutout: cutout,
-                                                       stemsInGutter: gutter, in: size)
+        let form = SpotlightLayout.guideForm(for: guide)
+        XCTAssertEqual(form, .stacked(guide.lottieSize), label)
         XCTAssertFalse(cutout.isEmpty, label)
         XCTAssertTrue(window.contains(cutout), label)
-        XCTAssertEqual(gesture.size, guide.lottieSize, label)
-        XCTAssertTrue(window.contains(gesture), label)
         switch guide {
         case .detailClosed, .detailOpened:
             let expected = anchors[.detailButton] != nil
@@ -201,19 +251,12 @@ final class SpotlightOnboardingTests: XCTestCase {
                 : CGRect(x: 6, y: 62, width: 52, height: 48)
             XCTAssertEqual(cutout, expected, label)
             XCTAssertTrue(SpotlightLayout.isLeftRailCutout(cutout, in: size), label)
-            XCTAssertEqual(gesture.minX, cutout.maxX + 16, label)
-            XCTAssertGreaterThanOrEqual(gesture.minY, 68, label)
         case .stems where gutter:
             let wf = anchors[.waveform] ?? CGRect(x: 64, y: 52, width: size.width - 64 - 344, height: size.height - 52)
             XCTAssertEqual(cutout, CGRect(x: wf.minX + 2, y: wf.minY + 116, width: 202, height: 260), label)
-            XCTAssertEqual(gesture.minX, cutout.maxX + 20, label)
-            if size.height < 640 { XCTAssertEqual(gesture.minY, 68, label) }
-            if size.height == 900 { XCTAssertEqual(gesture.midY, cutout.midY, label) }
         case .stems, .stemsDownload, .markerDetail, .checkupTab, .masterTab:
-            XCTAssertEqual(cutout, CGRect(x: size.width - 340, y: 56, width: 336,
-                                         height: size.height * 0.78), label)
-            XCTAssertEqual(gesture.maxX, cutout.minX - 24, label)
-            XCTAssertEqual(gesture.minY, max(68, cutout.minY + 8), label)
+            // The whole panel under the top bar.
+            XCTAssertEqual(cutout, CGRect(x: size.width - 340, y: 56, width: 336, height: size.height - 60), label)
         case .spectrogram:
             let wf = anchors[.waveform] ?? CGRect(x: 64, y: 52, width: size.width - 64 - 344, height: size.height - 52)
             let expectedY = wf.minY + max(150, wf.height * 0.52)
@@ -222,26 +265,28 @@ final class SpotlightOnboardingTests: XCTestCase {
             XCTAssertEqual(cutout.minY, expectedY, accuracy: 0.001, label)
             XCTAssertEqual(cutout.width, wf.width - 12, label)
             XCTAssertEqual(cutout.height, expectedH, accuracy: 0.001, label)
-            let maxTop = max(16, size.height - 164 - 254 - 14 - 24)
-            let expectedGestureY = min(maxTop, max(68, cutout.minY))
-            let expectedGestureX = max(16, size.width - SpotlightLayout.cardWidth - 16)
-                + (SpotlightLayout.cardWidth - 300) / 2
-            XCTAssertEqual(gesture, CGRect(x: expectedGestureX, y: expectedGestureY, width: 300, height: 164), label)
-            XCTAssertLessThan(cutout.maxX, gesture.minX, label)
         }
-        for height in [SpotlightLayout.cardEstimatedHeight, 254] {
-            let card = CGSize(width: SpotlightLayout.cardWidth, height: height)
-            let origin = SpotlightLayout.guideCaptionOrigin(for: guide, cutout: cutout, gesture: gesture,
-                                                            cardSize: card, stemsInGutter: gutter, in: size)
+        for card in cards(form, label) {
+            let origin = SpotlightLayout.guideCaptionOrigin(for: guide, cutout: cutout, cardSize: card,
+                                                            stemsInGutter: gutter, in: size)
             let caption = CGRect(origin: origin, size: card)
+            let bottom = size.height - card.height - 24
             XCTAssertTrue(window.insetBy(dx: 16, dy: 16).contains(caption), label)
             XCTAssertLessThanOrEqual(caption.maxY, size.height - 24, label)
-            XCTAssertEqual(caption.minY, gesture.maxY + 14, label)
             XCTAssertFalse(caption.intersects(cutout), label)
-            XCTAssertFalse(caption.intersects(gesture), label)
-            if guide == .spectrogram {
+            switch guide {
+            case .detailClosed, .detailOpened:
+                XCTAssertEqual(caption.minX, cutout.maxX + 16, label)
+                XCTAssertGreaterThanOrEqual(caption.minY, 68, label)
+            case .stems where gutter:
+                XCTAssertEqual(caption.minX, cutout.maxX + 20, label)
+                XCTAssertEqual(caption.minY, min(bottom, max(68, cutout.midY - card.height / 2)), accuracy: 0.001, label)
+            case .stems, .stemsDownload, .markerDetail, .checkupTab, .masterTab:
+                XCTAssertEqual(caption.maxX, cutout.minX - 24, label)
+                XCTAssertEqual(caption.minY, min(bottom, max(68, cutout.minY + 8)), accuracy: 0.001, label)
+            case .spectrogram:
                 XCTAssertEqual(caption.maxX, size.width - 16, label)
-                XCTAssertEqual(gesture.midX, caption.midX, accuracy: 0.001, label)
+                XCTAssertEqual(caption.minY, min(bottom, max(68, cutout.minY)), accuracy: 0.001, label)
                 XCTAssertGreaterThanOrEqual(caption.minX - cutout.maxX, 10, label)
             }
         }
@@ -271,14 +316,14 @@ final class SpotlightOnboardingTests: XCTestCase {
     }
 
     func testSpectrogramAndStemGutterGuidesTrackLiveTimelineAnchorsAcrossWindowSizes() {
-        let cases: [(size: CGSize, liveSpectro: CGRect, expectedGestureY: CGFloat)] = [
-            (CGSize(width: 960, height: 540), CGRect(x: 0, y: 310, width: 615, height: 228), 84),
-            (CGSize(width: 1440, height: 900), CGRect(x: 0, y: 460, width: 1095, height: 438), 444),
-            (CGSize(width: 2000, height: 950), CGRect(x: 0, y: 590, width: 1655, height: 358), 494),
-            (CGSize(width: 2100, height: 1360), CGRect(x: 0, y: 610, width: 1755, height: 748), 612),
-            (CGSize(width: 2100, height: 1360), CGRect(x: 0, y: 340, width: 1755, height: 280), 342),
+        let cases: [(size: CGSize, liveSpectro: CGRect)] = [
+            (CGSize(width: 960, height: 540), CGRect(x: 0, y: 310, width: 615, height: 228)),
+            (CGSize(width: 1440, height: 900), CGRect(x: 0, y: 460, width: 1095, height: 438)),
+            (CGSize(width: 2000, height: 950), CGRect(x: 0, y: 590, width: 1655, height: 358)),
+            (CGSize(width: 2100, height: 1360), CGRect(x: 0, y: 610, width: 1755, height: 748)),
+            (CGSize(width: 2100, height: 1360), CGRect(x: 0, y: 340, width: 1755, height: 280)),
         ]
-        for (size, liveSpectro, expectedGestureY) in cases {
+        for (size, liveSpectro) in cases {
             let window = CGRect(origin: .zero, size: size)
             let label = "\(size) spectro=\(liveSpectro)"
             var anchors = workbench(size)
@@ -287,21 +332,15 @@ final class SpotlightOnboardingTests: XCTestCase {
                                                          stemsInGutter: false, in: size)
             XCTAssertEqual(cutout, CGRect(x: liveSpectro.minX + 2, y: liveSpectro.minY + 2,
                                           width: liveSpectro.width - 8, height: liveSpectro.height - 4), label)
-            let gesture = SpotlightLayout.guideGestureRect(for: .spectrogram, cutout: cutout,
-                                                           stemsInGutter: false, in: size)
-            XCTAssertEqual(gesture.minY, expectedGestureY, accuracy: 0.001, label)
-            XCTAssertTrue(window.contains(gesture), label)
-            for height in [SpotlightLayout.cardEstimatedHeight, 254] {
-                let card = CGSize(width: SpotlightLayout.cardWidth, height: height)
-                let origin = SpotlightLayout.guideCaptionOrigin(for: .spectrogram, cutout: cutout, gesture: gesture,
-                                                                cardSize: card, stemsInGutter: false, in: size)
+            for card in cards(SpotlightLayout.guideForm(for: .spectrogram), label) {
+                let origin = SpotlightLayout.guideCaptionOrigin(for: .spectrogram, cutout: cutout, cardSize: card,
+                                                                stemsInGutter: false, in: size)
                 let caption = CGRect(origin: origin, size: card)
                 XCTAssertTrue(window.insetBy(dx: 16, dy: 16).contains(caption), label)
                 XCTAssertEqual(caption.maxX, size.width - 16, accuracy: 0.001, label)
-                XCTAssertEqual(gesture.midX, caption.midX, accuracy: 0.001, label)
-                XCTAssertEqual(caption.minY, gesture.maxY + 14, accuracy: 0.001, label)
+                // Level with the spectrogram's top, or as low as the window lets the card go.
+                XCTAssertEqual(caption.minY, min(size.height - card.height - 24, max(68, cutout.minY)), accuracy: 0.001, label)
                 XCTAssertFalse(caption.intersects(cutout), label)
-                XCTAssertFalse(caption.intersects(gesture), label)
             }
         }
 
@@ -312,10 +351,12 @@ final class SpotlightOnboardingTests: XCTestCase {
         let stemCutout = SpotlightLayout.guideCutoutRect(for: .stems, anchors: anchors,
                                                          stemsInGutter: true, in: size)
         XCTAssertEqual(stemCutout, CGRect(x: 2, y: 312, width: 192, height: 120))
-        let stemGesture = SpotlightLayout.guideGestureRect(for: .stems, cutout: stemCutout,
-                                                           stemsInGutter: true, in: size)
-        XCTAssertEqual(stemGesture.minX, stemCutout.maxX + 20)
-        XCTAssertEqual(stemGesture.midY, stemCutout.midY, accuracy: 0.001)
+        for card in cards(SpotlightLayout.guideForm(for: .stems), "live gutter") {
+            let origin = SpotlightLayout.guideCaptionOrigin(for: .stems, cutout: stemCutout, cardSize: card,
+                                                            stemsInGutter: true, in: size)
+            XCTAssertEqual(origin.x, stemCutout.maxX + 20)
+            XCTAssertEqual(origin.y + card.height / 2, stemCutout.midY, accuracy: 0.001)
+        }
     }
 
     func testTimelineLayoutVisibleSpectroAndStemsRectsClipToDetailViewport() {
@@ -325,6 +366,7 @@ final class SpotlightOnboardingTests: XCTestCase {
         XCTAssertEqual(closed.visibleDetailViewport, .zero)
         XCTAssertEqual(closed.visibleSpectroRect, .zero)
         XCTAssertEqual(closed.visibleStemsGutterRect, .zero)
+        XCTAssertEqual(closed.visibleWaveRect, .zero)
 
         let openNoTakes = TimelineLayout(bounds: CGRect(x: 0, y: 0, width: 1656, height: 894),
                                          showSpectrum: true, stemCount: 2, detailOpen: true,
@@ -462,7 +504,7 @@ final class SpotlightOnboardingTests: XCTestCase {
 
     func testPanelArtwork() throws {
         XCTAssertEqual(SpotlightStep.panel.lottieName, "spotlight-panel")
-        try checkArtwork(SpotlightStep.panel.lottieName, width: 300, height: 180)
+        try checkArtwork(SpotlightStep.panel.lottieName, width: 300, height: 164, expectedHero: 115)
     }
 
     func testSaveArtwork() throws {
@@ -528,28 +570,23 @@ final class SpotlightOnboardingTests: XCTestCase {
                     let cutout = SpotlightLayout.guideCutoutRect(for: .stemsDownload, anchors: anchors,
                                                                  stemsInGutter: false, downloadInBanner: banner,
                                                                  downloadInStageButton: stage, in: size)
-                    let gesture = SpotlightLayout.guideGestureRect(for: .stemsDownload, cutout: cutout,
-                                                                   stemsInGutter: false, downloadInBanner: banner,
-                                                                   downloadInStageButton: stage, in: size)
+                    let form = SpotlightLayout.guideForm(for: .stemsDownload, downloadInBanner: banner)
+                    XCTAssertEqual(form, banner ? .beside(CGSize(width: 300, height: 164)) : .stacked(CGSize(width: 300, height: 164)))
                     XCTAssertFalse(cutout.isEmpty, label)
                     XCTAssertTrue(window.contains(cutout), label)
-                    XCTAssertTrue(window.contains(gesture), label)
                     if stage {
                         let wf = anchors[.waveform] ?? CGRect(x: 64, y: 52, width: size.width - 64 - 344, height: size.height - 52)
                         XCTAssertLessThanOrEqual(cutout.maxX, wf.minX + 1, "\(label) should target left rail stems button, not right panel")
                         XCTAssertTrue(SpotlightLayout.isLeftRailCutout(cutout, in: size), label)
-                        XCTAssertGreaterThanOrEqual(gesture.minX, cutout.maxX + 16, label)
                     }
-                    for height in [SpotlightLayout.cardEstimatedHeight, 254] {
-                        let card = CGSize(width: SpotlightLayout.cardWidth, height: height)
-                        let origin = SpotlightLayout.guideCaptionOrigin(for: .stemsDownload, cutout: cutout,
-                                                                        gesture: gesture, cardSize: card,
+                    for card in cards(form, label) {
+                        let origin = SpotlightLayout.guideCaptionOrigin(for: .stemsDownload, cutout: cutout, cardSize: card,
                                                                         stemsInGutter: false, downloadInBanner: banner,
                                                                         downloadInStageButton: stage, in: size)
                         let caption = CGRect(origin: origin, size: card)
                         XCTAssertTrue(window.insetBy(dx: 16, dy: 16).contains(caption), label)
                         XCTAssertFalse(caption.intersects(cutout), label)
-                        XCTAssertFalse(caption.intersects(gesture), label)
+                        if stage { XCTAssertGreaterThanOrEqual(caption.minX, cutout.maxX + 16, label) }
                     }
                 }
             }
@@ -578,23 +615,22 @@ final class SpotlightOnboardingTests: XCTestCase {
                 .libraryList: CGRect(x: max(28, (size.width - 740) / 2 + 28), y: 132, width: 684, height: min(460, size.height - 160)),
                 .aiStatus: CGRect(x: size.width - 156, y: 11, width: 136, height: 28),
             ]
-            for (state, anchors) in [("empty", emptyAnchors), ("populated", populatedAnchors), ("fallback", [:])] {
+            // The start card at the page's full width, under the page's title.
+            var wideAnchors = emptyAnchors
+            wideAnchors[.libraryStart] = CGRect(x: (size.width - 724) / 2, y: 249, width: 724, height: 230)
+            for (state, anchors) in [("empty", emptyAnchors), ("populated", populatedAnchors), ("wide", wideAnchors),
+                                     ("fallback", [:])] {
                 for step in LibrarySpotlightStep.allCases {
                     let label = "\(state) \(step) \(size)"
                     let cutout = LibrarySpotlightLayout.cutoutRect(for: step, anchors: anchors, in: size)
-                    let gesture = LibrarySpotlightLayout.gestureRect(for: step, cutout: cutout, in: size)
+                    let form = LibrarySpotlightLayout.form(for: step, cutout: cutout, in: size)
                     XCTAssertFalse(cutout.isEmpty, label)
                     XCTAssertTrue(window.contains(cutout), label)
-                    XCTAssertTrue(window.contains(gesture), label)
-                    XCTAssertFalse(gesture.intersects(cutout), label)
-                    for height in [SpotlightLayout.cardEstimatedHeight, 254] {
-                        let card = CGSize(width: LibrarySpotlightLayout.cardWidth, height: height)
-                        let origin = LibrarySpotlightLayout.captionOrigin(for: step, cutout: cutout, gesture: gesture,
-                                                                          cardSize: card, in: size)
+                    for card in cards(form, label) {
+                        let origin = LibrarySpotlightLayout.captionOrigin(for: step, cutout: cutout, cardSize: card, in: size)
                         let caption = CGRect(origin: origin, size: card)
                         XCTAssertTrue(window.insetBy(dx: 16, dy: 16).contains(caption), label)
                         XCTAssertFalse(caption.intersects(cutout), label)
-                        XCTAssertFalse(caption.intersects(gesture), label)
                     }
                 }
             }
@@ -613,16 +649,13 @@ final class SpotlightOnboardingTests: XCTestCase {
                 let cutout = AISetupSpotlightLayout.cutoutRect(engineReady: engineReady, anchors: map, in: sheetSize)
                 XCTAssertFalse(cutout.isEmpty)
                 XCTAssertTrue(sheet.contains(cutout))
-                for height in [SpotlightLayout.cardEstimatedHeight, 204] {
-                    let card = CGSize(width: AISetupSpotlightLayout.cardWidth, height: height)
-                    let placed = AISetupSpotlightLayout.placement(cutout: cutout, cardSize: card, in: sheetSize)
-                    let caption = CGRect(origin: placed.captionOrigin, size: card)
-                    let label = "engineReady=\(engineReady) anchors=\(map.count) h=\(height)"
-                    XCTAssertTrue(sheet.insetBy(dx: 15, dy: 15).contains(placed.gesture), label)
+                let label = "engineReady=\(engineReady) anchors=\(map.count)"
+                for card in cards(AISetupSpotlightLayout.form, width: AISetupSpotlightLayout.cardWidth, label,
+                                  heights: [SpotlightLayout.cardEstimatedHeight, 204]) {
+                    let origin = AISetupSpotlightLayout.captionOrigin(cutout: cutout, cardSize: card, in: sheetSize)
+                    let caption = CGRect(origin: origin, size: card)
                     XCTAssertTrue(sheet.insetBy(dx: 15, dy: 15).contains(caption), label)
-                    XCTAssertFalse(placed.gesture.intersects(cutout), label)
                     XCTAssertFalse(caption.intersects(cutout), label)
-                    XCTAssertFalse(caption.intersects(placed.gesture), label)
                 }
             }
         }

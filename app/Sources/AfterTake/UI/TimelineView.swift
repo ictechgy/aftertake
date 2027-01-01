@@ -328,6 +328,14 @@ struct TimelineLayout {
         return (clipped.isNull || clipped.height < 20) ? .zero : clipped
     }
 
+    /// The original's zoomed-in waveform without the lane's name, where the tour shows a drag.
+    var visibleWaveRect: CGRect {
+        guard detailOpen else { return .zero }
+        let clipped = CGRect(x: gutter, y: wave.minY, width: max(0, wave.width - gutter), height: wave.height)
+            .intersection(visibleDetailViewport)
+        return (clipped.isNull || clipped.height < 20) ? .zero : clipped
+    }
+
     var visibleStemsGutterRect: CGRect {
         guard detailOpen else { return .zero }
         let raw: CGRect
@@ -693,12 +701,15 @@ final class TimelineContainer: NSView {
         let L = content.layout
         let spectro = L.visibleSpectroRect
         let stems = L.visibleStemsGutterRect
+        let wave = L.visibleWaveRect
         let spectroSame = rectApproxEqual(model.timelineSpectroRect, spectro)
         let stemsSame = rectApproxEqual(model.timelineStemsGutterRect, stems)
-        guard !spectroSame || !stemsSame else { return }
+        let waveSame = rectApproxEqual(model.timelineWaveRect, wave)
+        guard !spectroSame || !stemsSame || !waveSame else { return }
         if immediate {
             if !spectroSame { model.timelineSpectroRect = spectro }
             if !stemsSame { model.timelineStemsGutterRect = stems }
+            if !waveSame { model.timelineWaveRect = wave }
             return
         }
         guard !spotlightReportPending else { return }
