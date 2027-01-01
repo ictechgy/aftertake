@@ -31,9 +31,16 @@
       "BackToLibrary": "leave the song",
       "Play": "play or pause",
       "AbSwitch": "original or fix",
-      "Save": "save the fixed song",
-      "DetailToggle": "toggle detail stage",
-      "StemsButton": "open stems quick popover"
+      "Save": "save the fixed song"
+    },
+    "windows/WinUI/Views/WorkbenchRail.cs": {
+      "DetailToggle": "toggle detail stage on the left rail",
+      "SpectrumToggle": "show or hide the spectrogram on the left rail",
+      "StemsButton": "open stems quick popover on the left rail",
+      "LyricsToggle": "show or hide the lyrics lane on the left rail",
+      "AiSetup": "connect an AI tool from the left rail",
+      "FeedbackButton": "open feedback dialog from the left rail",
+      "Settings": "open app settings from the left rail"
     },
     "windows/WinUI/Views/SidePanel.cs": {
       "Pane.": ["Marks", "Checkup", "Master"],

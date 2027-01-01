@@ -34,8 +34,20 @@ public sealed partial class MainWindow
         var back = QuietButton("", () => _ = CloseProjectAsync());
         back.Content = Row(6, new FontIcon { Glyph = "\uE76B", FontSize = 11 }, backWord);
         Named(back, T("곡 목록"), "BackToLibrary");
-        var title = Label(Strings.Render(_state?["project"]?["title"]) ?? Path.GetFileName(_projectDir) ?? "", 15, true);
+        var title = Label(Strings.Render(_state?["project"]?["title"]) ?? Path.GetFileName(_projectDir) ?? "", 14, true);
         title.TextWrapping = TextWrapping.NoWrap;
+        double dur = _state?["project"]?["duration"]?.GetValue<double>() ?? 0;
+        double bpm = _state?["tempo"]?["bpm"]?.GetValue<double>() ?? 0;
+        int sr = _state?["project"]?["sample_rate"]?.GetValue<int>() ?? 0;
+        var metaParts = new List<string>();
+        if (sr > 0) metaParts.Add(sr % 1000 == 0 ? $"{sr / 1000} kHz" : $"{sr / 1000.0:0.#} kHz");
+        if (dur > 0) metaParts.Add(string.Create(CultureInfo.InvariantCulture, $"{(int)(dur / 60):00}:{(int)(dur % 60):00}"));
+        if (bpm > 0) metaParts.Add($"{Math.Round(bpm):0} BPM");
+        var titleMeta = Label(string.Join(" · ", metaParts), 11, color: "AfterTakeSubBrush");
+        titleMeta.TextWrapping = TextWrapping.NoWrap;
+        var titleBlock = Column(1, title, titleMeta);
+        titleBlock.VerticalAlignment = VerticalAlignment.Center;
+
         var home = SymbolButton("\uE892", T("처음으로"), () => _ = Safe(() => ChangeSong(() => _core.SongSeek(0))), "Home");
         _playButton = PlayButton(() => _ = Safe(() => ChangeSong(() => _core.SongTogglePlay())));
         ShowPlaying(audio?["playing"]?.GetValue<bool>() == true, always: true);
@@ -43,7 +55,6 @@ public sealed partial class MainWindow
         _slotLabel = Label(HeardLabel(audio?["active_slot"]?.GetValue<int>() ?? 0), 11, color: "AfterTakeSubBrush");
         _timeLabel.FontFamily = new FontFamily("Consolas");
         _timeLabel.TextWrapping = _slotLabel.TextWrapping = TextWrapping.NoWrap;
-        // A width of its own: the numbers and names that change while playing move nothing beside them.
         var readout = Column(1, _timeLabel, _slotLabel);
         readout.Width = 130;
         readout.VerticalAlignment = VerticalAlignment.Center;
@@ -52,16 +63,16 @@ public sealed partial class MainWindow
         meters.VerticalAlignment = VerticalAlignment.Center;
 
         bool looping = audio?["looping"]?.GetValue<bool>() == true;
-        var loopWord = Label(T("구간 반복"), 13);
+        var loopWord = Label(T("구간 반복"), 12.5);
         var loop = OutlineButton("", () => _ = Safe(() => ChangeSong(() =>
             _core.SongSetLooping(!_core.TrySnapshot(out var s) || !s.IsLooping))));
-        loop.Content = Row(6, new FontIcon { Glyph = "\uE8EE", FontSize = 13 }, loopWord);
+        loop.Content = Row(5, new FontIcon { Glyph = "\uE8EE", FontSize = 12 }, loopWord);
         AutomationProperties.SetName(loop, T(looping ? "구간 반복, 켜짐" : "구간 반복, 꺼짐"));
         ToolTipService.SetToolTip(loop, T(looping ? "구간 반복 끄기 (L)" : "구간 반복 (L) · 구간이 없으면 현재 위치 앞뒤 2초를 반복해요"));
         if (looping)
         {
-            loop.Background = Ui.Brush("AfterTakeSelectedBrush");
-            loop.BorderBrush = Ui.Brush("AfterTakeInkBrush");
+            loop.Background = Ui.Brush("AfterTakeWaveFillBrush");
+            loop.BorderBrush = Ui.Brush("AfterTakeWaveEdgeBrush");
         }
 
         string[] speeds = ["0.25×", "0.5×", "0.75×", "1×"];
@@ -79,7 +90,18 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(speed, T("재생 속도") + " " + speeds[_speedIndex]);
         ToolTipService.SetToolTip(speed, T("재생 속도") + " ([ ])");
 
-        var tools = Row(6, home, _playButton, readout, range, meters, loop, speed);
+        // Recessed LCD transport capsule (Hybrid v3, Option C).
+        var lcd = new Border
+        {
+            Background = Ui.Brush("AfterTakeLcdBrush"),
+            BorderBrush = Ui.Brush("AfterTakeLcdEdgeBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(6, 3, 6, 3),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = Row(6, home, _playButton, readout, range, meters, loop, speed),
+        };
+        var tools = Row(6, lcd);
         if (audio?["hearing_removed"]?.GetValue<bool>() == true)
             tools.Children.Add(EndButton(T("차이 듣기"), () => _core.ToggleRemoved()));
         if (_state?["band_solo"]?.GetValue<bool>() == true)
@@ -92,30 +114,25 @@ public sealed partial class MainWindow
 
         var undo = SymbolButton("\uE7A7", T("되돌리기"), () => _ = Safe(() => ChangeSong(() => _core.Undo())), "Ctrl+Z");
         undo.IsEnabled = _state?["undo"]?["can_undo"]?.GetValue<bool>() == true;
-        var feedback = FeedbackTopBarButton(compact: true);
-        var settings = SettingsGearButton();
         _saveButton = SaveButton();
-        var ai = AiButton();
-        var actions = Row(6, ai, undo, feedback, settings, OverflowButton(song: true), _saveButton);
+        // AI · 문의 · 설정 moved onto the left 64px WorkbenchRail.
+        var actions = Row(6, undo, OverflowButton(song: true), _saveButton);
 
-        var bar = Across(10, (back, 0), (title, -1), (tools, 0), (actions, 0));
-        // In this order: first what says something twice or has a key of its own.
+        var bar = Across(10, (back, 0), (titleBlock, -1), (tools, 0), (actions, 0));
         Action<bool>[] steps =
         [
             away => range.Visibility = Seen(!away),
             away => meters.Visibility = Seen(!away),
             away => loopWord.Visibility = Seen(!away),
-            away => title.Visibility = Seen(!away),
-            away => { _aiCompact = away; ShowAiWord(); },
+            away => titleBlock.Visibility = Seen(!away),
             away => zoom.Visibility = Seen(!away),
-            away => { feedback.Visibility = Seen(!away); UpdateFeedbackTip(); },
             away => backWord.Visibility = Seen(!away),
             away => _saveButton.Content = T(away ? "topbar.save.short" : "고친 곡 저장…"),
             away => speed.Visibility = Seen(!away),
         ];
         double Needed()
         {
-            double width = title.Visibility == Visibility.Visible ? 3 * bar.ColumnSpacing + 90 : 3 * bar.ColumnSpacing;
+            double width = titleBlock.Visibility == Visibility.Visible ? 3 * bar.ColumnSpacing + 90 : 3 * bar.ColumnSpacing;
             foreach (FrameworkElement part in new FrameworkElement[] { back, tools, actions })
             {
                 part.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -232,42 +249,7 @@ public sealed partial class MainWindow
         return save;
     }
 
-    // MARK: the bar over the timeline
-
-    private FrameworkElement BuildStageControls()
-    {
-        var detail = OutlineButton(T("정밀 보기"), () => _ = Safe(ToggleDetailStageAsync));
-        if (_detailStage)
-        {
-            detail.Background = Ui.Brush("AfterTakeSelectedBrush");
-            detail.BorderBrush = Ui.Brush("AfterTakeInkBrush");
-            detail.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-        }
-        AutomationProperties.SetAutomationId(detail, "DetailToggle");
-        ToolTipService.SetToolTip(detail, "Ctrl+0");
-
-        bool hasStems = _state?["stems"]?["has_stems"]?.GetValue<bool>() == true;
-        int stemCount = _state?["stems"]?["part_count"]?.GetValue<int>() ?? 0;
-        string stemsLabel = hasStems && stemCount > 0 ? T("스템 %lld", stemCount) : T("스템 분리");
-
-        var flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
-        flyout.Opening += (_, _) => flyout.Content = BuildStemsQuickContent(flyout);
-        _stemsButton = MenuButton(stemsLabel, flyout);
-        if (hasStems && stemCount > 0)
-        {
-            _stemsButton.Background = Ui.Brush("AfterTakeSelectedBrush");
-            _stemsButton.BorderBrush = Ui.Brush("AfterTakeInkBrush");
-            _stemsButton.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-        }
-        AutomationProperties.SetAutomationId(_stemsButton, "StemsButton");
-        var leftRow = Row(6, detail, _stemsButton);
-        if (!_detailStage) return StudioBar(Horizontal(leftRow), 46);
-
-        var rightRow = Row(6, _timeline.BuildScroll());
-        var rightScroller = Horizontal(rightRow);
-        rightScroller.HorizontalAlignment = HorizontalAlignment.Right;
-        return StudioBar(Across(8, (leftRow, 0), (rightScroller, -1)), 46);
-    }
+    // MARK: stems quick popover
 
     private Button? _stemsButton;
 

@@ -73,11 +73,30 @@ pub struct TimelineLayout {
     /// The song has section names / lyrics: without them 구간 / 가사 take no room.
     pub has_sections: bool,
     pub has_lyrics: bool,
+    /// Optional user-dragged lane heights (Hybrid v3); `None` keeps the exact default layout formula.
+    pub overview_override: Option<f64>,
+    pub wave_override: Option<f64>,
+    pub spectro_override: Option<f64>,
+    pub stem_row_override: Option<f64>,
 }
 
 impl TimelineLayout {
     pub const GUTTER_PLAIN: f64 = 196.0;
     pub const GUTTER_STEMS: f64 = 196.0;
+    // Resizable axis clamp bounds (separate from the 16 shared default layout constants).
+    pub const GUTTER_MIN: f64 = 124.0;
+    pub const GUTTER_MAX: f64 = 280.0;
+    pub const INSPECTOR_MIN: f64 = 300.0;
+    pub const INSPECTOR_MAX: f64 = 460.0;
+    pub const INSPECTOR_DEFAULT: f64 = 364.0;
+    pub const OVERVIEW_DRAG_MIN: f64 = 48.0;
+    pub const OVERVIEW_DRAG_MAX: f64 = 220.0;
+    pub const WAVE_DRAG_MIN: f64 = 64.0;
+    pub const WAVE_DRAG_MAX: f64 = 300.0;
+    pub const SPECTRO_DRAG_MIN: f64 = 90.0;
+    pub const SPECTRO_DRAG_MAX: f64 = 380.0;
+    pub const STEM_ROW_DRAG_MIN: f64 = 26.0;
+    pub const STEM_ROW_DRAG_MAX: f64 = 84.0;
     /// A group's header row.
     pub const GROUP_HEADER: f64 = 28.0;
     pub const STEM_HEADER: f64 = Self::GROUP_HEADER;
@@ -121,6 +140,10 @@ impl TimelineLayout {
             stems_folded: false,
             has_sections: true,
             has_lyrics: true,
+            overview_override: None,
+            wave_override: None,
+            spectro_override: None,
+            stem_row_override: None,
         }
     }
 
@@ -131,6 +154,10 @@ impl TimelineLayout {
     pub fn overview_height(&self) -> f64 {
         if !self.detail_open {
             return self.bounds.height;
+        }
+        if let Some(o) = self.overview_override.filter(|v| v.is_finite()) {
+            let max_fit = Self::OVERVIEW_DRAG_MIN.max(self.bounds.height - Self::DETAIL_MIN_ROOM);
+            return o.clamp(Self::OVERVIEW_DRAG_MIN, Self::OVERVIEW_DRAG_MAX.min(max_fit));
         }
         Self::OVERVIEW_MIN.max(Self::OVERVIEW_IDEAL.min(self.bounds.height - Self::DETAIL_MIN_ROOM))
     }
@@ -214,6 +241,9 @@ impl TimelineLayout {
     /// 악기별 소리: one thin row per part (thinner when there are many), at least 26 points so the solo / mute
     /// buttons stay easy to hit.
     pub fn stem_row(&self) -> f64 {
+        if let Some(o) = self.stem_row_override.filter(|v| v.is_finite()) {
+            return o.clamp(Self::STEM_ROW_DRAG_MIN, Self::STEM_ROW_DRAG_MAX);
+        }
         if self.stem_count <= 2 {
             48.0
         } else if self.stem_count <= 4 {
@@ -273,6 +303,9 @@ impl TimelineLayout {
             return 0.0;
         }
         if self.show_spectrum {
+            if let Some(o) = self.spectro_override.filter(|v| v.is_finite()) {
+                return o.clamp(Self::SPECTRO_DRAG_MIN, Self::SPECTRO_DRAG_MAX);
+            }
             if self.paired_spectrum {
                 Self::SPECTRO_PAIR_MIN
             } else {
@@ -286,6 +319,9 @@ impl TimelineLayout {
     fn wave_base(&self) -> Rect {
         if !self.detail_open {
             return Rect::ZERO;
+        }
+        if let Some(o) = self.wave_override.filter(|v| v.is_finite()) {
+            return self.row(self.lyrics_base().max_y(), o.clamp(Self::WAVE_DRAG_MIN, Self::WAVE_DRAG_MAX));
         }
         let ideal = if self.show_spectrum { Self::WAVE_WITH_SPECTRUM } else { Self::WAVE_MAX };
         // at an open marker they follow the spectrogram
@@ -327,6 +363,9 @@ impl TimelineLayout {
             return Rect::ZERO;
         }
         let y = self.spectro_top();
+        if let Some(o) = self.spectro_override.filter(|v| v.is_finite()) {
+            return self.row(y, o.clamp(Self::SPECTRO_DRAG_MIN, Self::SPECTRO_DRAG_MAX));
+        }
         let need = if self.paired_spectrum { Self::SPECTRO_PAIR_MIN } else { Self::SPECTRO_MIN };
         // open at a marker, it leaves a strip at the bottom so the lanes under it are seen to be there; when
         // those are only folded header rows, room for the rows themselves, so they are in view without scrolling

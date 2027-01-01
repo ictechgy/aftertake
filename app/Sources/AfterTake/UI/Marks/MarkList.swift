@@ -14,15 +14,18 @@ struct MarkList: View {
         self.picked = picked
     }
 
-    private static let rowHeight: CGFloat = 38
+    private static let rowHeight: CGFloat = 62
+    private static let cardGap: CGFloat = 8
 
     static func height(_ model: AppModel) -> CGFloat {
-        8 + CGFloat(model.marks.count) * rowHeight
+        let count = model.marks.count
+        guard count > 0 else { return 16 }
+        return 16 + CGFloat(count) * rowHeight + CGFloat(max(0, count - 1)) * cardGap
     }
 
     var body: some View {
         let nextChooseID = model.nextToChoose(after: nil)?.id
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: Self.cardGap) {
             ForEach(Array(model.marks.enumerated()), id: \.element.id) { idx, m in
                 MarkRow(
                     model: model,
@@ -35,12 +38,12 @@ struct MarkList: View {
                     model.openMarkToListen(m.id)
                     picked?()
                 }
-                .frame(height: Self.rowHeight)
                 .id("row-" + m.id)
                 .accessibilityFocused($rowFocus, equals: m.id)
             }
         }
-        .padding(.vertical, 6)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 }
 
@@ -127,7 +130,7 @@ struct AITag: View {
     }
 }
 
-/// One line of the marker list: the flag, the marker's name, and where it is.
+/// Airy 2-line elevated marker card (Hybrid v3, Option A).
 struct MarkRow: View {
     @ObservedObject var model: AppModel
     let mark: Mark
@@ -139,6 +142,19 @@ struct MarkRow: View {
     @State private var hover = false
     @State private var trashHover = false
 
+    private var metaLine: String {
+        var parts: [String] = [Fmt.cs(mark.start)]
+        if !mark.isPoint {
+            parts.append(Fmt.seconds(mark.end - mark.start))
+        } else {
+            parts.append(String(localized: "점"))
+        }
+        if let anchor = mark.anchor, !anchor.text.isEmpty {
+            parts.append("“\(anchor.text)”")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
         let state = model.state(of: mark)
         let done = model.isFinished(mark)
@@ -146,15 +162,12 @@ struct MarkRow: View {
         let hollow: Bool = { if case .fixes = state { return false }; return true }()
         let selecting = model.isSelectingMarks
         let isChecked = selecting && model.selectedMarkIDsForDeletion.contains(mark.id)
-        let rowBG: Color = isChecked
-            ? Color(Theme.selected)
-            : selected
-                ? Color(Theme.selected)
-                : isNextToChoose
-                    ? Color(Theme.markTone).opacity(0.08)
-                    : isRecentlyClosed
-                        ? Color(Theme.selected).opacity(0.55)
-                        : Color(Theme.ink).opacity(hover ? 0.05 : 0)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let cardFill = Color(selected || isChecked ? Theme.selected : Theme.cardBg)
+        let cardBorder: Color = isNextToChoose && !selected && !isChecked
+            ? Color(Theme.markTone).opacity(0.45)
+            : Color(hover || selected || isChecked ? Theme.edge : Theme.cardEdge)
+
         HStack(spacing: 0) {
             Button {
                 if selecting {
@@ -164,49 +177,47 @@ struct MarkRow: View {
                     open()
                 }
             } label: {
-                HStack(spacing: 9) {
-                    if selecting {
-                        let box = RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                        ZStack {
-                            box.fill(Color(isChecked ? Theme.ink : Theme.lane))
-                            if isChecked {
-                                CheckGlyph()
-                                    .stroke(Color(Theme.primaryInk), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
-                                    .frame(width: 9, height: 9)
-                            } else {
-                                box.strokeBorder(Color(Theme.edge), lineWidth: 1.2)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        if selecting {
+                            let box = RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                            ZStack {
+                                box.fill(Color(isChecked ? Theme.ink : Theme.lane))
+                                if isChecked {
+                                    CheckGlyph()
+                                        .stroke(Color(Theme.primaryInk), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                                        .frame(width: 9, height: 9)
+                                } else {
+                                    box.strokeBorder(Color(Theme.edge), lineWidth: 1.2)
+                                }
                             }
+                            .frame(width: 16, height: 16)
+                            .accessibilityHidden(true)
                         }
-                        .frame(width: 16, height: 16)
-                        .accessibilityHidden(true)
+                        NumberPin(number: number, done: done, hollow: hollow)
+                        Text(memo ?? model.describe(mark))
+                            .font(.system(size: 13.5, weight: isNextToChoose || !done ? .semibold : .medium))
+                            .foregroundStyle(Color(done && !selected && !isChecked ? Theme.soft : Theme.ink))
+                            .lineLimit(1).truncationMode(.tail)
+                        if mark.source == "ai" { AITag(size: 10.5) }
+                        Spacer(minLength: 4)
+                        statusPill(state)
                     }
-                    NumberPin(number: number, done: done, hollow: hollow)
-                    Text(memo ?? model.describe(mark))
-                        .font(.system(size: 13.5, weight: isNextToChoose ? .semibold : .medium))
-                        .foregroundStyle(Color(done && !selected && !isChecked ? Theme.sub : Theme.ink))
-                        .lineLimit(1).truncationMode(.tail)
-                    if mark.source == "ai" { AITag(size: 11) }
-                    Spacer(minLength: 6)
-                    Text(verbatim: Fmt.cs(mark.start)).font(Theme.digits(12)).foregroundStyle(Color(Theme.sub))
-                        .lineLimit(1).fixedSize()
-                    Group {
-                        if case .fixes = state {
-                            Text("수정본 \(model.shownCandidates(for: mark.id).count)개").font(Theme.digits(12, weight: .medium))
-                                .foregroundStyle(Color(Theme.ink))
-                        } else if case .chosenMissing = state {
-                            Text("지워짐").font(.system(size: 12, weight: .medium)).foregroundStyle(Color(Theme.accentText))
-                        } else if case .chosen = state {
-                            Text("선택됨").font(.system(size: 12, weight: .medium)).foregroundStyle(Color(Theme.heardText))
-                        } else if case .keptOriginal = state {
-                            Text("원본 유지").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
-                        }
+
+                    HStack(spacing: 6) {
+                        Text(verbatim: metaLine)
+                            .font(Theme.digits(12))
+                            .foregroundStyle(Color(Theme.sub))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
                     }
-                    .lineLimit(1).minimumScaleFactor(0.85)
-                    .frame(width: selecting ? 74 : 64, alignment: .trailing)
+                    .padding(.leading, selecting ? 51 : 27)
                 }
-                .padding(.leading, 16)
-                .padding(.trailing, selecting ? 16 : 4)
-                .frame(maxHeight: .infinity)
+                .padding(.leading, 13)
+                .padding(.trailing, selecting ? 13 : 4)
+                .padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -229,12 +240,16 @@ struct MarkRow: View {
                 .buttonStyle(.plain)
                 .opacity(hover || trashHover ? 1 : 0)
                 .onHover { trashHover = $0 }
-                .padding(.trailing, 10)
+                .padding(.trailing, 8)
                 .help(String(localized: "마커 삭제…"))
                 .accessibilityLabel(String(localized: "마커 \(number) 삭제"))
             }
         }
-        .background(rowBG)
+        .background(
+            shape.fill(cardFill)
+                .shadow(color: Color(Theme.shadow), radius: isRecentlyClosed ? 4 : 2.5, x: 0, y: 1)
+        )
+        .overlay(shape.strokeBorder(cardBorder, lineWidth: 1))
         .onHover { hover = $0 }
         .contextMenu {
             if !selecting {
@@ -260,6 +275,57 @@ struct MarkRow: View {
                         model.requestDeleteMarks(model.selectedMarkIDsForDeletion)
                     }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func statusPill(_ state: AppModel.MarkState) -> some View {
+        switch state {
+        case .fixes:
+            Text("수정본 \(model.shownCandidates(for: mark.id).count)개")
+                .font(Theme.digits(11.5, weight: .semibold))
+                .foregroundStyle(Color(Theme.markTone))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color(Theme.markSoft)))
+                .fixedSize()
+        case .chosenMissing:
+            Text("지워짐")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color(Theme.accentText))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color(Theme.accent).opacity(0.12)))
+                .fixedSize()
+        case .chosen:
+            HStack(spacing: 3) {
+                CheckGlyph().stroke(Color(Theme.positive), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                    .frame(width: 8, height: 8)
+                Text("선택됨")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.positive))
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color(Theme.positiveSoft)))
+            .fixedSize()
+        case .keptOriginal:
+            Text("원본 유지")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Color(Theme.sub))
+                .fixedSize()
+        default:
+            if mark.requested != nil {
+                Text("요청됨")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.waveNow))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color(Theme.waveFill)))
+                    .fixedSize()
+            } else {
+                EmptyView()
             }
         }
     }

@@ -294,29 +294,34 @@ private struct StemsBackBar: View {
     }
 }
 
-/// Permanent 34pt 3-tab bar at the top of the right panel: `마커 N · 곡 점검 · 완성본 · ?`.
+/// Recessed pill segmented tab bar at the top of the right panel (Hybrid v3, Option A):
+/// `마커 N | 곡 점검 | 완성본` + quiet `?` button.
 private struct PaneToolStrip: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        HStack(spacing: 12) {
-            markersTab
-            toolButton(.checkup)
-            toolButton(.master)
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                markersTab
+                toolButton(.checkup)
+                toolButton(.master)
+            }
+            .padding(3)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(Theme.well)))
             Spacer(minLength: 4)
             Button { model.replayOnboarding() } label: {
                 Image(systemName: "questionmark.circle")
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(Color(Theme.sub))
-                    .frame(width: 24, height: 28)
+                    .frame(width: 26, height: 28)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(String(localized: "사용법"))
             .accessibilityLabel(String(localized: "사용법"))
         }
-        .padding(.horizontal, 16)
-        .frame(height: 34)
+        .padding(.horizontal, 14)
+        .frame(height: 46)
         .background(Color(Theme.panel))
     }
 
@@ -325,20 +330,21 @@ private struct PaneToolStrip: View {
         let count = model.marks.count
         let label = count > 0 ? String(localized: "마커 \(count)") : String(localized: "마커")
         return Button { model.closeTool() } label: {
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                Text(label)
-                    .font(.system(size: 13, weight: active ? .semibold : .medium))
-                    .foregroundStyle(Color(active ? Theme.ink : Theme.sub))
-                    .lineLimit(1)
-                    .fixedSize()
-                Spacer(minLength: 0)
-                Rectangle()
-                    .fill(active ? Color(Theme.ink) : Color.clear)
-                    .frame(height: 2)
-            }
-            .frame(height: 34)
-            .contentShape(Rectangle())
+            Text(label)
+                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(Color(active ? Theme.ink : Theme.sub))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background {
+                    if active {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color(Theme.segOn))
+                            .shadow(color: Color(Theme.shadow), radius: 2, x: 0, y: 1)
+                    }
+                }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -349,29 +355,30 @@ private struct PaneToolStrip: View {
         let active = model.activePanePage == p
         let s = Self.status(p, model)
         return Button { model.showTool(p) } label: {
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                HStack(spacing: 4) {
-                    Text(p.stripTitle)
-                        .font(.system(size: 13, weight: active ? .semibold : .medium))
-                        .foregroundStyle(Color(active ? Theme.ink : Theme.sub))
-                        .lineLimit(1)
-                        .fixedSize()
-                    if s.busy {
-                        ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 10, height: 10)
-                    } else if s.dot {
-                        Circle()
-                            .fill(Color(s.calls ? Theme.accentText : Theme.markTone))
-                            .frame(width: 5, height: 5)
-                            .accessibilityHidden(true)
-                    }
+            HStack(spacing: 4) {
+                Text(p.stripTitle)
+                    .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                    .foregroundStyle(Color(active ? Theme.ink : Theme.sub))
+                    .lineLimit(1)
+                    .fixedSize()
+                if s.busy {
+                    ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 10, height: 10)
+                } else if s.dot {
+                    Circle()
+                        .fill(Color(s.calls ? Theme.accentText : Theme.markTone))
+                        .frame(width: 5, height: 5)
+                        .accessibilityHidden(true)
                 }
-                Spacer(minLength: 0)
-                Rectangle()
-                    .fill(active ? Color(Theme.ink) : Color.clear)
-                    .frame(height: 2)
             }
-            .frame(height: 34)
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background {
+                if active {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color(Theme.segOn))
+                        .shadow(color: Color(Theme.shadow), radius: 2, x: 0, y: 1)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

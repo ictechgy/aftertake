@@ -1596,3 +1596,38 @@ Codex 19차·20차와 Grok이 같이 말한 것: 전환 구조, 열자마자 훑
 - 남은 것:
   - 앱을 끌 때 beat.json 저장이 실패하면 그 편집은 남지 않는다. 앱 전체의 저장과 같다.
   - 리뷰 뒤 고친 것은 다시 리뷰받지 않았다.
+
+## 워크벤치 디자인 사양 (v3 하이브리드, 2027-01-01)
+
+평면 단색(`#FFFFFF`/`#1C1C1E` 4중 동일 표면)과 상단 바·우측 패널 과밀을 해소하기 위해 확정된 곡 편집 워크벤치 사양이다. 시안 C(프레임·상단 바·좌측 레일)와 시안 A(우측 인스펙터 카드), 시간축 고정 6축 리사이즈를 결합한다.
+
+### 1. 3단 톤 표면 팔레트 (Light / Dark)
+
+- **Shell & Chrome (Option C):** `canvas` `#ECEEF2 / #17181C`, `surface` `#E6E9EF / #1D1F24`, `railBg` `#E8EBF0 / #1B1D22`, `lcd` `#DFE3EB / #131418`, `lcdEdge` `#CBD0DB / #2C2F38`.
+- **Recessed Audio Bay:** `lane` `#FFFFFF / #101114`, `gutterBg` `#F8F9FB / #17181D`, `hairline` `#DDE0E7 / #292C35`, `line2` `#EBEEF3 / #1F2128`.
+- **Elevated Inspector (Option A):** `panel` `#F5F6F9 / #1C1E23`, `cardBg` `#FFFFFF / #24262D`, `cardEdge` `#E2E5EC / #323640`, `well` `#E5E8EE / #262930`, `segOn` `#FFFFFF / #393D47`, `shadow` `rgba(16,24,40,0.06) / rgba(0,0,0,0.28)`.
+- **Semantic Accents (3색 절제):** 소리/선택/활성 `waveNow` `#3B63C8 / #80A0F4`, 대기 마커/경고 `markTone` `#D45249 / #FF7C72`, 주 실행 버튼 `ink` `#171A21 / #F1F3F7` (보조 상태: `positive` `#1A7A4E / #58C993`, `caution` `#96570C / #F0AB58`).
+- `app/Sources/AfterTake/UI/Theme.swift`가 단일 진실이며, `ios/Sources/AfterTakeiOS/UI/StudioTheme.swift`와 `windows/WinUI/Themes/ThemeResources.xaml`(`scripts/export-winui-theme.py`)이 항상 1:1 일치한다.
+
+### 2. 3컬럼 워크벤치 구조
+
+- **상단 바 (54pt–56pt, Option C):** 왼쪽 `곡 목록` + 2줄 곡 제목/포맷(`48 kHz · 24-bit · 길이`), 중앙 리세스드 LCD 캡슐(처음·재생·반복·시계/구간·L/R 미터·속도), 오른쪽 활성 단축 칩·`원본 | 수정본`·되돌리기·`⋯`(레이아웃 크기 초기화 포함)·`고친 곡 저장…`.
+- **좌측 모드/레이어 레일 (64pt, Option C):** 우측 탭과 중복되지 않게 역할 분리. 상단은 **타임라인 레이어 토글**(`정밀`, `스펙트럼`, `스템`, `가사`), 하단은 **앱 유틸리티**(`AI`, `문의`, `설정`).
+- **중앙 오디오 베이:** 모든 레인이 동일한 좌측 거터(`gutter`)와 단일 수직 플레이헤드를 공유해 시간축 정렬 오차 `0px`를 유지한다. 가사 칩은 다음 구절 시작점 기준 `maxWidth` 클램프로 겹침을 방지한다.
+- **우측 인스펙터 (Option A, 기본 364pt):** 상단 단일 세그먼트 탭(`마커 N` · `곡 점검` · `완성본`), 여유로운 2줄 엘레베이티드 마커 카드(`cardBg` + `cardEdge` + 미세 그림자), 호버 시 삭제 아이콘, 하단 고정 결정 바.
+
+### 3. 6축 실시간 리사이즈 및 영속성 계약
+
+Swift(`TimelineView.swift`), Rust(`windows/core/src/layout.rs`), C#(`windows/WinUI/Core/TimelineLayout.cs`)의 기본 레이아웃 상수 16개는 그대로 유지하고, 선택적 override 속성으로만 동적 크기를 적용한다.
+
+| 축 | 범위 (pt/px) | 기본값 | 조작 및 초기화 |
+|---|---|---|---|
+| 좌측 거터 폭 (`gutter`) | `124–280` | `196` | 세로 경계선 드래그 · 더블클릭 초기화 |
+| 우측 패널 폭 (`inspector`) | `300–460` | `364` | 인스펙터 좌측 경계선 드래그 · 더블클릭 초기화 |
+| 곡 전체 높이 (`overview`) | `48–220` | `120` (상한: 창 높이−`detailMinRoom`) | 하단 경계선 드래그 · 더블클릭 초기화 |
+| 파형 높이 (`wave`) | `64–300` | `136` / `260` | 하단 경계선 드래그 · 더블클릭 초기화 |
+| 스펙트로그램 높이 (`spectro`) | `90–380` | `140` / 가용 높이 | 하단 경계선 드래그 · 더블클릭 초기화 |
+| 스템 행 높이 (`stemRow`) | `26–84` | `48` / `36` / `26` | 스템 행 하단 경계선 드래그 · 더블클릭 초기화 |
+
+- Mac은 `UserDefaults`(테스트/디버그 실행 제외), Windows는 `preferences.json`(`AppPreferences.cs`)에 저장한다. `⋯ → 레이아웃 크기 초기화`로 6개 축을 일괄 복원한다.
+

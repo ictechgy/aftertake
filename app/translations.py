@@ -886,7 +886,7 @@ T: dict[str, tuple[str, str, str]] = {
     '건반 음색': ('Keys sound', 'キーボード音色', '键盘音色'),
     '건반 음색 바꾸기': ('Change keys sound', 'キーボード音色を変更', '更换键盘音色'),
     '그랜드 피아노': ('Grand Piano', 'グランドピアノ', '三角钢琴'),
-    '기타 음원': ('Other', 'その他', '其他'),
+    '그 밖': ('Other', 'その他', '其他'),
     '다이내믹 (2-pass EBU R128)': ('Dynamic (2-pass EBU R128)', 'ダイナミック (2-pass EBU R128)', '动态响度 (2-pass EBU R128)'),
     '다이내믹으로 맞추지 못해 음량 맞춤(리미터 없음)으로 만들었어요.': ('Dynamic loudnorm could not meet limits; fell back to plain gain (no limiter).', 'ダイナミック正規化で条件を満たせなかったため、音量調整（リミッターなし）で書き出しました。', '动态响度标准化未能满足条件，已改用纯增益调整（无限制器）。'),
     '동의하고 나누기': ('Acknowledge & Split', '確認して分離する', '确认并开始分离'),
@@ -3567,4 +3567,47 @@ T: dict[str, tuple[str, str, str]] = {
         'Thank you for using AfterTake — your feedback helped shape this update.',
         'AfterTake をご利用いただきありがとうございます。皆さまのご意見のおかげで、今回のアップデートをお届けできました。',
         '感谢使用 AfterTake，正因为有您的反馈，我们才能完成本次更新。'),
+    'AI': ('AI', 'AI', 'AI'),
+    '정밀': ('Detail', '詳細', '详细'),
+    '스펙트럼': ('Spectrum', 'スペクトル', '频谱'),
+    '문의': ('Feedback', '問合せ', '反馈'),
+    '점': ('Point', 'ポイント', '点'),
+    '요청됨': ('Requested', '依頼済み', '已请求'),
+    '가사 레인 표시': ('Show lyrics lane', '歌詞レーンを表示', '显示歌词轨道'),
+    '가사 레인 숨기기': ('Hide lyrics lane', '歌詞レーンを隠す', '隐藏歌词轨道'),
+    '불러온 가사가 없어요': ('No lyrics loaded', '読み込んだ歌詞がありません', '尚未加载歌词'),
+    '스펙트로그램 레인 표시 (⌘2)': (
+        'Show spectrogram lane (⌘2)',
+        'スペクトログラムレーンを表示 (⌘2)',
+        '显示频谱图轨道 (⌘2)'),
+    '스펙트로그램 레인 숨기기 (⌘2)': (
+        'Hide spectrogram lane (⌘2)',
+        'スペクトログラムレーンを隠す (⌘2)',
+        '隐藏频谱图轨道 (⌘2)'),
+    '레이아웃 크기 초기화': ('Reset Layout Sizes', 'レイアウトサイズをリセット', '重置布局大小'),
+    '우측 패널 너비 조절선': ('Right panel width divider', '右パネル幅の境界線', '右侧面板宽度分隔线'),
+    '드래그해 좌측 거터 너비 조절 · 더블클릭 초기화': (
+        'Drag to resize left gutter width · Double-click to reset',
+        'ドラッグで左ガターの幅を調整 · ダブルクリックでリセット',
+        '拖动以调整左侧标题栏宽度 · 双击重置'),
+    '드래그해 우측 패널 너비 조절 · 더블클릭 초기화': (
+        'Drag to resize right panel width · Double-click to reset',
+        'ドラッグで右パネルの幅を調整 · ダブルクリックでリセット',
+        '拖动以调整右侧面板宽度 · 双击重置'),
+    '드래그해 곡 전체 높이 조절 · 더블클릭 초기화': (
+        'Drag to resize whole-song height · Double-click to reset',
+        'ドラッグで曲全体の高さを調整 · ダブルクリックでリセット',
+        '拖动以调整整首歌曲高度 · 双击重置'),
+    '드래그해 파형 높이 조절 · 더블클릭 초기화': (
+        'Drag to resize waveform height · Double-click to reset',
+        'ドラッグで波形の高さを調整 · ダブルクリックでリセット',
+        '拖动以调整波形高度 · 双击重置'),
+    '드래그해 스펙트로그램 높이 조절 · 더블클릭 초기화': (
+        'Drag to resize spectrogram height · Double-click to reset',
+        'ドラッグでスペクトログラムの高さを調整 · ダブルクリックでリセット',
+        '拖动以调整频谱图高度 · 双击重置'),
+    '드래그해 스템 행 높이 조절 · 더블클릭 초기화': (
+        'Drag to resize stem row height · Double-click to reset',
+        'ドラッグでステム行の高さを調整 · ダブルクリックでリセット',
+        '拖动以调整分轨行高度 · 双击重置'),
 }

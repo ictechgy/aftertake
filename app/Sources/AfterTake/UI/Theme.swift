@@ -26,126 +26,140 @@ enum Theme {
 
     // MARK: surfaces
 
-    /// The window: warm alabaster paper / obsidian graphite.
-    static let canvas = dyn(0xFFFFFF, 0x1C1C1E)
-    /// Cards, bars, sheets' panels: pure paper / carbon.
-    static let surface = dyn(0xFFFFFF, 0x1C1C1E)
+    /// The window shell: cool stone / studio graphite (Hybrid v3, 2027-01-01).
+    static let canvas = dyn(0xECEEF2, 0x17181C)
+    /// Bars and top chrome: a subtle step cooler than the window shell.
+    static let surface = dyn(0xE6E9EF, 0x1D1F24)
+    /// Left workbench rail hosting timeline layer toggles and app utilities.
+    static let railBg = dyn(0xE8EBF0, 0x1B1D22)
+    /// Recessed track-header gutter beside the audio lanes.
+    static let gutterBg = dyn(0xF8F9FB, 0x17181D)
+    /// Recessed transport LCD readout capsule.
+    static let lcd = dyn(0xDFE3EB, 0x131418)
+    /// Crisp contour framing the recessed transport LCD capsule.
+    static let lcdEdge = dyn(0xCBD0DB, 0x2C2F38)
+    /// Elevated card surface sitting on the tinted inspector or canvas.
+    static let cardBg = dyn(0xFFFFFF, 0x24262D)
+    /// Subtle hairline border framing elevated cards.
+    static let cardEdge = dyn(0xE2E5EC, 0x323640)
     /// What sits on a card and can be pressed or is selected: a key, a segmented control's cell, a popover.
-    static let elevated = dyn(0xFFFFFF, 0x2C2C2E)
+    static let elevated = dyn(0xFFFFFF, 0x24262D)
     /// The lower half of a key's face (its top is `elevated`): the slight fall-off that makes it read as raised.
-    static let elevatedLow = dyn(0xFFFFFF, 0x2C2C2E)
+    static let elevatedLow = dyn(0xFAFBFD, 0x21232A)
     /// Recessed: a segmented control's groove, a text field, a fader slot, a meter's bed.
-    static let well = dyn(0xF6F6F8, 0x2C2C2E)
+    static let well = dyn(0xE5E8EE, 0x262930)
     /// A fader's rail and an empty meter: darker than a panel in both looks (`well` is white on a light panel,
     /// where a rail drawn in it disappears).
-    static let rail = dyn(0xD1D1D6, 0x48484A)
+    static let rail = dyn(0xC7CCD6, 0x484C59)
     /// Separators and a card's edge. Never a button's edge on its own.
-    static let hairline = dyn(0xEBEBEE, 0x38383A)
+    static let hairline = dyn(0xDDE0E7, 0x292C35)
     /// The lit top edge of a raised surface (dark: a luminous hairline; light: the paper's own highlight).
-    static let glowEdge = dyn(0xFFFFFF, 0, 0xFFFFFF, 0)
+    static let glowEdge = dyn(0xFFFFFF, 0.72, 0xFFFFFF, 0.05)
     /// A key's edge: stronger than a hairline, so with its shadow a raised surface says "press me" in both themes
     /// (2026-11-22, "뭐가 버튼이고 뭐가 뭔지 하나도 모르겠음": still true, now said by depth instead of a grey box).
-    static let edge = dyn(0xD1D1D6, 0x48484A)
+    static let edge = dyn(0xC7CCD6, 0x3D414E)
     /// The shadow under a card or a key (light: a micro-shadow; dark: a contact shadow on graphite).
-    static let shadow = dyn(0x000000, 0, 0x000000, 0)
+    static let shadow = dyn(0x101828, 0.06, 0x000000, 0.28)
     /// The dark groove line inside a well's top edge.
-    static let wellShade = dyn(0xEBEBEE, 0x38383A)
+    static let wellShade = dyn(0xD7DBE3, 0x2E313B)
     /// A notice that floats over the window (toast, the one-time bubbles, "마커 3 삭제됨"): dark in both themes.
     static let hud = dyn(0x1C1C1E, 0.95, 0x3A3A3C, 0.97)
     static let hudInk = dyn(0xF4F5F8, 0xF4F5F8)
 
     // MARK: the workbench's own surfaces
 
-    /// A lane's body, where a waveform, a clip or a spectrogram is drawn; also a card on the side panel.
-    static let lane = dyn(0xFFFFFF, 0x1C1C1E)
-    /// The side panel (the marker list and the open marker).
-    static let panel = dyn(0xFFFFFF, 0x1C1C1E)
+    /// Recessed audio bay where waveforms, clips, and spectrograms are drawn.
+    static let lane = dyn(0xFFFFFF, 0x101114)
+    /// The side panel (the marker list and the open marker), tinted a step apart from the audio bay.
+    static let panel = dyn(0xF5F6F9, 0x1C1E23)
     /// The quieter line between two lanes or two rows (`hairline` frames a bar, a header, a field).
-    static let line2 = dyn(0xF0F0F3, 0x2F2F31)
+    static let line2 = dyn(0xEBEEF3, 0x1F2128)
     /// A button's face: flat, no edge. The primary button is ink instead.
-    static let button = dyn(0xF0F0F3, 0x2C2C2E)
+    static let button = dyn(0xEEF0F4, 0x272A32)
     /// The selected row, the selected cell of a segmented control.
-    static let selected = dyn(0xF0F0F3, 0x2C2C2E)
+    static let selected = dyn(0xE9EFFD, 0x232B40)
     /// Text a step under body text: a lyric not being sung, a section name.
-    static let soft = dyn(0x48484A, 0xC7C7CC)
+    static let soft = dyn(0x3C424F, 0xC7C7CC)
 
     // MARK: the old names (natural-plain, 2026-11-13), kept so every caller reads the new surfaces
 
     static let bg = canvas
     static let line = hairline
     /// The selected cell of a segmented control
-    static let segOn = dyn(0xFFFFFF, 0x48484A)
+    static let segOn = dyn(0xFFFFFF, 0x393D47)
     static let groove = well
 
     // MARK: ink
 
-    static let ink = dyn(0x1C1C1E, 0xF2F2F7)         // body text, primary button
+    static let ink = dyn(0x171A21, 0xF1F3F7)         // body text, primary button
     /// What is written on the ink primary button.
-    static let primaryInk = dyn(0xFFFFFF, 0x1C1C1E)
-    /// Secondary text, lane names: 5.9:1 on the light canvas, 7:1 on the dark one. Captions and statuses are
-    /// legible and never look like a control.
-    static let sub = dyn(0x6E6E73, 0x98989F)
+    static let primaryInk = dyn(0xFFFFFF, 0x17181C)
+    /// Secondary text, lane names: legible and never looks like a control.
+    static let sub = dyn(0x636B7A, 0x8D94A3)
     /// Ticks, scale marks, the faintest labels: decoration, not text to be read.
-    static let faint = dyn(0xC7C7CC, 0x545458)
+    static let faint = dyn(0xAEB5C2, 0x4B5261)
 
     // MARK: what the colours mean. Blue is sound: pale for a waveform, the stronger `waveNow` for the sound being
     // heard (a fixed version's clip, the part already played, the loop's brace). Red is a marker that waits on the
     // user and what a fixed version took out. Everything else is ink and grey; 선택됨 is said with a check, in ink.
-    // (Until 12-13 a heard fixed version was green and the loop amber: five colours at once read as cluttered.)
 
-    static let wave = dyn(0xA9BBEC, 0x5068A8)        // a waveform at rest
+    static let wave = dyn(0xAEBFE8, 0x3F5487)        // a waveform at rest
     /// The sound being heard, and the part of the song already played.
-    static let waveNow = dyn(0x5B7FD6, 0x8FA8F0)
+    static let waveNow = dyn(0x3B63C8, 0x80A0F4)
     /// A row inside a grey group is parted from the next by this line (the hairline is lost on the grey).
-    static let groupLine = dyn(0xE5E5EA, 0x3A3A3C)
+    static let groupLine = dyn(0xE4E7EE, 0x2E313B)
     /// A text button: a step darker than a caption, so it reads as something to press.
-    static let textButton = dyn(0x48484A, 0xC7C7CC)
+    static let textButton = dyn(0x3C424F, 0xC7C7CC)
     /// The original's clip: its fill and its edge.
-    static let waveFill = dyn(0xEEF2FC, 0x262E45)
-    static let waveEdge = dyn(0xC9D5F4, 0x3A4A78)
-    static let candidate = dyn(0x5B7FD6, 0x8FA8F0)   // the fixed version being heard; 선택됨
+    static let waveFill = dyn(0xE9EFFD, 0x232B40)
+    static let waveEdge = dyn(0xA7BCE9, 0x405891)
+    static let candidate = dyn(0x3B63C8, 0x80A0F4)   // the fixed version being heard; 선택됨
     static let fixed = candidate
-    /// The heard fixed version's clip: its waveform, fill and edge, and what is written on the green.
-    static let heardWave = dyn(0x5B7FD6, 0x8FA8F0)
-    static let heardFill = dyn(0xEEF2FC, 0x262E45)
-    static let heardEdge = dyn(0x5B7FD6, 0x8FA8F0)
-    static let heardInk = dyn(0xFFFFFF, 0x1C1C1E)
-    /// The green as small text ("듣는 중", "선택됨"): 4.9:1 on the light panel.
-    static let heardText = dyn(0x1C1C1E, 0xF2F2F7)
+    /// The heard fixed version's clip: its waveform, fill and edge.
+    static let heardWave = dyn(0x3B63C8, 0x80A0F4)
+    static let heardFill = dyn(0xE9EFFD, 0x232B40)
+    static let heardEdge = dyn(0x3B63C8, 0x80A0F4)
+    static let heardInk = dyn(0xFFFFFF, 0x17181C)
+    /// Small status text for chosen items.
+    static let heardText = dyn(0x171A21, 0xF1F3F7)
     /// A fixed version that is not being heard, and anything finished: grey clip, grey flag.
-    static let dim = dyn(0x8E8E93, 0x8E8E93)
-    static let dimFill = dyn(0xF6F6F8, 0x2C2C2E)
-    static let dimEdge = dyn(0xD1D1D6, 0x48484A)
+    static let dim = dyn(0x8A919E, 0x8A919E)
+    static let dimFill = dyn(0xEEF0F4, 0x272A32)
+    static let dimEdge = dyn(0xCFD4DE, 0x3D414E)
     /// A marker that waits on the user: its flag, its span over the lanes, its box on the spectrogram.
-    static let markTone = dyn(0xE5655B, 0xFF8073)
-    static let markInk = dyn(0xFFFFFF, 0x1C1C1E)
-    static let markSoft = dyn(0xE5655B, 0.08, 0xFF8073, 0.13)
+    static let markTone = dyn(0xD45249, 0xFF7C72)
+    static let markInk = dyn(0xFFFFFF, 0x17181C)
+    static let markSoft = dyn(0xD45249, 0.11, 0xFF7C72, 0.14)
     /// What a fixed version took out (the 차이 lane): neutral grey so red stays reserved for pending markers and alerts.
-    static let diff = dyn(0x6E6E73, 0x98989F)
-    /// 구간 반복 on: the loop button and the brace on the ruler. Amber, with its own dark ink.
-    static let cycle = dyn(0x5B7FD6, 0x8FA8F0)
-    static let cycleInk = dyn(0xFFFFFF, 0x1C1C1E)
+    static let diff = dyn(0x636B7A, 0x8D94A3)
+    /// 구간 반복 on: the loop button and the brace on the ruler.
+    static let cycle = dyn(0x3B63C8, 0x80A0F4)
+    static let cycleInk = dyn(0xFFFFFF, 0x17181C)
     /// A feature that is switched on and is not the loop (a solo lamp, a focused field).
-    static let loop = dyn(0x5B7FD6, 0x8FA8F0)
-    static let selection = dyn(0x1C1C1E, 0xF2F2F7, alpha: 0.08)
-    static let playhead = dyn(0x1C1C1E, 0xF2F2F7)
-    static let lyricInk = dyn(0x6E6E73, 0x98989F)    // lyric text, a step softer than body text
-    static let lyricBar = dyn(0xE5E5EA, 0x3A3A3C)    // where a word or line is sung
-    static let lyricNow = dyn(0x1C1C1E, 0xF2F2F7)    // the word / line being sung
+    static let loop = dyn(0x3B63C8, 0x80A0F4)
+    static let selection = dyn(0x171A21, 0xF1F3F7, alpha: 0.08)
+    static let playhead = dyn(0x171A21, 0xF1F3F7)
+    static let lyricInk = dyn(0x636B7A, 0x8D94A3)    // lyric text, a step softer than body text
+    static let lyricBar = dyn(0xE2E5EC, 0x323640)    // where a word or line is sung
+    static let lyricNow = dyn(0x171A21, 0xF1F3F7)    // the word / line being sung
     /// A label over a spectrogram (frequencies): on its own plate, so it reads over any colour.
     static let specLabel = dyn(0x4A3F66, 0xE9E4F5)
 
     /// Red: record, clip, a critical warning (a stem fix that misses, a changed melody), something that deletes.
-    static let accent = dyn(0xD9453A, 0xFF6B60)
+    static let accent = dyn(0xD45249, 0xFF6B60)
     /// The red as small text (links, warnings).
-    static let accentText = dyn(0xC6372C, 0xFF8B80)
+    static let accentText = dyn(0xC23B31, 0xFF8B80)
+    /// Positive completion/connection status (connected AI, loudness target met, codec margin improved).
+    static let positive = dyn(0x1A7A4E, 0x58C993)
+    /// Soft plate behind positive status pills.
+    static let positiveSoft = dyn(0x1A7A4E, 0.11, 0x58C993, 0.14)
     /// A piano's keys, in the piano roll's left edge: ivory and ebony in both themes (a dark theme does not turn a
     /// keyboard inside out), with the note name always in dark ink on the ivory.
     static let keyWhite = dyn(0xFFFFFF, 0xD6D9E0)
     static let keyBlack = dyn(0x2A2C33, 0x0E0F12)
     static let keyInk = dyn(0x17181C, 0x17181C)
     /// Amber: a caution that is not an error (a meter's upper range, an offset or a ratchet on a step; darkened on light for AA text contrast).
-    static let caution = dyn(0x8F500E, 0xF0A64A)
+    static let caution = dyn(0x96570C, 0xF0AB58)
 
     /// A marker's colour says where it stands, not what kind it is (2026-12-12): coral while it waits on the
     /// user, grey once finished. Its kind is a word in the list.
@@ -206,14 +220,23 @@ private struct TopGlow: ShapeStyle {
     }
 }
 
-/// A group: rows or a note on the one grey, no edge (a line around every group was the cage the old look had).
+/// An elevated card sitting on the tinted inspector or window shell.
 private struct StudioCard: ViewModifier {
     var radius: CGFloat
     var fill: NSColor
     var shadow: Bool
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        content.background(shape.fill(Color(fill)))
+        content
+            .background {
+                if shadow {
+                    shape.fill(Color(fill))
+                        .shadow(color: Color(Theme.shadow), radius: 3, x: 0, y: 1)
+                } else {
+                    shape.fill(Color(fill))
+                }
+            }
+            .overlay(shape.strokeBorder(Color(Theme.cardEdge), lineWidth: 1))
     }
 }
 
@@ -285,8 +308,8 @@ private struct StudioHUD: ViewModifier {
 }
 
 extension View {
-    /// A card on the canvas. `shadow: false` for a card inside another card or a long list of them.
-    func studioCard(radius: CGFloat = Theme.Radius.card, fill: NSColor = Theme.well, shadow: Bool = true) -> some View {
+    /// A card on the canvas or panel. `shadow: false` for a nested card or dense list.
+    func studioCard(radius: CGFloat = Theme.Radius.card, fill: NSColor = Theme.cardBg, shadow: Bool = true) -> some View {
         modifier(StudioCard(radius: radius, fill: fill, shadow: shadow))
     }
 

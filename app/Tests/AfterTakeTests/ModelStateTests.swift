@@ -1724,7 +1724,7 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(model.stems?.source?.provider, "local-mlx")
         XCTAssertEqual(model.stems?.source?.sample_locked, true)
         XCTAssertEqual(model.stems?.source?.weights_license, "MIT (KimberleyJSN)")
-        XCTAssertEqual(model.stems?.present.map(\.shown), ["보컬", "기타 음원"])          // "other" has its own name
+        XCTAssertEqual(model.stems?.present.map(\.shown), ["보컬", "그 밖"])          // "other" has its own name
         XCTAssertEqual(model.stemIndex("other"), 1)
         XCTAssertTrue(model.stemPitchable("vocals"))
         XCTAssertFalse(model.stemPitchable("drums"))                                     // not there

@@ -379,6 +379,11 @@ public sealed partial class MainWindow
                 var exportProj = MenuItem(T("프로젝트 파일로 내보내기 (.aftertake)…"), ExportProjectArchiveAsync);
                 exportProj.IsEnabled = !_jobs.Busy;
                 menu.Items.Add(exportProj);
+                var resetLayout = MenuItem(T("레이아웃 크기 초기화"), () => { ResetWorkbenchLayout(); return Task.CompletedTask; });
+                resetLayout.IsEnabled = _prefs.GutterWidth is not null || _prefs.InspectorWidth is not null
+                    || _prefs.OverviewHeight is not null || _prefs.WaveHeight is not null
+                    || _prefs.SpectroHeight is not null || _prefs.StemRowHeight is not null;
+                menu.Items.Add(resetLayout);
                 menu.Items.Add(new MenuFlyoutSeparator());
                 var beats = MenuItem(T("박자·마디 분석"), () => AnalyzeBeatsAsync());
                 beats.IsEnabled = !_jobs.Busy && _state?["analyzing_beats"]?.GetValue<bool>() != true;
@@ -462,11 +467,12 @@ public sealed partial class MainWindow
 
     private void UpdateAiStatus()
     {
-        if (_aiPill == null) return;
         var status = SetupGuideDialog.Status();
         if (_aiStatus == status) return;
         _aiStatus = status;
-        ShowAiWord();
+        if (_aiPill != null) ShowAiWord();
+        if (_viewKind == WorkbenchView.Song && _railHost is not null)
+            _railHost.Child = BuildWorkbenchRail();
     }
 
     /// <summary>A light and a word; the light alone where the bar has no room (the name and the tip still say it).</summary>

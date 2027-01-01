@@ -256,15 +256,15 @@ final class LottieTests: XCTestCase {
 
     func testAllThemeTokensUseExplicitAppearanceAndSRGB() throws {
         let colors: [(String, Int, Int)] = [
-            ("@canvas", 0xFFFFFF, 0x1C1C1E), ("@surface", 0xFFFFFF, 0x1C1C1E),
-            ("@lane", 0xFFFFFF, 0x1C1C1E), ("@well", 0xF6F6F8, 0x2C2C2E),
-            ("@hairline", 0xEBEBEE, 0x38383A), ("@edge", 0xD1D1D6, 0x48484A),
-            ("@ink", 0x1C1C1E, 0xF2F2F7), ("@primaryInk", 0xFFFFFF, 0x1C1C1E),
-            ("@sub", 0x6E6E73, 0x98989F), ("@faint", 0xC7C7CC, 0x545458),
-            ("@wave", 0xA9BBEC, 0x5068A8), ("@waveNow", 0x5B7FD6, 0x8FA8F0),
-            ("@waveFill", 0xEEF2FC, 0x262E45), ("@waveEdge", 0xC9D5F4, 0x3A4A78),
-            ("@markTone", 0xE5655B, 0xFF8073), ("@markInk", 0xFFFFFF, 0x1C1C1E),
-            ("@dim", 0x8E8E93, 0x8E8E93), ("@hud", 0x1C1C1E, 0x3A3A3C),
+            ("@canvas", 0xECEEF2, 0x17181C), ("@surface", 0xE6E9EF, 0x1D1F24),
+            ("@lane", 0xFFFFFF, 0x101114), ("@well", 0xE5E8EE, 0x262930),
+            ("@hairline", 0xDDE0E7, 0x292C35), ("@edge", 0xC7CCD6, 0x3D414E),
+            ("@ink", 0x171A21, 0xF1F3F7), ("@primaryInk", 0xFFFFFF, 0x17181C),
+            ("@sub", 0x636B7A, 0x8D94A3), ("@faint", 0xAEB5C2, 0x4B5261),
+            ("@wave", 0xAEBFE8, 0x3F5487), ("@waveNow", 0x3B63C8, 0x80A0F4),
+            ("@waveFill", 0xE9EFFD, 0x232B40), ("@waveEdge", 0xA7BCE9, 0x405891),
+            ("@markTone", 0xD45249, 0xFF7C72), ("@markInk", 0xFFFFFF, 0x17181C),
+            ("@dim", 0x8A919E, 0x8A919E), ("@hud", 0x1C1C1E, 0x3A3A3C),
             ("@hudInk", 0xF4F5F8, 0xF4F5F8),
         ]
         for (token, light, dark) in colors {
@@ -295,10 +295,10 @@ final class LottieTests: XCTestCase {
             """)
         let start = pixels(animation), moved = pixels(animation, at: 10), dark = pixels(animation, at: 10, dark: true)
         XCTAssertEqual(start.count, 40_000)
-        XCTAssertEqual(rgba(start, 20, 20), [229, 101, 91, 255])
+        XCTAssertEqual(rgba(start, 20, 20), [212, 82, 73, 255])
         XCTAssertEqual(alpha(moved, 20, 20), 0)
-        XCTAssertEqual(rgba(moved, 50, 30), [229, 101, 91, 255])
-        XCTAssertEqual(rgba(dark, 50, 30), [255, 128, 115, 255])
+        XCTAssertEqual(rgba(moved, 50, 30), [212, 82, 73, 255])
+        XCTAssertEqual(rgba(dark, 50, 30), [255, 124, 114, 255])
         XCTAssertTrue(moved == pixels(animation, at: 10))
 
         let size = CGSize(width: 100, height: 100)

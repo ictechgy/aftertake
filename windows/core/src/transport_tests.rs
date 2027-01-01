@@ -126,3 +126,50 @@ fn timeline_layout_keeps_spectrogram_and_12_stems_accessible_on_small_windows() 
         }
     }
 }
+
+#[test]
+fn timeline_layout_axis_overrides_clamp_and_ignore_non_finite() {
+    let bounds = Rect::new(0.0, 0.0, 1200.0, 800.0);
+    let base = TimelineLayout { stem_count: 4, ..TimelineLayout::new(bounds, true) };
+    let with_nan = TimelineLayout {
+        overview_override: Some(f64::NAN),
+        wave_override: Some(f64::INFINITY),
+        spectro_override: Some(f64::NEG_INFINITY),
+        stem_row_override: Some(f64::NAN),
+        ..base.clone()
+    };
+    assert_eq!(with_nan.overview_height(), base.overview_height());
+    assert_eq!(with_nan.wave().height, base.wave().height);
+    assert_eq!(with_nan.spectro().height, base.spectro().height);
+    assert_eq!(with_nan.stem_row(), base.stem_row());
+
+    let low = TimelineLayout {
+        overview_override: Some(10.0),
+        wave_override: Some(10.0),
+        spectro_override: Some(10.0),
+        stem_row_override: Some(5.0),
+        ..base.clone()
+    };
+    assert_eq!(low.overview_height(), TimelineLayout::OVERVIEW_DRAG_MIN);
+    assert_eq!(low.wave().height, TimelineLayout::WAVE_DRAG_MIN);
+    assert_eq!(low.spectro().height, TimelineLayout::SPECTRO_DRAG_MIN);
+    assert_eq!(low.stem_row(), TimelineLayout::STEM_ROW_DRAG_MIN);
+
+    let high = TimelineLayout {
+        overview_override: Some(999.0),
+        wave_override: Some(999.0),
+        spectro_override: Some(999.0),
+        stem_row_override: Some(999.0),
+        ..base.clone()
+    };
+    assert_eq!(high.overview_height(), TimelineLayout::OVERVIEW_DRAG_MAX);
+    assert_eq!(high.wave().height, TimelineLayout::WAVE_DRAG_MAX);
+    assert_eq!(high.spectro().height, TimelineLayout::SPECTRO_DRAG_MAX);
+    assert_eq!(high.stem_row(), TimelineLayout::STEM_ROW_DRAG_MAX);
+
+    let low_win = TimelineLayout {
+        overview_override: Some(220.0),
+        ..TimelineLayout::new(Rect::new(0.0, 0.0, 960.0, 460.0), true)
+    };
+    assert_eq!(low_win.overview_height(), 460.0 - TimelineLayout::DETAIL_MIN_ROOM);
+}

@@ -3358,6 +3358,9 @@
         }
       }
     },
+    "AI": {
+      "shouldTranslate": false
+    },
     "AI · 엔진 연결": {
       "localizations": {
         "en": {
@@ -9426,6 +9429,50 @@
         }
       }
     },
+    "가사 레인 숨기기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide lyrics lane"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歌詞レーンを隠す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏歌词轨道"
+          }
+        }
+      }
+    },
+    "가사 레인 표시": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show lyrics lane"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歌詞レーンを表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示歌词轨道"
+          }
+        }
+      }
+    },
     "가사 불러오기…": {
       "localizations": {
         "en": {
@@ -13802,6 +13849,28 @@
         }
       }
     },
+    "그 밖": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "その他"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他"
+          }
+        }
+      }
+    },
     "그 외": {
       "localizations": {
         "en": {
@@ -14260,28 +14329,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "参照已更换：%@"
-          }
-        }
-      }
-    },
-    "기타 음원": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Other"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "その他"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "其他"
           }
         }
       }
@@ -17985,6 +18032,138 @@
         }
       }
     },
+    "드래그해 곡 전체 높이 조절 · 더블클릭 초기화": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag to resize whole-song height · Double-click to reset"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラッグで曲全体の高さを調整 · ダブルクリックでリセット"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动以调整整首歌曲高度 · 双击重置"
+          }
+        }
+      }
+    },
+    "드래그해 스템 행 높이 조절 · 더블클릭 초기화": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag to resize stem row height · Double-click to reset"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラッグでステム行の高さを調整 · ダブルクリックでリセット"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动以调整分轨行高度 · 双击重置"
+          }
+        }
+      }
+    },
+    "드래그해 스펙트로그램 높이 조절 · 더블클릭 초기화": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag to resize spectrogram height · Double-click to reset"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラッグでスペクトログラムの高さを調整 · ダブルクリックでリセット"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动以调整频谱图高度 · 双击重置"
+          }
+        }
+      }
+    },
+    "드래그해 우측 패널 너비 조절 · 더블클릭 초기화": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag to resize right panel width · Double-click to reset"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラッグで右パネルの幅を調整 · ダブルクリックでリセット"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动以调整右侧面板宽度 · 双击重置"
+          }
+        }
+      }
+    },
+    "드래그해 좌측 거터 너비 조절 · 더블클릭 초기화": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag to resize left gutter width · Double-click to reset"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラッグで左ガターの幅を調整 · ダブルクリックでリセット"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动以调整左侧标题栏宽度 · 双击重置"
+          }
+        }
+      }
+    },
+    "드래그해 파형 높이 조절 · 더블클릭 초기화": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag to resize waveform height · Double-click to reset"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラッグで波形の高さを調整 · ダブルクリックでリセット"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动以调整波形高度 · 双击重置"
+          }
+        }
+      }
+    },
     "드럼": {
       "localizations": {
         "en": {
@@ -18883,6 +19062,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "运行器名称必须为 1~80 个字符的单行文本。"
+          }
+        }
+      }
+    },
+    "레이아웃 크기 초기화": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset Layout Sizes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レイアウトサイズをリセット"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置布局大小"
           }
         }
       }
@@ -23828,6 +24029,28 @@
         }
       }
     },
+    "문의": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feedback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "問合せ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "反馈"
+          }
+        }
+      }
+    },
     "문의 · 버그 제보": {
       "localizations": {
         "en": {
@@ -26671,6 +26894,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "导入"
+          }
+        }
+      }
+    },
+    "불러온 가사가 없어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No lyrics loaded"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み込んだ歌詞がありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未加载歌词"
           }
         }
       }
@@ -33180,6 +33425,28 @@
         }
       }
     },
+    "스펙트럼": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spectrum"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スペクトル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "频谱"
+          }
+        }
+      }
+    },
     "스펙트로그램": {
       "localizations": {
         "en": {
@@ -33198,6 +33465,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "频谱图"
+          }
+        }
+      }
+    },
+    "스펙트로그램 레인 숨기기 (⌘2)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide spectrogram lane (⌘2)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スペクトログラムレーンを隠す (⌘2)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏频谱图轨道 (⌘2)"
+          }
+        }
+      }
+    },
+    "스펙트로그램 레인 표시 (⌘2)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show spectrogram lane (⌘2)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スペクトログラムレーンを表示 (⌘2)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示频谱图轨道 (⌘2)"
           }
         }
       }
@@ -39259,6 +39570,28 @@
         }
       }
     },
+    "요청됨": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requested"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依頼済み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已请求"
+          }
+        }
+      }
+    },
     "요청문 복사": {
       "localizations": {
         "en": {
@@ -39365,6 +39698,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "右侧标记面板与 AI 请求重设计"
+          }
+        }
+      }
+    },
+    "우측 패널 너비 조절선": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right panel width divider"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右パネル幅の境界線"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右侧面板宽度分隔线"
           }
         }
       }
@@ -45746,6 +46101,28 @@
         }
       }
     },
+    "점": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Point"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ポイント"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点"
+          }
+        }
+      }
+    },
     "점 삭제": {
       "localizations": {
         "en": {
@@ -46034,6 +46411,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "整理与保存"
+          }
+        }
+      }
+    },
+    "정밀": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detail"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "詳細"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "详细"
           }
         }
       }

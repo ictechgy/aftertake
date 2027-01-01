@@ -1772,7 +1772,7 @@ public enum Names {
         case "fx": return String(localized: "효과음")
         case "brass": return String(localized: "금관")
         case "woodwinds": return String(localized: "목관")
-        case "other": return String(localized: "기타 음원")
+        case "other": return String(localized: "그 밖")
         default: return fallback
         }
     }

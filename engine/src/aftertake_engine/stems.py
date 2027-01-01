@@ -35,7 +35,7 @@ class SampleLockRefused(ProjectError):
 PARTS = {
     "vocals": "보컬", "backing_vocals": "코러스", "instrumental": "반주", "drums": "드럼", "bass": "베이스",
     "guitar": "기타", "keyboard": "건반", "percussion": "타악기", "strings": "현악", "synth": "신스",
-    "fx": "효과음", "brass": "금관", "woodwinds": "목관", "other": "기타 음원",
+    "fx": "효과음", "brass": "금관", "woodwinds": "목관", "other": "그 밖",
 }
 ORDER = list(PARTS)
 VOCAL_SPLIT = frozenset({"vocals", "instrumental"})

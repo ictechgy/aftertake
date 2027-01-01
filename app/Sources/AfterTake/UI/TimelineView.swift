@@ -32,9 +32,28 @@ struct TimelineLayout {
     /// The song has section names / lyrics: without them 구간 / 가사 take no room.
     var hasSections = true
     var hasLyrics = true
+    /// Optional user-dragged lane sizes (Hybrid v3); nil preserves the exact default layout formula.
+    var overviewOverride: CGFloat? = nil
+    var waveOverride: CGFloat? = nil
+    var spectroOverride: CGFloat? = nil
+    var stemRowOverride: CGFloat? = nil
 
     static let gutterPlain: CGFloat = 196
     static let gutterStems: CGFloat = 196
+    /// Resizable axis clamp bounds (separate from the 16 shared default layout constants above).
+    static let gutterMin: CGFloat = 124
+    static let gutterMax: CGFloat = 280
+    static let inspectorMin: CGFloat = 300
+    static let inspectorMax: CGFloat = 460
+    static let inspectorDefault: CGFloat = 364
+    static let overviewDragMin: CGFloat = 48
+    static let overviewDragMax: CGFloat = 220
+    static let waveDragMin: CGFloat = 64
+    static let waveDragMax: CGFloat = 300
+    static let spectroDragMin: CGFloat = 90
+    static let spectroDragMax: CGFloat = 380
+    static let stemRowDragMin: CGFloat = 26
+    static let stemRowDragMax: CGFloat = 84
     /// A group's header row: the folded spectrogram, 음표 and instruments, and the strip over the stem rows with
     /// the names of the button columns (음표 · 솔로 · 뮤트). The fixed versions' is `takeHeader` (it holds controls).
     static let groupHeader: CGFloat = 28
@@ -68,6 +87,10 @@ struct TimelineLayout {
 
     var overviewHeight: CGFloat {
         guard detailOpen else { return bounds.height }
+        if let o = overviewOverride, o.isFinite {
+            let maxFit = max(Self.overviewDragMin, bounds.height - Self.detailMinRoom)
+            return min(max(Self.overviewDragMin, o), min(Self.overviewDragMax, maxFit))
+        }
         return max(Self.overviewMin, min(Self.overviewIdeal, bounds.height - Self.detailMinRoom))
     }
     var pinnedHeight: CGFloat {
@@ -100,7 +123,12 @@ struct TimelineLayout {
     private var rest: CGFloat { max(60, bounds.height - pinnedHeight) }
     /// 악기별 소리: one thin row per part (thinner when there are many). With the solo / mute buttons in the header a
     /// row is at least 26 points, so the buttons stay easy to hit.
-    var stemRow: CGFloat { stemCount <= 2 ? 48 : stemCount <= 4 ? 36 : 26 }
+    var stemRow: CGFloat {
+        if let o = stemRowOverride, o.isFinite {
+            return min(Self.stemRowDragMax, max(Self.stemRowDragMin, o))
+        }
+        return stemCount <= 2 ? 48 : stemCount <= 4 ? 36 : 26
+    }
     private var hasStemsBlock: Bool { detailOpen && (stemCount > 0 || stemsFolded) }
     private var stemsHeight: CGFloat {
         stemCount > 0 ? CGFloat(stemCount) * stemRow + Self.stemHeader : stemsFolded ? Self.groupHeader : 0
@@ -115,10 +143,20 @@ struct TimelineLayout {
     }
     private var spectroNeed: CGFloat {
         guard detailOpen else { return 0 }
-        return showSpectrum ? (pairedSpectrum ? Self.spectroPairMin : Self.spectroMin) : Self.spectroFold
+        if showSpectrum {
+            if let o = spectroOverride, o.isFinite {
+                return min(Self.spectroDragMax, max(Self.spectroDragMin, o))
+            }
+            return pairedSpectrum ? Self.spectroPairMin : Self.spectroMin
+        }
+        return Self.spectroFold
     }
     private var waveBase: CGRect {
         guard detailOpen else { return .zero }
+        if let o = waveOverride, o.isFinite {
+            let h = min(Self.waveDragMax, max(Self.waveDragMin, o))
+            return CGRect(x: 0, y: lyricsBase.maxY, width: bounds.width, height: h)
+        }
         let ideal = showSpectrum ? Self.waveWithSpectrum : Self.waveMax
         let below = takeCount > 0 ? 0 : stemsHeight + notesSpace   // at an open marker they follow the spectrogram
         let h = max(Self.waveMin, min(rest - aboveWaveHeight - below - takesHeight - spectroNeed, ideal))
@@ -138,6 +176,10 @@ struct TimelineLayout {
     private var spectroBase: CGRect {
         guard detailOpen, showSpectrum else { return .zero }
         let y = spectroTop
+        if let o = spectroOverride, o.isFinite {
+            let h = min(Self.spectroDragMax, max(Self.spectroDragMin, o))
+            return CGRect(x: 0, y: y, width: bounds.width, height: h)
+        }
         let need = pairedSpectrum ? Self.spectroPairMin : Self.spectroMin
         var below: CGFloat = 0
         if spectroFirst, hasNotesBlock || hasStemsBlock {
@@ -419,6 +461,20 @@ final class TimelineContainer: NSView {
         }.store(in: &bag)
         model.$analysisVersion.sink(receiveValue: later).store(in: &bag)
         model.$words.sink(receiveValue: later).store(in: &bag)
+        model.$showLyrics.sink { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.content.clampVerticalScroll()
+                self.placeControls()
+                self.reportSpotlightRects(immediate: true)
+                redraw()
+            }
+        }.store(in: &bag)
+        model.$timelineGutterWidth.sink(receiveValue: relocate).store(in: &bag)
+        model.$overviewHeightOverride.sink(receiveValue: relocate).store(in: &bag)
+        model.$waveHeightOverride.sink(receiveValue: relocate).store(in: &bag)
+        model.$spectroHeightOverride.sink(receiveValue: relocate).store(in: &bag)
+        model.$stemRowHeightOverride.sink(receiveValue: relocate).store(in: &bag)
         model.$candidates.sink { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -639,14 +695,9 @@ final class TimelineContainer: NSView {
     }
 
     private func placeStageToggle() {
-        let hidden = model?.root == nil
-        stageToggle.isHidden = hidden
-        guard !hidden else { return }
-        if content.isDetailOpen {
-            stageToggle.frame = CGRect(x: 4, y: 4, width: TimelineLayout.gutterPlain - 8, height: 32)
-        } else {
-            stageToggle.frame = CGRect(x: 4, y: 4, width: max(220, bounds.width - 8), height: 32)
-        }
+        // Layer toggles (정밀 · 스펙트럼 · 스템 · 가사) now live on the left WorkbenchRail.
+        // `stageToggle` / `StageControlBar` stay in place for compatibility tests without cluttering the overview.
+        stageToggle.isHidden = true
     }
 
     /// The comparison switch sits on the sticky takes header and clips cleanly below the pinned detail lanes.
@@ -1409,6 +1460,10 @@ final class TimelineContentView: NSView {
     private var waveDrag = false      // dragging on the detail waveform creates a marker
     private var easyRulerDrag = false // dragging on the full overview ruler selects a plain range
     private var draggingMark: (id: String, edge: Int, grab: Double, origStart: Double, origEnd: Double)?   // edge: 0 = move, -1 = start, 1 = end
+    enum AxisResizeKind: Equatable { case gutter, overview, wave, spectro, stemRow }
+    private var resizingAxis: (kind: AxisResizeKind, startPoint: CGPoint, startValue: CGFloat, stemDivisor: CGFloat)?
+    private var hoveredResizeAxis: AxisResizeKind?
+
     var scrollY: CGFloat = 0
     /// The fold row of the fixed versions moved (a marker opened, a scroll): the container places its switch.
     var lanesMoved: (() -> Void)?
@@ -1484,7 +1539,11 @@ final class TimelineContentView: NSView {
                               notesFolded: detail && noteRows == 0 && (model?.hasNotes ?? false),
                               stemsFolded: detail && stems > 0 && !stemsShown,
                               hasSections: detail && (model?.lineSpans.contains { $0.section != nil } ?? false),
-                              hasLyrics: detail && !(model?.words.isEmpty ?? true))
+                              hasLyrics: detail && (model?.showLyrics ?? true) && !(model?.words.isEmpty ?? true),
+                              overviewOverride: model?.overviewHeightOverride,
+                              waveOverride: model?.waveHeightOverride,
+                              spectroOverride: model?.spectroHeightOverride,
+                              stemRowOverride: model?.stemRowHeightOverride)
     }
 
     func clampVerticalScroll() {
@@ -1640,8 +1699,11 @@ final class TimelineContentView: NSView {
     /// and uses centered `EasyStage.margin` when closed.
     var overviewLeft: CGFloat { isDetailOpen ? detailGutter : EasyStage.margin }
     var overviewWidth: CGFloat { isDetailOpen ? detailWidth : max(100, bounds.width - EasyStage.margin * 2) }
-    /// Bottom detail stage coordinates.
-    var detailGutter: CGFloat { TimelineLayout.gutterPlain }
+    /// Bottom detail stage coordinates (clamped to user-dragged gutter width).
+    var detailGutter: CGFloat {
+        let maxFit = max(TimelineLayout.gutterMin, min(TimelineLayout.gutterMax, bounds.width - 200))
+        return min(maxFit, max(TimelineLayout.gutterMin, model?.timelineGutterWidth ?? TimelineLayout.gutterPlain))
+    }
     var detailWidth: CGFloat { max(100, bounds.width - detailGutter) }
     /// Compatibility accessors pointing to the active pane's horizontal coordinate system.
     var gutter: CGFloat { isDetailOpen ? detailGutter : overviewLeft }
@@ -1773,7 +1835,7 @@ final class TimelineContentView: NSView {
 
     /// A lane's frame: the header cell, the body, and the line under both. `ends`: the last lane of its group,
     /// which is parted from the next group by the stronger line (inside a group the quieter one).
-    private func laneFrame(_ ctx: CGContext, _ r: CGRect, body: NSColor = Theme.lane, header: NSColor = Theme.surface,
+    private func laneFrame(_ ctx: CGContext, _ r: CGRect, body: NSColor = Theme.lane, header: NSColor = Theme.gutterBg,
                            ends: Bool = false) {
         guard r.height > 0 else { return }
         ctx.setFillColor(header.cgColor)
@@ -1895,6 +1957,28 @@ final class TimelineContentView: NSView {
         ctx.fill(CGRect(x: 0, y: L.overviewLane.maxY - 1, width: bounds.width, height: 1))
         ctx.fill(CGRect(x: detailGutter - 1, y: 0, width: 1, height: bounds.height))
         ctx.fill(CGRect(x: 0, y: pinned - 1, width: bounds.width, height: 1))
+        if let axis = resizingAxis?.kind ?? hoveredResizeAxis {
+            ctx.setFillColor(Theme.waveNow.cgColor)
+            switch axis {
+            case .gutter:
+                ctx.fill(CGRect(x: detailGutter - 1.5, y: 0, width: 2, height: bounds.height))
+            case .overview:
+                ctx.fill(CGRect(x: 0, y: L.overviewLane.maxY - 1.5, width: bounds.width, height: 2))
+            case .wave where L.wave.height > 0 && L.wave.maxY >= pinned && L.wave.maxY <= bounds.height:
+                ctx.fill(CGRect(x: 0, y: L.wave.maxY - 1.5, width: bounds.width, height: 2))
+            case .spectro where L.spectro.height > 0 && L.spectro.maxY >= pinned && L.spectro.maxY <= bounds.height:
+                ctx.fill(CGRect(x: 0, y: L.spectro.maxY - 1.5, width: bounds.width, height: 2))
+            case .stemRow where L.stemCount > 0:
+                for i in 0..<L.stemCount {
+                    let sr = L.stemRect(i)
+                    if sr.maxY >= pinned && sr.maxY <= bounds.height {
+                        ctx.fill(CGRect(x: 0, y: sr.maxY - 1.5, width: bounds.width, height: 2))
+                    }
+                }
+            default:
+                break
+            }
+        }
         if L.maxScrollY > 0 {
             let trackY = pinned + 4
             let trackH = max(20, bounds.height - trackY - 4)
@@ -2504,8 +2588,12 @@ final class TimelineContentView: NSView {
             }
         } else {
             let attrs = textAttrs(color: Theme.lyricInk, size: 12, weight: .medium)
-            for line in model.lineSpans where line.e >= v0 && line.s <= v1 {
-                let a = x(line.s), b = max(x(line.e), a + 3)
+            let spans = model.lineSpans
+            for (idx, line) in spans.enumerated() where line.e >= v0 && line.s <= v1 {
+                let a = x(line.s)
+                let rawB = max(x(line.e), a + 3)
+                let nextLimit = idx + 1 < spans.count ? x(spans[idx + 1].s) - 6 : rawB
+                let b = min(rawB, max(a + 3, nextLimit))
                 let box = CGRect(x: a, y: r.minY + Self.boxTop, width: b - a, height: Self.boxHeight)
                 ctx.setFillColor(Theme.selected.cgColor)
                 ctx.addPath(CGPath(roundedRect: box, cornerWidth: 4, cornerHeight: 4, transform: nil))
@@ -3098,7 +3186,11 @@ final class TimelineContentView: NSView {
     }
 
     override func mouseExited(with e: NSEvent) {
-        if draggingMark == nil { NSCursor.arrow.set() }
+        if hoveredResizeAxis != nil {
+            hoveredResizeAxis = nil
+            needsDisplay = true
+        }
+        if draggingMark == nil && resizingAxis == nil { NSCursor.arrow.set() }
         hover(nil)
     }
 
@@ -3159,11 +3251,79 @@ final class TimelineContentView: NSView {
         return takeLanes.enumerated().first { L.takeRect($0.offset).contains(p) }?.element
     }
 
+    private func hitResizeAxis(_ p: CGPoint, _ L: TimelineLayout) -> (kind: AxisResizeKind, stemDivisor: CGFloat)? {
+        guard isDetailOpen else { return nil }
+        let tol: CGFloat = 4.5
+        if abs(p.x - detailGutter) <= tol { return (.gutter, 1) }
+        if abs(p.y - L.overviewLane.maxY) <= tol { return (.overview, 1) }
+        guard p.y >= L.pinnedHeight && p.y <= bounds.height else { return nil }
+        if L.wave.height > 0, L.wave.maxY >= L.pinnedHeight, L.wave.maxY <= bounds.height, abs(p.y - L.wave.maxY) <= tol {
+            return (.wave, 1)
+        }
+        if L.spectro.height > 0, L.spectro.maxY >= L.pinnedHeight, L.spectro.maxY <= bounds.height, abs(p.y - L.spectro.maxY) <= tol {
+            return (.spectro, 1)
+        }
+        if L.stemCount > 0 {
+            for i in 0..<L.stemCount {
+                let y = L.stemRect(i).maxY
+                if y >= L.pinnedHeight, y <= bounds.height, abs(p.y - y) <= tol {
+                    return (.stemRow, CGFloat(i + 1))
+                }
+            }
+        }
+        return nil
+    }
+
+    private func currentAxisValue(_ kind: AxisResizeKind, _ L: TimelineLayout) -> CGFloat {
+        switch kind {
+        case .gutter: return detailGutter
+        case .overview: return L.overviewLane.height
+        case .wave: return L.wave.height
+        case .spectro: return L.spectro.height
+        case .stemRow: return L.stemRow
+        }
+    }
+
+    private func resetAxis(_ kind: AxisResizeKind, _ model: AppModel) {
+        switch kind {
+        case .gutter: model.timelineGutterWidth = TimelineLayout.gutterPlain
+        case .overview: model.overviewHeightOverride = nil
+        case .wave: model.waveHeightOverride = nil
+        case .spectro: model.spectroHeightOverride = nil
+        case .stemRow: model.stemRowHeightOverride = nil
+        }
+        clampVerticalScroll()
+        lanesMoved?()
+        redrawAll()
+    }
+
     /// Zoomed out a line box is too short for its words: hovering shows the whole line.
     override func mouseMoved(with e: NSEvent) {
         guard let model else { return }
         let p = convert(e.locationInWindow, from: nil)
         let L = layout
+        if let hit = hitResizeAxis(p, L) {
+            let axis = hit.kind
+            if hoveredResizeAxis != axis {
+                hoveredResizeAxis = axis
+                needsDisplay = true
+            }
+            if axis == .gutter { NSCursor.resizeLeftRight.set() } else { NSCursor.resizeUpDown.set() }
+            let tip: String = switch axis {
+            case .gutter: String(localized: "드래그해 좌측 거터 너비 조절 · 더블클릭 초기화")
+            case .overview: String(localized: "드래그해 곡 전체 높이 조절 · 더블클릭 초기화")
+            case .wave: String(localized: "드래그해 파형 높이 조절 · 더블클릭 초기화")
+            case .spectro: String(localized: "드래그해 스펙트로그램 높이 조절 · 더블클릭 초기화")
+            case .stemRow: String(localized: "드래그해 스템 행 높이 조절 · 더블클릭 초기화")
+            }
+            if toolTip != tip { toolTip = tip }
+            return
+        } else if hoveredResizeAxis != nil {
+            hoveredResizeAxis = nil
+            NSCursor.arrow.set()
+            toolTip = nil
+            needsDisplay = true
+        }
         if p.y < L.overviewLane.maxY {
             hover(nil)
             let S = easyStage
@@ -3281,6 +3441,19 @@ final class TimelineContentView: NSView {
         boxLane = nil
         boxStartY = nil
         dragStart = nil
+        resizingAxis = nil
+
+        if let hit = hitResizeAxis(p, L) {
+            if e.clickCount >= 2 {
+                resetAxis(hit.kind, model)
+                NSCursor.arrow.set()
+            } else {
+                resizingAxis = (hit.kind, p, currentAxisValue(hit.kind, L), hit.stemDivisor)
+                if hit.kind == .gutter { NSCursor.resizeLeftRight.set() } else { NSCursor.resizeUpDown.set() }
+                needsDisplay = true
+            }
+            return
+        }
 
         // Top whole-song overview pane (top-left 40pt holds the fixed stage control bar).
         if p.y < L.overviewLane.maxY {
@@ -3391,6 +3564,36 @@ final class TimelineContentView: NSView {
     override func mouseDragged(with e: NSEvent) {
         guard let model else { return }
         let p = convert(e.locationInWindow, from: nil)
+        if let rz = resizingAxis {
+            switch rz.kind {
+            case .gutter:
+                let dx = p.x - rz.startPoint.x
+                let maxFit = max(TimelineLayout.gutterMin, min(TimelineLayout.gutterMax, bounds.width - 200))
+                model.timelineGutterWidth = min(maxFit, max(TimelineLayout.gutterMin, (rz.startValue + dx).rounded()))
+                NSCursor.resizeLeftRight.set()
+            case .overview:
+                let dy = p.y - rz.startPoint.y
+                let maxFit = max(TimelineLayout.overviewDragMin, min(TimelineLayout.overviewDragMax, bounds.height - TimelineLayout.detailMinRoom))
+                model.overviewHeightOverride = min(maxFit, max(TimelineLayout.overviewDragMin, (rz.startValue + dy).rounded()))
+                NSCursor.resizeUpDown.set()
+            case .wave:
+                let dy = p.y - rz.startPoint.y
+                model.waveHeightOverride = min(TimelineLayout.waveDragMax, max(TimelineLayout.waveDragMin, (rz.startValue + dy).rounded()))
+                NSCursor.resizeUpDown.set()
+            case .spectro:
+                let dy = p.y - rz.startPoint.y
+                model.spectroHeightOverride = min(TimelineLayout.spectroDragMax, max(TimelineLayout.spectroDragMin, (rz.startValue + dy).rounded()))
+                NSCursor.resizeUpDown.set()
+            case .stemRow:
+                let dy = p.y - rz.startPoint.y
+                model.stemRowHeightOverride = min(TimelineLayout.stemRowDragMax, max(TimelineLayout.stemRowDragMin, (rz.startValue + dy / max(1, rz.stemDivisor)).rounded()))
+                NSCursor.resizeUpDown.set()
+            }
+            clampVerticalScroll()
+            lanesMoved?()
+            redrawAll()
+            return
+        }
         if overviewDrag {
             NSCursor.closedHand.set()
             viewStart = overviewT(p.x) - overviewDragGrab - visibleSeconds / 2
@@ -3459,7 +3662,13 @@ final class TimelineContentView: NSView {
         defer {
             dragging = false; dragStart = nil; draggingMark = nil; boxStartY = nil; boxLane = nil
             overviewDrag = false; topDrag = false; waveDrag = false; easyRulerDrag = false
+            resizingAxis = nil
             lanesMoved?()
+        }
+        if resizingAxis != nil {
+            NSCursor.arrow.set()
+            needsDisplay = true
+            return
         }
         if overviewDrag {
             NSCursor.openHand.set()

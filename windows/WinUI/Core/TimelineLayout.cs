@@ -44,6 +44,14 @@ public sealed record TimelineLayout(double Width, double Height)
     /// <summary>What an open marker's spectrogram leaves of the notes or stems under it, so they are seen to be there.</summary>
     public const double Peek = 34;
 
+    // Resizable axis clamp bounds (Hybrid v3). Default layout constants above stay unchanged.
+    public const double GutterMin = 124, GutterMax = 280;
+    public const double InspectorMin = 300, InspectorMax = 460, InspectorDefault = 364;
+    public const double OverviewDragMin = 48, OverviewDragMax = 220;
+    public const double WaveDragMin = 64, WaveDragMax = 300;
+    public const double SpectroDragMin = 90, SpectroDragMax = 380;
+    public const double StemRowDragMin = 26, StemRowDragMax = 84;
+
     public bool DetailOpen { get; init; } = true;
     public bool ShowSpectrum { get; init; }
     public bool HasSections { get; init; } = true;
@@ -62,12 +70,27 @@ public sealed record TimelineLayout(double Width, double Height)
     public double Gutter { get; init; } = 196;
     /// <summary>How far down the lanes under <see cref="PinnedHeight"/> are asked to be scrolled.</summary>
     public double ScrollY { get; init; }
+    /// <summary>Optional user-dragged lane heights; null keeps the exact default layout formula.</summary>
+    public double? OverviewOverride { get; init; }
+    public double? WaveOverride { get; init; }
+    public double? SpectroOverride { get; init; }
+    public double? StemRowOverride { get; init; }
 
     private LaneRect Row(double y, double height) => new(0, y, Width, height);
 
     // MARK: what is pinned
 
-    public double OverviewHeight => DetailOpen ? Math.Max(OverviewMin, Math.Min(OverviewIdeal, Height - DetailMinRoom)) : Height;
+    public double OverviewHeight
+    {
+        get
+        {
+            if (!DetailOpen) return Height;
+            double maxFit = Math.Max(OverviewDragMin, Height - DetailMinRoom);
+            if (OverviewOverride is { } o && double.IsFinite(o))
+                return Math.Clamp(o, OverviewDragMin, Math.Min(OverviewDragMax, maxFit));
+            return Math.Max(OverviewMin, Math.Min(OverviewIdeal, Height - DetailMinRoom));
+        }
+    }
     /// <summary>Where the pinned lanes end and the scrolled ones begin.</summary>
     public double PinnedHeight => DetailOpen ? OverviewHeight + Ruler + Markers : Height;
     public LaneRect OverviewLane => Row(0, OverviewHeight);
@@ -80,7 +103,9 @@ public sealed record TimelineLayout(double Width, double Height)
     private double LyricsHeight => HasLyrics ? Lyrics : 0;
     private double Rest => Math.Max(60, Height - PinnedHeight);
 
-    public double StemRow => StemCount <= 2 ? 48 : StemCount <= 4 ? 36 : 26;
+    public double StemRow => StemRowOverride is { } o && double.IsFinite(o)
+        ? Math.Clamp(o, StemRowDragMin, StemRowDragMax)
+        : (StemCount <= 2 ? 48 : StemCount <= 4 ? 36 : 26);
     private bool HasStemsBlock => DetailOpen && (StemCount > 0 || StemsFolded);
     private double StemsHeight => StemCount > 0 ? StemCount * StemRow + StemHeader : StemsFolded ? GroupHeader : 0;
 
@@ -93,7 +118,9 @@ public sealed record TimelineLayout(double Width, double Height)
 
     private bool HasTakes => DetailOpen && TakeCount > 0;
     private double TakesHeight => HasTakes ? TakeHeader + TakeCount * TakeRow + DiffRow : 0;
-    private double SpectroNeed => ShowSpectrum ? SpectroMin : SpectroFold;
+    private double SpectroNeed => ShowSpectrum
+        ? (SpectroOverride is { } o && double.IsFinite(o) ? Math.Clamp(o, SpectroDragMin, SpectroDragMax) : SpectroMin)
+        : SpectroFold;
     /// <summary>Whether the spectrogram comes before the notes: right under an open marker's difference.</summary>
     public bool SpectroFirst => HasTakes;
 
@@ -106,6 +133,8 @@ public sealed record TimelineLayout(double Width, double Height)
     {
         get
         {
+            if (WaveOverride is { } o && double.IsFinite(o))
+                return Row(LyricsBase.Bottom, Math.Clamp(o, WaveDragMin, WaveDragMax));
             double ideal = ShowSpectrum ? WaveWithSpectrum : WaveMax;
             double below = HasTakes ? 0 : StemsHeight + NotesSpace; // at an open marker they follow the spectrogram
             double height = Rest - SectionsHeight - LyricsHeight - below - TakesHeight - SpectroNeed;
@@ -121,6 +150,8 @@ public sealed record TimelineLayout(double Width, double Height)
         get
         {
             if (!DetailOpen || !ShowSpectrum) return LaneRect.None;
+            if (SpectroOverride is { } o && double.IsFinite(o))
+                return Row(SpectroTop, Math.Clamp(o, SpectroDragMin, SpectroDragMax));
             double below = SpectroFirst && (HasNotesBlock || HasStemsBlock)
                 ? (ShowNotes || StemCount > 0 ? Peek : NotesSpace + StemsHeight)
                 : 0;

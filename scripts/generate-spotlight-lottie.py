@@ -244,12 +244,12 @@ NAMES = tuple(SPECS)
 
 # Theme.swift's tokens: light, dark. The dark value is only checked against Theme.swift here.
 TOKENS = {
-    "@canvas": ("FFFFFF", "1C1C1E"), "@surface": ("FFFFFF", "1C1C1E"), "@lane": ("FFFFFF", "1C1C1E"),
-    "@well": ("F6F6F8", "2C2C2E"), "@hairline": ("EBEBEE", "38383A"), "@edge": ("D1D1D6", "48484A"),
-    "@ink": ("1C1C1E", "F2F2F7"), "@primaryInk": ("FFFFFF", "1C1C1E"), "@sub": ("6E6E73", "98989F"),
-    "@faint": ("C7C7CC", "545458"), "@wave": ("A9BBEC", "5068A8"), "@waveNow": ("5B7FD6", "8FA8F0"),
-    "@waveFill": ("EEF2FC", "262E45"), "@waveEdge": ("C9D5F4", "3A4A78"), "@markTone": ("E5655B", "FF8073"),
-    "@markInk": ("FFFFFF", "1C1C1E"), "@dim": ("8E8E93", "8E8E93"), "@hud": ("1C1C1E", "3A3A3C"),
+    "@canvas": ("ECEEF2", "17181C"), "@surface": ("E6E9EF", "1D1F24"), "@lane": ("FFFFFF", "101114"),
+    "@well": ("E5E8EE", "262930"), "@hairline": ("DDE0E7", "292C35"), "@edge": ("C7CCD6", "3D414E"),
+    "@ink": ("171A21", "F1F3F7"), "@primaryInk": ("FFFFFF", "17181C"), "@sub": ("636B7A", "8D94A3"),
+    "@faint": ("AEB5C2", "4B5261"), "@wave": ("AEBFE8", "3F5487"), "@waveNow": ("3B63C8", "80A0F4"),
+    "@waveFill": ("E9EFFD", "232B40"), "@waveEdge": ("A7BCE9", "405891"), "@markTone": ("D45249", "FF7C72"),
+    "@markInk": ("FFFFFF", "17181C"), "@dim": ("8A919E", "8A919E"), "@hud": ("1C1C1E", "3A3A3C"),
     "@hudInk": ("F4F5F8", "F4F5F8"),
 }
 EDGE = "@canvas"                              # the edge colour under everything coloured

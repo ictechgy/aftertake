@@ -199,7 +199,7 @@ struct FeedbackTopBarButton: View {
     }
 }
 
-/// Non-modal one-time speech bubble anchored directly beneath the top-right feedback button.
+/// Non-modal one-time speech bubble anchored to the feedback button (below on top-right Library, beside on bottom-left Rail).
 struct FeedbackTipCallout: View {
     let targetRect: CGRect
     let containerSize: CGSize
@@ -207,49 +207,77 @@ struct FeedbackTipCallout: View {
 
     var body: some View {
         let width = min(272, max(200, containerSize.width - 24))
-        let bubbleLeft = min(max(12, targetRect.midX - width * 0.72), max(12, containerSize.width - width - 12))
+        let besideLeftRail = targetRect.maxY + 120 > containerSize.height
+        let bubbleLeft = besideLeftRail
+            ? min(max(12, targetRect.maxX + 10), max(12, containerSize.width - width - 12))
+            : min(max(12, targetRect.midX - width * 0.72), max(12, containerSize.width - width - 12))
         let caretX = min(max(20, targetRect.midX - bubbleLeft), width - 20)
-        let top = targetRect.maxY + 6
+        let top = besideLeftRail
+            ? max(64, min(targetRect.midY - 46, containerSize.height - 124))
+            : targetRect.maxY + 6
 
-        VStack(alignment: .leading, spacing: 0) {
-            Path { path in
-                path.move(to: CGPoint(x: caretX - 7, y: 7))
-                path.addLine(to: CGPoint(x: caretX, y: 0))
-                path.addLine(to: CGPoint(x: caretX + 7, y: 7))
-                path.closeSubpath()
-            }
-            .fill(Color(Theme.hud))
-            .frame(width: width, height: 7)
-            .padding(.bottom, -1)
+        Group {
+            if besideLeftRail {
+                HStack(alignment: .center, spacing: 0) {
+                    Path { path in
+                        path.move(to: CGPoint(x: 7, y: 0))
+                        path.addLine(to: CGPoint(x: 0, y: 7))
+                        path.addLine(to: CGPoint(x: 7, y: 14))
+                        path.closeSubpath()
+                    }
+                    .fill(Color(Theme.hud))
+                    .frame(width: 7, height: 14)
+                    .padding(.trailing, -1)
+                    .offset(y: max(-30, min(30, targetRect.midY - (top + 46))))
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 9) {
-                    Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(Color(Theme.waveNow))
-                        .padding(.top, 1)
-                    Text("사용 중 버그나 불편한 점, 의견이 있으면 여기에서 바로 제보해 주세요.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Color(Theme.hudInk))
-                        .lineSpacing(2.5)
-                        .fixedSize(horizontal: false, vertical: true)
+                    card(width: width)
                 }
-                HStack {
-                    Spacer(minLength: 0)
-                    Button("알겠어요", action: dismiss)
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Color(Theme.waveNow))
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    Path { path in
+                        path.move(to: CGPoint(x: caretX - 7, y: 7))
+                        path.addLine(to: CGPoint(x: caretX, y: 0))
+                        path.addLine(to: CGPoint(x: caretX + 7, y: 7))
+                        path.closeSubpath()
+                    }
+                    .fill(Color(Theme.hud))
+                    .frame(width: width, height: 7)
+                    .padding(.bottom, -1)
+
+                    card(width: width)
                 }
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 11)
-            .frame(width: width, alignment: .leading)
-            .studioHUD(radius: 10)
         }
         .offset(x: bubbleLeft, y: top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .zIndex(12)
+    }
+
+    private func card(width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.waveNow))
+                    .padding(.top, 1)
+                Text("사용 중 버그나 불편한 점, 의견이 있으면 여기에서 바로 제보해 주세요.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color(Theme.hudInk))
+                    .lineSpacing(2.5)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer(minLength: 0)
+                Button("알겠어요", action: dismiss)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.waveNow))
+            }
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .frame(width: width, alignment: .leading)
+        .studioHUD(radius: 10)
     }
 }
 

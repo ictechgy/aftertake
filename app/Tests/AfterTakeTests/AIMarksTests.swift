@@ -437,7 +437,7 @@ final class AIMarksTests: ProjectTestCase {
         }
         /// The top of what the marker list shows when scrolled as far down as it goes.
         func listEnd() throws -> CGFloat {
-            let list = try XCTUnwrap(scrollViews(host).first { $0.convert($0.bounds, to: host).minX >= 600 }, "the marker list")
+            let list = try XCTUnwrap(scrollViews(host).first { $0.convert($0.bounds, to: host).minX >= 580 }, "the marker list")
             let doc = try XCTUnwrap(list.documentView)
             let clip = list.contentView
             let down = NSPoint(x: clip.bounds.minX, y: doc.isFlipped ? 1e6 : -1e6)

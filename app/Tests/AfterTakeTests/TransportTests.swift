@@ -164,4 +164,99 @@ final class TransportTests: ProjectTestCase {
         XCTAssertEqual(nanCursor.lowerBound, 0.0, accuracy: 1e-9)
         XCTAssertEqual(nanCursor.upperBound, 2.0, accuracy: 1e-9)
     }
+
+    func testTimelineLayoutAxisOverridesClampAndIgnoreNonFinite() {
+        let bounds = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        let base = TimelineLayout(bounds: bounds, showSpectrum: true, stemCount: 4)
+        let nonFinite = TimelineLayout(
+            bounds: bounds,
+            showSpectrum: true,
+            stemCount: 4,
+            overviewOverride: .nan,
+            waveOverride: .infinity,
+            spectroOverride: -.infinity,
+            stemRowOverride: .nan
+        )
+        XCTAssertEqual(nonFinite.overviewHeight, base.overviewHeight)
+        XCTAssertEqual(nonFinite.wave.height, base.wave.height)
+        XCTAssertEqual(nonFinite.spectro.height, base.spectro.height)
+        XCTAssertEqual(nonFinite.stemRow, base.stemRow)
+
+        let low = TimelineLayout(
+            bounds: bounds,
+            showSpectrum: true,
+            stemCount: 4,
+            overviewOverride: 10,
+            waveOverride: 10,
+            spectroOverride: 10,
+            stemRowOverride: 5
+        )
+        XCTAssertEqual(low.overviewHeight, TimelineLayout.overviewDragMin)
+        XCTAssertEqual(low.wave.height, TimelineLayout.waveDragMin)
+        XCTAssertEqual(low.spectro.height, TimelineLayout.spectroDragMin)
+        XCTAssertEqual(low.stemRow, TimelineLayout.stemRowDragMin)
+
+        let high = TimelineLayout(
+            bounds: bounds,
+            showSpectrum: true,
+            stemCount: 4,
+            overviewOverride: 999,
+            waveOverride: 999,
+            spectroOverride: 999,
+            stemRowOverride: 999
+        )
+        XCTAssertEqual(high.overviewHeight, TimelineLayout.overviewDragMax)
+        XCTAssertEqual(high.wave.height, TimelineLayout.waveDragMax)
+        XCTAssertEqual(high.spectro.height, TimelineLayout.spectroDragMax)
+        XCTAssertEqual(high.stemRow, TimelineLayout.stemRowDragMax)
+
+        let lowWin = TimelineLayout(
+            bounds: CGRect(x: 0, y: 0, width: 960, height: 460),
+            showSpectrum: true,
+            overviewOverride: 220
+        )
+        XCTAssertEqual(lowWin.overviewHeight, 460 - TimelineLayout.detailMinRoom)
+    }
+
+    @MainActor
+    func testWorkbenchLayoutResetAndDefaultsIsolation() {
+        let keys = [
+            "showLyrics",
+            "workbench.gutterWidth",
+            "workbench.inspectorWidth",
+            "workbench.overviewHeight",
+            "workbench.waveHeight",
+            "workbench.spectroHeight",
+            "workbench.stemRowHeight",
+        ]
+        let before = keys.map { UserDefaults.standard.object(forKey: $0) }
+        let model = AppModel()
+        XCTAssertTrue(model.showLyrics)
+        XCTAssertFalse(model.hasCustomWorkbenchLayout)
+
+        model.showLyrics = false
+        model.timelineGutterWidth = 999
+        XCTAssertEqual(model.timelineGutterWidth, TimelineLayout.gutterMax)
+        model.rightPanelWidth = 100
+        XCTAssertEqual(model.rightPanelWidth, TimelineLayout.inspectorMin)
+        model.overviewHeightOverride = 140
+        model.waveHeightOverride = 180
+        model.spectroHeightOverride = 240
+        model.stemRowHeightOverride = 48
+        XCTAssertTrue(model.hasCustomWorkbenchLayout)
+
+        model.resetWorkbenchLayoutSizes()
+        XCTAssertFalse(model.hasCustomWorkbenchLayout)
+        XCTAssertEqual(model.timelineGutterWidth, TimelineLayout.gutterPlain)
+        XCTAssertEqual(model.rightPanelWidth, TimelineLayout.inspectorDefault)
+        XCTAssertNil(model.overviewHeightOverride)
+        XCTAssertNil(model.waveHeightOverride)
+        XCTAssertNil(model.spectroHeightOverride)
+        XCTAssertNil(model.stemRowHeightOverride)
+
+        let after = keys.map { UserDefaults.standard.object(forKey: $0) }
+        for (idx, key) in keys.enumerated() {
+            XCTAssertEqual(after[idx] as? NSObject, before[idx] as? NSObject, "UserDefaults key \(key) changed under test")
+        }
+    }
 }

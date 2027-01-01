@@ -106,7 +106,7 @@ public sealed partial class MainWindow
     private void BuildSide()
     {
         _side = new Grid { Background = Ui.Brush("AfterTakePanelBrush") };
-        foreach (var height in new[] { new GridLength(36), GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
+        foreach (var height in new[] { new GridLength(46), GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             _side.RowDefinitions.Add(new RowDefinition { Height = height });
         _sideTabs = new Border();
         _sideTop = new Border();
@@ -125,19 +125,32 @@ public sealed partial class MainWindow
     {
         Button Tab(Pane pane, string name)
         {
+            bool active = _pane == pane;
             var tab = Named(QuietButton(name, () => SwitchPane(pane)), name, "Pane." + pane);
             tab.HorizontalAlignment = HorizontalAlignment.Stretch;
-            tab.Height = 36;
-            tab.CornerRadius = new CornerRadius(0);
-            tab.BorderThickness = new Thickness(0, 0, 0, 2);
-            tab.BorderBrush = Ui.Brush(_pane == pane ? "AfterTakeInkBrush" : "AfterTakeHairlineBrush");
-            tab.Foreground = Ui.Brush(_pane == pane ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
+            tab.Height = 28;
+            tab.CornerRadius = new CornerRadius(7);
+            tab.BorderThickness = new Thickness(0);
+            tab.Background = Ui.Brush(active ? "AfterTakeSegOnBrush" : "AfterTakeGlowEdgeBrush");
+            tab.Foreground = Ui.Brush(active ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
+            tab.FontSize = 12.5;
+            tab.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
             return tab;
         }
-        _sideTabs.Child = Across(0,
-            (Tab(Pane.Marks, T("마커 %lld", marks.Length)), -1),
-            (Tab(Pane.Checkup, T("곡 점검")), -1),
-            (Tab(Pane.Master, T("완성본")), -1));
+        var pillTrack = new Border
+        {
+            Background = Ui.Brush("AfterTakeWellBrush"),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(3),
+            Child = Across(2,
+                (Tab(Pane.Marks, T("마커 %lld", marks.Length)), -1),
+                (Tab(Pane.Checkup, T("곡 점검")), -1),
+                (Tab(Pane.Master, T("완성본")), -1)),
+        };
+        _sideTabs.Padding = new Thickness(14, 9, 14, 9);
+        _sideTabs.BorderBrush = Ui.Brush("AfterTakeHairlineBrush");
+        _sideTabs.BorderThickness = new Thickness(0, 0, 0, 1);
+        _sideTabs.Child = pillTrack;
 
         _sideFirst = null;
         if (_pane == Pane.Marks && open is null)
@@ -468,7 +481,7 @@ public sealed partial class MainWindow
                 Button("곡 점검 시작", CheckupAsync))));
         }
 
-        var rows = Column(2);
+        var rows = Column(8);
         foreach (JsonObject mark in marks)
             if (mark["id"]?.GetValue<string>() is string id) rows.Children.Add(MarkRow(mark, id));
         panel.Children.Add(rows);
@@ -519,12 +532,15 @@ public sealed partial class MainWindow
                 },
                 NumberChip(mark))
             : NumberChip(mark);
-        row.Content = Across(9, (lead, 0), (Column(1, title, words), -1), (status is null ? new Border() : StatusPill(status, tone), 0));
+        row.Content = Across(9, (lead, 0), (Column(3, title, words), -1), (status is null ? new Border() : StatusPill(status, tone), 0));
         row.HorizontalAlignment = HorizontalAlignment.Stretch;
         row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        row.Padding = new Thickness(8, 6, 8, 7);
-        row.MinHeight = 46;
-        if (checkedForDelete) row.Background = Ui.Brush("AfterTakeSelectedBrush");
+        row.Padding = new Thickness(12, 10, 12, 10);
+        row.MinHeight = 56;
+        row.CornerRadius = new CornerRadius(12);
+        row.BorderThickness = new Thickness(1);
+        row.BorderBrush = Ui.Brush(checkedForDelete ? "AfterTakeEdgeBrush" : "AfterTakeCardEdgeBrush");
+        row.Background = Ui.Brush(checkedForDelete ? "AfterTakeSelectedBrush" : "AfterTakeCardBgBrush");
         AutomationProperties.SetName(row, string.Join(", ", new[] { T("마커 %lld", mark["number"]?.GetValue<int>() ?? 0), name, time, status }.Where(s => !string.IsNullOrEmpty(s))));
 
         var flyout = new MenuFlyout();

@@ -24,6 +24,16 @@ public sealed class AppPreferences
     public bool FeedbackTipSeen { get; set; }
     public string? LastSeenReleaseNotesVersion { get; set; }
     public Dictionary<string, bool> GuidesSeen { get; set; } = new();
+    public bool ShowLyrics { get; set; } = true;
+    public double? GutterWidth { get; set; }
+    public double? InspectorWidth { get; set; }
+    public double? OverviewHeight { get; set; }
+    public double? WaveHeight { get; set; }
+    public double? SpectroHeight { get; set; }
+    public double? StemRowHeight { get; set; }
+
+    private static double? ClampAxis(double? value, double min, double max) =>
+        value is { } v && double.IsFinite(v) ? Math.Clamp(v, min, max) : null;
 
     public static AppPreferences Load(string? path = null)
     {
@@ -36,6 +46,12 @@ public sealed class AppPreferences
             p.LastSeenReleaseNotesVersion = string.IsNullOrWhiteSpace(p.LastSeenReleaseNotesVersion)
                 ? null : p.LastSeenReleaseNotesVersion.Trim();
             p.GuidesSeen ??= new();
+            p.GutterWidth = ClampAxis(p.GutterWidth, TimelineLayout.GutterMin, TimelineLayout.GutterMax);
+            p.InspectorWidth = ClampAxis(p.InspectorWidth, TimelineLayout.InspectorMin, TimelineLayout.InspectorMax);
+            p.OverviewHeight = ClampAxis(p.OverviewHeight, TimelineLayout.OverviewDragMin, TimelineLayout.OverviewDragMax);
+            p.WaveHeight = ClampAxis(p.WaveHeight, TimelineLayout.WaveDragMin, TimelineLayout.WaveDragMax);
+            p.SpectroHeight = ClampAxis(p.SpectroHeight, TimelineLayout.SpectroDragMin, TimelineLayout.SpectroDragMax);
+            p.StemRowHeight = ClampAxis(p.StemRowHeight, TimelineLayout.StemRowDragMin, TimelineLayout.StemRowDragMax);
             return p;
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { return new(); }

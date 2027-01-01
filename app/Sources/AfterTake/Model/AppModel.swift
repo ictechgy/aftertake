@@ -951,6 +951,111 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(showStems, forKey: "showStems")
         }
     }
+    /// 가사 줄: toggleable from the left workbench rail.
+    @Published var showLyrics = AppModel.viewPref("showLyrics", true) {
+        didSet {
+            guard showLyrics != oldValue, !Self.debugRun, !Self.underTest else { return }
+            UserDefaults.standard.set(showLyrics, forKey: "showLyrics")
+        }
+    }
+
+    // MARK: resizable workbench layout axes (Hybrid v3, 2027-01-01)
+
+    static func savedAxisValue(_ key: String, min lo: CGFloat, max hi: CGFloat) -> CGFloat? {
+        guard !debugRun, !underTest,
+              UserDefaults.standard.object(forKey: key) != nil else { return nil }
+        let v = CGFloat(UserDefaults.standard.double(forKey: key))
+        guard v.isFinite else { return nil }
+        return min(hi, max(lo, v))
+    }
+
+    private static func storeAxisValue(_ value: CGFloat?, key: String) {
+        guard !debugRun, !underTest else { return }
+        if let value, value.isFinite {
+            UserDefaults.standard.set(Double(value), forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    @Published var timelineGutterWidth: CGFloat = AppModel.savedAxisValue(
+        "workbench.gutterWidth", min: TimelineLayout.gutterMin, max: TimelineLayout.gutterMax
+    ) ?? TimelineLayout.gutterPlain {
+        didSet {
+            let clamped = min(TimelineLayout.gutterMax, max(TimelineLayout.gutterMin, timelineGutterWidth))
+            if clamped != timelineGutterWidth { timelineGutterWidth = clamped; return }
+            guard timelineGutterWidth != oldValue else { return }
+            Self.storeAxisValue(timelineGutterWidth == TimelineLayout.gutterPlain ? nil : timelineGutterWidth,
+                                key: "workbench.gutterWidth")
+        }
+    }
+
+    @Published var rightPanelWidth: CGFloat = AppModel.savedAxisValue(
+        "workbench.inspectorWidth", min: TimelineLayout.inspectorMin, max: TimelineLayout.inspectorMax
+    ) ?? TimelineLayout.inspectorDefault {
+        didSet {
+            let clamped = min(TimelineLayout.inspectorMax, max(TimelineLayout.inspectorMin, rightPanelWidth))
+            if clamped != rightPanelWidth { rightPanelWidth = clamped; return }
+            guard rightPanelWidth != oldValue else { return }
+            Self.storeAxisValue(rightPanelWidth == TimelineLayout.inspectorDefault ? nil : rightPanelWidth,
+                                key: "workbench.inspectorWidth")
+        }
+    }
+
+    @Published var overviewHeightOverride: CGFloat? = AppModel.savedAxisValue(
+        "workbench.overviewHeight", min: TimelineLayout.overviewDragMin, max: TimelineLayout.overviewDragMax
+    ) {
+        didSet {
+            guard overviewHeightOverride != oldValue else { return }
+            Self.storeAxisValue(overviewHeightOverride, key: "workbench.overviewHeight")
+        }
+    }
+
+    @Published var waveHeightOverride: CGFloat? = AppModel.savedAxisValue(
+        "workbench.waveHeight", min: TimelineLayout.waveDragMin, max: TimelineLayout.waveDragMax
+    ) {
+        didSet {
+            guard waveHeightOverride != oldValue else { return }
+            Self.storeAxisValue(waveHeightOverride, key: "workbench.waveHeight")
+        }
+    }
+
+    @Published var spectroHeightOverride: CGFloat? = AppModel.savedAxisValue(
+        "workbench.spectroHeight", min: TimelineLayout.spectroDragMin, max: TimelineLayout.spectroDragMax
+    ) {
+        didSet {
+            guard spectroHeightOverride != oldValue else { return }
+            Self.storeAxisValue(spectroHeightOverride, key: "workbench.spectroHeight")
+        }
+    }
+
+    @Published var stemRowHeightOverride: CGFloat? = AppModel.savedAxisValue(
+        "workbench.stemRowHeight", min: TimelineLayout.stemRowDragMin, max: TimelineLayout.stemRowDragMax
+    ) {
+        didSet {
+            guard stemRowHeightOverride != oldValue else { return }
+            Self.storeAxisValue(stemRowHeightOverride, key: "workbench.stemRowHeight")
+        }
+    }
+
+    var hasCustomWorkbenchLayout: Bool {
+        timelineGutterWidth != TimelineLayout.gutterPlain
+            || rightPanelWidth != TimelineLayout.inspectorDefault
+            || overviewHeightOverride != nil
+            || waveHeightOverride != nil
+            || spectroHeightOverride != nil
+            || stemRowHeightOverride != nil
+    }
+
+    func resetWorkbenchLayoutSizes() {
+        timelineGutterWidth = TimelineLayout.gutterPlain
+        rightPanelWidth = TimelineLayout.inspectorDefault
+        overviewHeightOverride = nil
+        waveHeightOverride = nil
+        spectroHeightOverride = nil
+        stemRowHeightOverride = nil
+    }
+
     var hasStems: Bool { !(stems?.present.isEmpty ?? true) }
 
     /// 음표: the lane is there while melody.json has notes; with no part shown it is folded to its header row.

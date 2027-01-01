@@ -25,6 +25,7 @@ internal static partial class Program
         NoteHits();
         SungLines();
         LaneWaveforms();
+        AxisOverrides();
         LaneFilesThatAreWrong();
         ContractFixtures();
     }
@@ -276,6 +277,37 @@ internal static partial class Program
         Check(Asks(kept.Missing([c, b]), c, b) && kept.Of(1, "a.wav").IsEmpty && kept.Count == 1, "another marker's fix in the slot takes the place of the one before it");
         kept.Clear();
         Check(kept.Count == 0 && Asks(kept.Missing([b]), b), "nothing is left for the next song");
+    }
+
+    private static void AxisOverrides()
+    {
+        var baseLayout = new TimelineLayout(1200, 800) { ShowSpectrum = true, StemCount = 4 };
+        var nonFinite = baseLayout with
+        {
+            OverviewOverride = double.NaN,
+            WaveOverride = double.PositiveInfinity,
+            SpectroOverride = double.NegativeInfinity,
+            StemRowOverride = double.NaN,
+        };
+        Check(nonFinite.OverviewHeight == baseLayout.OverviewHeight
+            && nonFinite.Wave.Height == baseLayout.Wave.Height
+            && nonFinite.Spectro.Height == baseLayout.Spectro.Height
+            && nonFinite.StemRow == baseLayout.StemRow, "non-finite overrides fall back to defaults");
+
+        var clampedLow = baseLayout with { OverviewOverride = 10, WaveOverride = 10, SpectroOverride = 10, StemRowOverride = 5 };
+        Check(clampedLow.OverviewHeight == TimelineLayout.OverviewDragMin
+            && clampedLow.Wave.Height == TimelineLayout.WaveDragMin
+            && clampedLow.Spectro.Height == TimelineLayout.SpectroDragMin
+            && clampedLow.StemRow == TimelineLayout.StemRowDragMin, "small overrides clamp to drag mins");
+
+        var clampedHigh = baseLayout with { OverviewOverride = 999, WaveOverride = 999, SpectroOverride = 999, StemRowOverride = 999 };
+        Check(clampedHigh.OverviewHeight == TimelineLayout.OverviewDragMax
+            && clampedHigh.Wave.Height == TimelineLayout.WaveDragMax
+            && clampedHigh.Spectro.Height == TimelineLayout.SpectroDragMax
+            && clampedHigh.StemRow == TimelineLayout.StemRowDragMax, "large overrides clamp to drag maxes");
+
+        var lowWindow = new TimelineLayout(960, 460) { ShowSpectrum = true, OverviewOverride = 220 };
+        Check(lowWindow.OverviewHeight == 460 - TimelineLayout.DetailMinRoom, "overview override respects detail min room");
     }
 
     private static void LaneFilesThatAreWrong()

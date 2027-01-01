@@ -57,6 +57,33 @@ internal static partial class Program
             File.WriteAllText(file, """{"theme":"blue","language":"bad","guides_seen":null,"last_seen_release_notes_version":"  "}""");
             Check(AppPreferences.Load(file) is { Language: "system", Theme: "system", GuidesSeen.Count: 0, LastSeenReleaseNotesVersion: null }, "Invalid settings");
 
+            var layoutPrefs = new AppPreferences
+            {
+                ShowLyrics = false,
+                GutterWidth = 180,
+                InspectorWidth = 400,
+                OverviewHeight = 140,
+                WaveHeight = 180,
+                SpectroHeight = 240,
+                StemRowHeight = 44,
+            };
+            layoutPrefs.Save(file);
+            var loadedLayout = AppPreferences.Load(file);
+            Check(!loadedLayout.ShowLyrics && loadedLayout.GutterWidth == 180 && loadedLayout.InspectorWidth == 400
+                && loadedLayout.OverviewHeight == 140 && loadedLayout.WaveHeight == 180
+                && loadedLayout.SpectroHeight == 240 && loadedLayout.StemRowHeight == 44,
+                "Workbench layout preferences round-trip");
+            File.WriteAllText(file, """{"show_lyrics":true,"gutter_width":999,"inspector_width":50,"overview_height":10,"wave_height":999,"spectro_height":5,"stem_row_height":999}""");
+            var clampedLayout = AppPreferences.Load(file);
+            Check(clampedLayout.ShowLyrics
+                && clampedLayout.GutterWidth == TimelineLayout.GutterMax
+                && clampedLayout.InspectorWidth == TimelineLayout.InspectorMin
+                && clampedLayout.OverviewHeight == TimelineLayout.OverviewDragMin
+                && clampedLayout.WaveHeight == TimelineLayout.WaveDragMax
+                && clampedLayout.SpectroHeight == TimelineLayout.SpectroDragMin
+                && clampedLayout.StemRowHeight == TimelineLayout.StemRowDragMax,
+                "Workbench layout preferences clamp out-of-range values");
+
             // ReleaseNotesCatalog launch policy
             Check(ReleaseNotesCatalog.EvaluateLaunch("0.2.0", null, hasExistingUserHistory: false, isShowingFirstLaunchLanguage: false, suppressed: false).Kind == ReleaseNotesLaunchKind.RecordSilently, "Fresh install records release notes silently");
             Check(ReleaseNotesCatalog.EvaluateLaunch("0.2.0", null, hasExistingUserHistory: true, isShowingFirstLaunchLanguage: false, suppressed: false) is { Kind: ReleaseNotesLaunchKind.PresentAndRecord, Version: "0.2.0" }, "Existing user upgrading from 0.1.0 sees 0.2.0 notes");

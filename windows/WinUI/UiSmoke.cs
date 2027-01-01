@@ -774,8 +774,9 @@ public sealed partial class MainWindow
                     Must(Rgb(Ui.Brush("AfterTakeWellBrush")) == well, $"{view}, {theme}: a well is {Rgb(Ui.Brush("AfterTakeWellBrush"))}, not {well}");
                     Must(Rgb(((Border)sample.Children[0]).Background) == canvas, $"{view}, {theme}: ThemeResource gives {Rgb(((Border)sample.Children[0]).Background)} for the canvas, not {canvas}");
                     Must(Rgb(((Border)sample.Children[1]).Background) == well, $"{view}, {theme}: ThemeResource gives {Rgb(((Border)sample.Children[1]).Background)} for a well, not {well}");
+                    string expectedPage = view == "song" ? (theme == "dark" ? "#1C1E23" : "#F5F6F9") : canvas;
                     Brush page = view == "song" ? _side!.Background : ((Panel)_contentHost.Children[0]).Background;
-                    Must(Rgb(page) == canvas, $"{view}, {theme}: the page kept {Rgb(page)}");
+                    Must(Rgb(page) == expectedPage, $"{view}, {theme}: the page kept {Rgb(page)}, not {expectedPage}");
                     measured[theme] = new JsonObject { ["canvas"] = Rgb(_root.Background), ["well"] = Rgb(((Border)sample.Children[1]).Background) };
                     looks++;
                 }
@@ -946,8 +947,8 @@ public sealed partial class MainWindow
     // What Theme.swift says for `canvas` and `well` (scripts/harness.py tier0 holds these against it).
     private static readonly Dictionary<string, (string Canvas, string Well)> Expected = new()
     {
-        ["light"] = ("#FFFFFF", "#F6F6F8"),
-        ["dark"] = ("#1C1C1E", "#2C2C2E"),
+        ["light"] = ("#ECEEF2", "#E5E8EE"),
+        ["dark"] = ("#17181C", "#262930"),
     };
 
     private static string Rgb(Brush? brush) => brush is SolidColorBrush { Color: var c } ? SmokeReport.Rgb(c.R, c.G, c.B) : "none";

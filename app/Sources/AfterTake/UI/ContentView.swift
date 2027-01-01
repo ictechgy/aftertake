@@ -370,16 +370,17 @@ struct ContentView: View {
         VStack(spacing: 0) {
             TopBar(model: model)
             HStack(spacing: 0) {
+                WorkbenchRail(model: model)
                 TimelineRepresentable(model: model)
-                    .frame(minWidth: 480, minHeight: 300)
+                    .frame(minWidth: 420, minHeight: 300)
                     .overlay(alignment: .bottomTrailing) {
                         StemsActivityHUD(model: model)
                             .padding(14)
                     }
                     .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.waveform: $0] }
-                Rectangle().fill(Color(Theme.line)).frame(width: 1)
+                InspectorSplitter(model: model)
                 MarksPanel(model: model)
-                    .frame(width: 344)
+                    .frame(width: model.rightPanelWidth)
                     .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.rightPanel: $0] }
             }
         }

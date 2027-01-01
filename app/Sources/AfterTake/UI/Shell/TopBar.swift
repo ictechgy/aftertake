@@ -71,6 +71,7 @@ struct TopBar: View {
 
     private func bar(_ d: Detail) -> some View {
         let lanes = model.showDetailStage && model.selectedMark != nil && model.compareFix != nil
+        let formatMeta = Self.formatMeta(model)
         return HStack(spacing: Self.itemSpacing) {
             SongListButton(model: model, size: 12.5)
                 .frame(height: 34)
@@ -78,71 +79,96 @@ struct TopBar: View {
             if d.titleMax > 0 {
                 Rectangle()
                     .fill(Color(Theme.edge))
-                    .frame(width: 1, height: 18)
-                    .padding(.horizontal, 6)
-                Text(model.title)
-                    .font(.system(size: 14.5, weight: .bold))
-                    .foregroundStyle(Color(Theme.ink))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: d.titleMax, alignment: .leading)
-                    .help(model.title)
-            }
-
-            HStack(spacing: 4) {
-                Button { model.goToStart() } label: {
-                    Image(systemName: "backward.end.fill")
-                        .font(.system(size: 12.5, weight: .medium))
+                    .frame(width: 1, height: 22)
+                    .padding(.horizontal, 4)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.title)
+                        .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(Color(Theme.ink))
-                        .frame(width: Self.transportBackWidth, height: 34)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.clear))
-                        .contentShape(Rectangle())
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let formatMeta {
+                        Text(verbatim: formatMeta)
+                            .font(Theme.digits(11))
+                            .foregroundStyle(Color(Theme.sub))
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: d.titleMax, alignment: .leading)
+                .help(model.title)
+            }
+
+            Spacer(minLength: 4)
+
+            // Recessed LCD transport capsule (Hybrid v3, Option C)
+            HStack(spacing: 6) {
+                HStack(spacing: 2) {
+                    Button { model.goToStart() } label: {
+                        Image(systemName: "backward.end.fill")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color(Theme.ink))
+                            .frame(width: Self.transportBackWidth - 4, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(String(localized: "처음으로 (Home)"))
+                    .accessibilityLabel(String(localized: "처음으로"))
+
+                    Button { model.togglePlay() } label: {
+                        PlayGlyph(playing: model.isPlaying)
+                            .fill(Color(Theme.primaryInk))
+                            .frame(width: 11.5, height: 11.5)
+                            .frame(width: Self.transportPlayWidth - 6, height: 30)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(Theme.ink)))
+                    }
+                    .buttonStyle(.plain)
+                    .help(model.isPlaying ? String(localized: "일시정지 (Space)") : String(localized: "재생 (Space)"))
+                    .accessibilityLabel(model.isPlaying ? String(localized: "일시정지") : String(localized: "재생"))
+                }
+                .fixedSize()
+
+                Readout(model: model, showRange: d.range)
+
+                if d.meter {
+                    LevelMeter(model: model, clock: model.clock)
+                        .frame(width: Self.meterWidth, alignment: .leading)
+                }
+
+                Rectangle()
+                    .fill(Color(Theme.lcdEdge))
+                    .frame(width: 1, height: 18)
+
+                Button { model.toggleLoopingByUser() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "repeat").font(.system(size: 11.5, weight: .bold))
+                        if d.loopWord { Text("구간 반복").lineLimit(1).fixedSize() }
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(model.looping ? Theme.waveNow : Theme.sub))
+                    .padding(.horizontal, d.loopWord ? 8 : 0)
+                    .frame(width: d.loopWord ? nil : 28, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color(model.looping ? Theme.waveFill : .clear)))
+                    .overlay {
+                        if model.looping {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color(Theme.waveEdge), lineWidth: 1)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(String(localized: "처음으로 (Home)"))
-                .accessibilityLabel(String(localized: "처음으로"))
+                .help(model.looping ? String(localized: "구간 반복 끄기 (L)") : String(localized: "구간 반복 (L) · 구간이 없으면 현재 위치 앞뒤 2초를 반복해요"))
+                .accessibilityLabel(model.looping ? String(localized: "구간 반복, 켜짐") : String(localized: "구간 반복, 꺼짐"))
+                .fixedSize()
 
-                Button { model.togglePlay() } label: {
-                    PlayGlyph(playing: model.isPlaying)
-                        .fill(Color(Theme.primaryInk))
-                        .frame(width: 12, height: 12)
-                        .frame(width: Self.transportPlayWidth, height: 34)
-                        .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Color(Theme.ink)))
-                }
-                .buttonStyle(.plain)
-                .help(model.isPlaying ? String(localized: "일시정지 (Space)") : String(localized: "재생 (Space)"))
-                .accessibilityLabel(model.isPlaying ? String(localized: "일시정지") : String(localized: "재생"))
+                speedControl
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(Theme.lcd)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color(Theme.lcdEdge), lineWidth: 1))
             .fixedSize()
-
-            Readout(model: model, showRange: d.range)
-
-            if d.meter {
-                LevelMeter(model: model, clock: model.clock)
-                    .frame(width: Self.meterWidth, alignment: .leading)
-            }
-
-            Button { model.toggleLoopingByUser() } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "repeat").font(.system(size: 12, weight: .bold))
-                    if d.loopWord { Text("구간 반복").lineLimit(1).fixedSize() }
-                }
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(Color(model.looping ? Theme.ink : Theme.sub))
-                .padding(.horizontal, d.loopWord ? 10 : 0)
-                .frame(width: d.loopWord ? nil : Self.iconButtonWidth, height: 34)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-                    .fill(Color(model.looping ? Theme.selected : Theme.lane)))
-                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-                    .strokeBorder(Color(model.looping ? Theme.ink : Theme.edge), lineWidth: model.looping ? 1.5 : 1))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(model.looping ? String(localized: "구간 반복 끄기 (L)") : String(localized: "구간 반복 (L) · 구간이 없으면 현재 위치 앞뒤 2초를 반복해요"))
-            .accessibilityLabel(model.looping ? String(localized: "구간 반복, 켜짐") : String(localized: "구간 반복, 꺼짐"))
-            .fixedSize()
-
-            speedControl
 
             activeShortcutPills
 
@@ -163,12 +189,20 @@ struct TopBar: View {
                 .fixedSize()
             }
 
-            if d.pill != .none {
-                ConnectionStatusPill(model: model, compact: d.pill == .compact)
-            }
-
             rightCluster(shortSave: d.shortSave)
         }
+    }
+
+    private static func formatMeta(_ model: AppModel) -> String? {
+        guard model.root != nil else { return nil }
+        var parts: [String] = []
+        if let sr = model.meta?.sample_rate, sr > 0 {
+            let khz = sr % 1000 == 0 ? "\(sr / 1000) kHz" : String(format: "%.1f kHz", Double(sr) / 1000.0)
+            parts.append(khz)
+        }
+        if model.duration > 0 { parts.append(Fmt.clock(model.duration)) }
+        if let bpm = model.tempo?.bpm, bpm > 0 { parts.append("\(Int(bpm.rounded())) BPM") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var speedControl: some View {
@@ -182,23 +216,28 @@ struct TopBar: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            HStack(spacing: 4) {
-                Text(Fmt.speed(model.speed))
-                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Color(modified ? Theme.waveNow : Theme.ink))
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(Color(modified ? Theme.waveNow : Theme.sub))
-            }
-            .frame(width: Self.speedMenuWidth, height: 34)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-                .fill(Color(modified ? Theme.waveFill : (speedHover ? Theme.well : Theme.lane))))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-                .strokeBorder(Color(modified ? Theme.waveNow : (speedHover ? Theme.ink.withAlphaComponent(0.28) : Theme.edge)), lineWidth: 1))
-            .contentShape(Rectangle())
+            Text(Fmt.speed(model.speed))
+                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Color(modified ? Theme.waveNow : Theme.ink))
+                .padding(.trailing, 12)
+                .frame(width: Self.speedMenuWidth, height: 28)
+                .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .frame(width: Self.speedMenuWidth, height: 28)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(Color(modified ? Theme.waveFill : (speedHover ? Theme.well : .clear))))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .strokeBorder(Color(modified ? Theme.waveEdge : (speedHover ? Theme.edge : .clear)), lineWidth: 1))
+        .overlay(alignment: .trailing) {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(Color(modified ? Theme.waveNow : Theme.sub))
+                .padding(.trailing, 8)
+                .allowsHitTesting(false)
+        }
+        .contentShape(Rectangle())
         .onHover { speedHover = $0 }
         .fixedSize()
         .help(String(localized: "재생 속도 바꾸기 · 음높이는 그대로 ([ ] 키)"))
@@ -252,14 +291,14 @@ struct TopBar: View {
                       selection: Binding(get: { model.activeSlot == Player.masterSlot ? 0 : 1 },
                                          set: { s in if (s == 0) != (model.activeSlot == Player.masterSlot) { model.toggleAB() } }),
                       compact: true)
-            .frame(maxWidth: 180, alignment: .leading)
+            .frame(maxWidth: 220, alignment: .leading)
             .help("완성본과 코덱 미리듣기 전환 (` 키). 0은 원본, 1–9는 열린 마커의 수정본으로 가요")
         } else if model.master != nil || model.activeSlot != 0 || !model.visibleComparisonFixes.isEmpty || model.compareFix != nil {
             Segmented(items: [(0, String(localized: "원본")), (1, model.fixedLabel)],
                       selection: Binding(get: { model.activeSlot == 0 ? 0 : 1 },
                                          set: { v in if (v == 0) != (model.activeSlot == 0) { model.toggleAB() } }),
                       compact: true, tints: [1: Theme.candidate])
-            .frame(maxWidth: 180, alignment: .leading)
+            .frame(maxWidth: 220, alignment: .leading)
             .help("원본과 수정본 전환 (` 키). 마커를 열면 그 마커의 수정본이 타임라인에 줄로 놓이고, 숫자 키로 골라 들어요")
             .anchorPreference(key: ABSwitchAnchor.self, value: .bounds) { $0 }
             .onChange(of: model.activeSlot) { _, _ in if !AppModel.debugRun { abHintSeen = true } }
@@ -284,12 +323,6 @@ struct TopBar: View {
             .opacity(model.canUndo ? 1 : 0.35)
             .help(String(localized: "방금 작업 되돌리기 (⌘Z)"))
             .accessibilityLabel(String(localized: "되돌리기"))
-
-            FeedbackTopBarButton(compact: true) { model.showFeedbackSheet = true }
-                .frame(width: Self.iconButtonWidth, height: 34)
-
-            SettingsButton()
-                .frame(width: Self.iconButtonWidth, height: 34)
 
             overflowMenu
 
@@ -415,6 +448,12 @@ private struct TopBarMorePopover: View {
                     Panels.exportProjectArchive(model)
                 }
                 .disabled(!model.canExportProjectArchive)
+                EasyRowLine()
+                popoverRow(symbol: "arrow.counterclockwise", title: String(localized: "레이아웃 크기 초기화")) {
+                    close()
+                    model.resetWorkbenchLayoutSizes()
+                }
+                .disabled(!model.hasCustomWorkbenchLayout)
 
                 if model.linkedBeatURL != nil {
                     EasyRowLine()

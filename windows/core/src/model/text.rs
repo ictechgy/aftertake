@@ -234,7 +234,7 @@ pub fn part_name(id: &str, fallback: &str) -> Text {
         "fx" => "효과음",
         "brass" => "금관",
         "woodwinds" => "목관",
-        "other" => "기타 음원",
+        "other" => "그 밖",
         _ => return Text::plain(fallback),
     };
     Text::key(key)
@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn names_fall_back_to_what_the_file_says() {
         assert_eq!(part_name("guitar", "?").korean(), "기타");
-        assert_eq!(part_name("other", "?").korean(), "기타 음원");
+        assert_eq!(part_name("other", "?").korean(), "그 밖");
         assert_eq!(part_name("theremin", "테레민").korean(), "테레민");
         assert_eq!(section_name("2절").korean(), "2절");
         assert_eq!(section_name("[Rap]"), Text::plain("[Rap]"));

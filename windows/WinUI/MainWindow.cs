@@ -92,6 +92,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private Border? _songTransportHost;
     private Border? _songBannerHost;
     private Border? _songSidePanelHost;
+    private ColumnDefinition? _sideColumn;
+    private bool _resizingSide;
+    private double _sideDragStartX, _sideDragStartWidth;
     private Border? _checkupHudHost;
     private Border? _stemsHudHost;
     private Border? _bandBarHost;
@@ -290,11 +293,16 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
         _stemsHudTitle = _stemsHudPct = _stemsHudDetail = _stemsHudEta = null;
         _stemsHudBar = null;
+        _stemsButton = null;
+        _feedbackButton = null;
         _footerPanel = null;
         _songLayout = null;
         _songTransportHost = null;
         _songBannerHost = null;
+        _railHost = null;
         _songSidePanelHost = null;
+        _sideColumn = null;
+        _resizingSide = false;
         _checkupHudHost = null;
         _stemsHudHost = null;
         _bandBarHost = null;
@@ -884,11 +892,26 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         var rect = _feedbackButton.TransformToVisual(_root)
             .TransformBounds(new Windows.Foundation.Rect(0, 0, _feedbackButton.ActualWidth, _feedbackButton.ActualHeight));
         double bubbleW = Math.Min(276, Math.Max(200, _root.ActualWidth - 24));
-        double left = Math.Clamp(rect.X + rect.Width / 2 - bubbleW * 0.72, 12, Math.Max(12, _root.ActualWidth - bubbleW - 12));
-        double top = Math.Clamp(rect.Bottom + 6, 48, Math.Max(48, _root.ActualHeight - 120));
-        double caretLeft = Math.Clamp(rect.X + rect.Width / 2 - left - 7, 14, bubbleW - 28);
+        bool besideLeftRail = rect.X < 100 || rect.Bottom + 120 > _root.ActualHeight;
+        double left, top;
+        if (besideLeftRail)
+        {
+            left = Math.Clamp(rect.Right + 10, 12, Math.Max(12, _root.ActualWidth - bubbleW - 12));
+            top = Math.Clamp(rect.Y - 40, 48, Math.Max(48, _root.ActualHeight - 130));
+            if (_feedbackTipCaret is not null) _feedbackTipCaret.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            left = Math.Clamp(rect.X + rect.Width / 2 - bubbleW * 0.72, 12, Math.Max(12, _root.ActualWidth - bubbleW - 12));
+            top = Math.Clamp(rect.Bottom + 6, 48, Math.Max(48, _root.ActualHeight - 120));
+            double caretLeft = Math.Clamp(rect.X + rect.Width / 2 - left - 7, 14, bubbleW - 28);
+            if (_feedbackTipCaret is not null)
+            {
+                _feedbackTipCaret.Visibility = Visibility.Visible;
+                _feedbackTipCaret.Margin = new Thickness(caretLeft, 0, 0, -1);
+            }
+        }
         _feedbackTipHost.Margin = new Thickness(left, top, 0, 0);
-        if (_feedbackTipCaret is not null) _feedbackTipCaret.Margin = new Thickness(caretLeft, 0, 0, -1);
         _feedbackTipHost.Visibility = Visibility.Visible;
     }
 
@@ -1539,16 +1562,25 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             Grid.SetRow(_songBannerHost, 1);
             layout.Children.Add(_songBannerHost);
 
-            var body = new Grid { ColumnSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush") };
+            var body = new Grid { Background = Ui.Brush("AfterTakeHairlineBrush") };
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
             body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(344) });
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            double sideWidth = _prefs.InspectorWidth is { } savedW && double.IsFinite(savedW)
+                ? Math.Clamp(savedW, TimelineLayout.InspectorMin, TimelineLayout.InspectorMax)
+                : TimelineLayout.InspectorDefault;
+            _sideColumn = new ColumnDefinition { Width = new GridLength(sideWidth) };
+            body.ColumnDefinitions.Add(_sideColumn);
             Grid.SetRow(body, 2);
             layout.Children.Add(body);
+
+            _railHost = new Border();
+            body.Children.Add(_railHost);
 
             var stage = new Grid { Background = Ui.Brush("AfterTakeCanvasBrush") };
             stage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             stage.RowDefinitions.Add(new RowDefinition());
-            stage.Children.Add(_stageHost = new Border());
+            stage.Children.Add(_stageHost = new Border { Visibility = Visibility.Collapsed });
             _waveform = _timeline.Attach();
             Grid.SetRow(_waveform, 1);
             stage.Children.Add(_waveform);
@@ -1582,10 +1614,58 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             Grid.SetRow(_bandBarHost, 1);
             stage.Children.Add(_bandBarHost);
 
+            Grid.SetColumn(stage, 1);
             body.Children.Add(stage);
 
+            var sideSplitter = new Border
+            {
+                Background = Ui.Brush("AfterTakePanelBrush"),
+                BorderBrush = Ui.Brush("AfterTakeHairlineBrush"),
+                BorderThickness = new Thickness(1, 0, 0, 0),
+                IsDoubleTapEnabled = true,
+            };
+            sideSplitter.PointerEntered += (_, _) => { sideSplitter.BorderBrush = Ui.Brush("AfterTakeWaveNowBrush"); sideSplitter.BorderThickness = new Thickness(2, 0, 0, 0); };
+            sideSplitter.PointerExited += (_, _) => { if (!_resizingSide) { sideSplitter.BorderBrush = Ui.Brush("AfterTakeHairlineBrush"); sideSplitter.BorderThickness = new Thickness(1, 0, 0, 0); } };
+            sideSplitter.PointerPressed += (_, e) =>
+            {
+                if (_sideColumn is null) return;
+                _resizingSide = true;
+                _sideDragStartX = e.GetCurrentPoint(_root).Position.X;
+                _sideDragStartWidth = _sideColumn.Width.Value;
+                sideSplitter.CapturePointer(e.Pointer);
+                sideSplitter.BorderBrush = Ui.Brush("AfterTakeWaveNowBrush");
+                sideSplitter.BorderThickness = new Thickness(2, 0, 0, 0);
+            };
+            sideSplitter.PointerMoved += (_, e) =>
+            {
+                if (!_resizingSide || _sideColumn is null) return;
+                double dx = e.GetCurrentPoint(_root).Position.X - _sideDragStartX;
+                double next = Math.Clamp(Math.Round(_sideDragStartWidth - dx), TimelineLayout.InspectorMin, TimelineLayout.InspectorMax);
+                _sideColumn.Width = new GridLength(next);
+                _prefs.InspectorWidth = next;
+            };
+            sideSplitter.PointerReleased += (_, e) =>
+            {
+                if (!_resizingSide) return;
+                _resizingSide = false;
+                sideSplitter.ReleasePointerCapture(e.Pointer);
+                sideSplitter.BorderBrush = Ui.Brush("AfterTakeHairlineBrush");
+                sideSplitter.BorderThickness = new Thickness(1, 0, 0, 0);
+                try { _prefs.Save(); } catch (IOException) { }
+            };
+            sideSplitter.DoubleTapped += (_, _) =>
+            {
+                if (_sideColumn is null) return;
+                _sideColumn.Width = new GridLength(TimelineLayout.InspectorDefault);
+                _prefs.InspectorWidth = null;
+                try { _prefs.Save(); } catch (IOException) { }
+            };
+            ToolTipService.SetToolTip(sideSplitter, Strings.T("드래그해 우측 패널 너비 조절 · 더블클릭 초기화"));
+            Grid.SetColumn(sideSplitter, 2);
+            body.Children.Add(sideSplitter);
+
             _songSidePanelHost = new Border();
-            Grid.SetColumn(_songSidePanelHost, 1);
+            Grid.SetColumn(_songSidePanelHost, 3);
             body.Children.Add(_songSidePanelHost);
 
             PopulateFooter(layout, 3);
@@ -1638,7 +1718,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
         KeepFocus(_songTransportHost, () => _songTransportHost.Child = BuildTransportBar());
         _songBannerHost.Child = SavingStoppedBar();
-        KeepFocus(_stageHost, () => _stageHost.Child = BuildStageControls());
+        if (_railHost is not null) KeepFocus(_railHost, () => _railHost.Child = BuildWorkbenchRail());
         RefreshSidePanel();
         ShowTimeline();
         UpdateCheckupHud();
