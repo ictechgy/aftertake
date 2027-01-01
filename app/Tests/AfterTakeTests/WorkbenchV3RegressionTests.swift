@@ -169,4 +169,43 @@ final class WorkbenchV3RegressionTests: XCTestCase {
         XCTAssertEqual(TopBar.speedMenuWidth, 64)
         XCTAssertLessThanOrEqual(hosting.frame.width, 960)
     }
+
+    @MainActor
+    func testInspectorSplitterMouseViewSlopDragAndDoubleClickReset() throws {
+        let model = AppModel()
+        model.rightPanelWidth = TimelineLayout.inspectorDefault
+        let view = InspectorSplitterMouseView(frame: CGRect(x: 0, y: 0, width: 9, height: 400))
+        view.model = model
+
+        func event(_ type: NSEvent.EventType, x: CGFloat, clicks: Int = 1) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type,
+                location: NSPoint(x: x, y: 100),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 1,
+                clickCount: clicks,
+                pressure: type == .leftMouseUp ? 0 : 1
+            ))
+        }
+
+        // Sub-2pt drag stays ignored.
+        view.mouseDown(with: try event(.leftMouseDown, x: 500))
+        view.mouseDragged(with: try event(.leftMouseDragged, x: 499))
+        view.mouseUp(with: try event(.leftMouseUp, x: 499))
+        XCTAssertEqual(model.rightPanelWidth, TimelineLayout.inspectorDefault)
+
+        // 40pt drag left widens the right panel from 364 to 404.
+        view.mouseDown(with: try event(.leftMouseDown, x: 500))
+        view.mouseDragged(with: try event(.leftMouseDragged, x: 460))
+        view.mouseUp(with: try event(.leftMouseUp, x: 460))
+        XCTAssertEqual(model.rightPanelWidth, 404)
+
+        // Double-click resets back to inspectorDefault (364).
+        view.mouseDown(with: try event(.leftMouseDown, x: 460, clicks: 2))
+        view.mouseUp(with: try event(.leftMouseUp, x: 460, clicks: 2))
+        XCTAssertEqual(model.rightPanelWidth, TimelineLayout.inspectorDefault)
+    }
 }

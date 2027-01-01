@@ -278,58 +278,25 @@ private struct WorkbenchRailButton: View {
 struct InspectorSplitter: View {
     @ObservedObject var model: AppModel
     @State private var hover = false
-    @State private var dragStartWidth: CGFloat? = nil
-    @GestureState private var isDragging = false
+    @State private var isDragging = false
 
     var body: some View {
         ZStack {
             Rectangle()
                 .fill(Color(Theme.hairline))
                 .frame(width: 1)
-            if hover || isDragging || dragStartWidth != nil {
+                .allowsHitTesting(false)
+            if hover || isDragging {
                 Rectangle()
                     .fill(Color(Theme.waveNow))
                     .frame(width: 2)
+                    .allowsHitTesting(false)
             }
+            InspectorSplitterHandler(model: model, hover: $hover, isDragging: $isDragging)
         }
         .frame(width: 9)
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
-        .onHover { inside in
-            hover = inside
-            if inside {
-                NSCursor.resizeLeftRight.set()
-            } else if !isDragging && dragStartWidth == nil {
-                NSCursor.arrow.set()
-            }
-        }
-        .gesture(
-            DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                .updating($isDragging) { _, state, _ in state = true }
-                .onChanged { value in
-                    if dragStartWidth == nil { dragStartWidth = model.rightPanelWidth }
-                    NSCursor.resizeLeftRight.set()
-                    guard let start = dragStartWidth else { return }
-                    let next = (start - value.translation.width).rounded()
-                    model.rightPanelWidth = min(TimelineLayout.inspectorMax, max(TimelineLayout.inspectorMin, next))
-                }
-                .onEnded { _ in
-                    dragStartWidth = nil
-                    if !hover { NSCursor.arrow.set() }
-                }
-        )
-        .onChange(of: isDragging) { _, dragging in
-            if !dragging {
-                dragStartWidth = nil
-                if !hover { NSCursor.arrow.set() }
-            }
-        }
-        .onTapGesture(count: 2) {
-            model.rightPanelWidth = TimelineLayout.inspectorDefault
-        }
-        .onDisappear {
-            if hover || isDragging || dragStartWidth != nil { NSCursor.arrow.set() }
-        }
         .smokeHook("workbench.inspectorSplitter")
         .help(String(localized: "드래그해 우측 패널 너비 조절 · 더블클릭 초기화"))
         .accessibilityLabel(String(localized: "우측 패널 너비 조절선"))
@@ -344,5 +311,116 @@ struct InspectorSplitter: View {
                 break
             }
         }
+    }
+}
+
+final class InspectorSplitterMouseView: NSView {
+    var model: AppModel?
+    var onHoverChanged: ((Bool) -> Void)?
+    var onDraggingChanged: ((Bool) -> Void)?
+
+    private var tracking: NSTrackingArea?
+    private var hover = false
+    private var dragging = false
+    private var moved = false
+    private var startScreenX: CGFloat = 0
+    private var startWidth: CGFloat = TimelineLayout.inspectorDefault
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hover = true
+        onHoverChanged?(true)
+        NSCursor.resizeLeftRight.set()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hover = false
+        onHoverChanged?(false)
+        if !dragging { NSCursor.arrow.set() }
+    }
+
+    private func screenX(of event: NSEvent) -> CGFloat {
+        event.window?.convertPoint(toScreen: event.locationInWindow).x ?? event.locationInWindow.x
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let model else { return }
+        if event.clickCount >= 2 {
+            dragging = false
+            moved = false
+            onDraggingChanged?(false)
+            model.rightPanelWidth = TimelineLayout.inspectorDefault
+            return
+        }
+        startScreenX = screenX(of: event)
+        startWidth = model.rightPanelWidth
+        moved = false
+        dragging = true
+        onDraggingChanged?(true)
+        NSCursor.resizeLeftRight.set()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard dragging, let model else { return }
+        let dx = screenX(of: event) - startScreenX
+        if !moved && abs(dx) < 2 { return }
+        moved = true
+        let next = (startWidth - dx).rounded()
+        model.rightPanelWidth = min(TimelineLayout.inspectorMax, max(TimelineLayout.inspectorMin, next))
+        NSCursor.resizeLeftRight.set()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard dragging else { return }
+        dragging = false
+        moved = false
+        onDraggingChanged?(false)
+        if hover { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            if hover || dragging { NSCursor.arrow.set() }
+            hover = false
+            dragging = false
+            moved = false
+            onHoverChanged?(false)
+            onDraggingChanged?(false)
+        }
+    }
+}
+
+private struct InspectorSplitterHandler: NSViewRepresentable {
+    @ObservedObject var model: AppModel
+    @Binding var hover: Bool
+    @Binding var isDragging: Bool
+
+    func makeNSView(context: Context) -> InspectorSplitterMouseView {
+        let view = InspectorSplitterMouseView()
+        view.setAccessibilityHidden(true)
+        view.model = model
+        view.onHoverChanged = { value in hover = value }
+        view.onDraggingChanged = { value in isDragging = value }
+        return view
+    }
+
+    func updateNSView(_ nsView: InspectorSplitterMouseView, context: Context) {
+        nsView.model = model
+        nsView.onHoverChanged = { value in hover = value }
+        nsView.onDraggingChanged = { value in isDragging = value }
     }
 }
