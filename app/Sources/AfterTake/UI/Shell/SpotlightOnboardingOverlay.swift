@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum SpotlightTarget: Hashable {
-    case waveform, stageControls, rightPanel, saveButton, spectrogram, stemGutter
+    case waveform, stageControls, detailButton, stemsButton, rightPanel, saveButton, spectrogram, stemGutter
     case activityBanner, libraryStart, libraryList, aiStatus, feedbackButton
 }
 
@@ -208,9 +208,15 @@ enum SpotlightLayout {
         let rect: CGRect
         switch step {
         case .mark:
-            // Leave the stage controls above the waveform outside the spotlight.
-            rect = CGRect(x: waveform.minX + 18, y: waveform.minY + 44,
-                          width: waveform.width - 36, height: waveform.height - 62)
+            // When stage controls sit in the left rail (outside the waveform), include nearly the full waveform.
+            if let stage = anchors[.stageControls], stage.maxX <= waveform.minX + 4 {
+                rect = CGRect(x: waveform.minX + 18, y: waveform.minY + 12,
+                              width: waveform.width - 36, height: waveform.height - 24)
+            } else {
+                // Leave the stage controls above the waveform outside the spotlight.
+                rect = CGRect(x: waveform.minX + 18, y: waveform.minY + 44,
+                              width: waveform.width - 36, height: waveform.height - 62)
+            }
         case .stage:
             // The AppKit timeline hosts this bar in its own SwiftUI hierarchy.
             rect = target ?? CGRect(x: waveform.minX + 2, y: waveform.minY + 2, width: 196, height: 38)
@@ -238,7 +244,11 @@ enum SpotlightLayout {
             let height = min(140, max(96, cutout.height - 20))
             rect = CGRect(x: cutout.midX - width / 2, y: cutout.midY - height / 2, width: width, height: height)
         case .stage:
-            rect = CGRect(x: cutout.minX - 2, y: cutout.minY - 2, width: 300, height: 164)
+            if cutout.width <= 80 {
+                rect = CGRect(x: cutout.maxX + 14, y: max(68, cutout.minY), width: 300, height: 164)
+            } else {
+                rect = CGRect(x: cutout.minX - 2, y: cutout.minY - 2, width: 300, height: 164)
+            }
         case .panel:
             let width = min(300, max(180, cutout.width - 16))
             rect = CGRect(x: cutout.midX - width / 2, y: cutout.minY + 12, width: width, height: 180)
@@ -304,9 +314,17 @@ enum SpotlightLayout {
         switch guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
                                downloadInStageButton: downloadInStageButton) {
         case .detailButton:
-            rect = CGRect(x: wf.minX + 2, y: wf.minY + 2, width: 102, height: 38)
+            if let live = anchors[.detailButton], !live.isEmpty {
+                rect = live.insetBy(dx: -3, dy: -3)
+            } else {
+                rect = CGRect(x: wf.minX + 2, y: wf.minY + 2, width: 102, height: 38)
+            }
         case .stemsButton:
-            rect = CGRect(x: wf.minX + 103, y: wf.minY + 2, width: 92, height: 38)
+            if let live = anchors[.stemsButton], !live.isEmpty {
+                rect = live.insetBy(dx: -3, dy: -3)
+            } else {
+                rect = CGRect(x: wf.minX + 103, y: wf.minY + 2, width: 92, height: 38)
+            }
         case .stemGutter:
             if let live = anchors[.stemGutter], !live.isEmpty {
                 rect = CGRect(x: live.minX + 2, y: live.minY + 2,
@@ -345,9 +363,13 @@ enum SpotlightLayout {
         switch guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
                                downloadInStageButton: downloadInStageButton) {
         case .detailButton:
-            origin = CGPoint(x: cutout.minX - 2, y: cutout.minY - 2)
+            origin = cutout.width <= 80
+                ? CGPoint(x: cutout.maxX + 14, y: max(68, cutout.minY))
+                : CGPoint(x: cutout.minX - 2, y: cutout.minY - 2)
         case .stemsButton:
-            origin = CGPoint(x: cutout.minX, y: cutout.maxY + 8)
+            origin = cutout.width <= 80
+                ? CGPoint(x: cutout.maxX + 14, y: max(68, cutout.minY))
+                : CGPoint(x: cutout.minX, y: cutout.maxY + 8)
         case .stemGutter:
             // Keep room for the longer caption as the window crosses the compact-height threshold.
             let y = windowSize.height < 640 ? 68 : max(68, min(cutout.midY - size.height / 2, lowestTop - captionGap))

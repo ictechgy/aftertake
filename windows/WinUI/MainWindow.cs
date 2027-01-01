@@ -94,6 +94,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private Border? _songSidePanelHost;
     private ColumnDefinition? _sideColumn;
     private bool _resizingSide;
+    private bool _sideMoved;
+    private uint? _sidePointerId;
+    private double? _sidePrevOverride;
     private double _sideDragStartX, _sideDragStartWidth;
     private Border? _checkupHudHost;
     private Border? _stemsHudHost;
@@ -303,6 +306,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _songSidePanelHost = null;
         _sideColumn = null;
         _resizingSide = false;
+        _sideMoved = false;
+        _sidePointerId = null;
+        _sidePrevOverride = null;
         _checkupHudHost = null;
         _stemsHudHost = null;
         _bandBarHost = null;
@@ -1624,41 +1630,81 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 BorderThickness = new Thickness(1, 0, 0, 0),
                 IsDoubleTapEnabled = true,
             };
+            AutomationProperties.SetAutomationId(sideSplitter, "InspectorSplitter");
+            AutomationProperties.SetName(sideSplitter, Strings.T("우측 패널 너비 조절선"));
+            void ResetSideBorder()
+            {
+                sideSplitter.BorderBrush = Ui.Brush("AfterTakeHairlineBrush");
+                sideSplitter.BorderThickness = new Thickness(1, 0, 0, 0);
+            }
+            void EndSideResize(bool canceled)
+            {
+                bool wasMoved = _sideMoved;
+                double? prev = _sidePrevOverride;
+                double startWidth = _sideDragStartWidth;
+                _resizingSide = false;
+                _sideMoved = false;
+                _sidePointerId = null;
+                _sidePrevOverride = null;
+                ResetSideBorder();
+                if (canceled && wasMoved && _sideColumn is not null)
+                {
+                    _prefs.InspectorWidth = prev;
+                    _sideColumn.Width = new GridLength(startWidth);
+                }
+                else if (!canceled && wasMoved)
+                {
+                    SavePreferences();
+                }
+            }
             sideSplitter.PointerEntered += (_, _) => { sideSplitter.BorderBrush = Ui.Brush("AfterTakeWaveNowBrush"); sideSplitter.BorderThickness = new Thickness(2, 0, 0, 0); };
-            sideSplitter.PointerExited += (_, _) => { if (!_resizingSide) { sideSplitter.BorderBrush = Ui.Brush("AfterTakeHairlineBrush"); sideSplitter.BorderThickness = new Thickness(1, 0, 0, 0); } };
+            sideSplitter.PointerExited += (_, _) => { if (!_resizingSide) ResetSideBorder(); };
             sideSplitter.PointerPressed += (_, e) =>
             {
-                if (_sideColumn is null) return;
+                if (_sideColumn is null || !e.GetCurrentPoint(sideSplitter).Properties.IsLeftButtonPressed) return;
+                if (!sideSplitter.CapturePointer(e.Pointer)) return;
                 _resizingSide = true;
+                _sideMoved = false;
+                _sidePointerId = e.Pointer.PointerId;
+                _sidePrevOverride = _prefs.InspectorWidth;
                 _sideDragStartX = e.GetCurrentPoint(_root).Position.X;
                 _sideDragStartWidth = _sideColumn.Width.Value;
-                sideSplitter.CapturePointer(e.Pointer);
                 sideSplitter.BorderBrush = Ui.Brush("AfterTakeWaveNowBrush");
                 sideSplitter.BorderThickness = new Thickness(2, 0, 0, 0);
             };
             sideSplitter.PointerMoved += (_, e) =>
             {
-                if (!_resizingSide || _sideColumn is null) return;
+                if (!_resizingSide || _sideColumn is null || e.Pointer.PointerId != _sidePointerId) return;
                 double dx = e.GetCurrentPoint(_root).Position.X - _sideDragStartX;
+                if (!_sideMoved && Math.Abs(dx) < 2) return;
+                _sideMoved = true;
                 double next = Math.Clamp(Math.Round(_sideDragStartWidth - dx), TimelineLayout.InspectorMin, TimelineLayout.InspectorMax);
                 _sideColumn.Width = new GridLength(next);
                 _prefs.InspectorWidth = next;
             };
             sideSplitter.PointerReleased += (_, e) =>
             {
-                if (!_resizingSide) return;
-                _resizingSide = false;
+                if (!_resizingSide || e.Pointer.PointerId != _sidePointerId) return;
                 sideSplitter.ReleasePointerCapture(e.Pointer);
-                sideSplitter.BorderBrush = Ui.Brush("AfterTakeHairlineBrush");
-                sideSplitter.BorderThickness = new Thickness(1, 0, 0, 0);
-                try { _prefs.Save(); } catch (IOException) { }
+                EndSideResize(canceled: false);
+            };
+            sideSplitter.PointerCaptureLost += (_, e) =>
+            {
+                if (!_resizingSide || e.Pointer.PointerId != _sidePointerId) return;
+                EndSideResize(canceled: true);
+            };
+            sideSplitter.PointerCanceled += (_, e) =>
+            {
+                if (!_resizingSide || e.Pointer.PointerId != _sidePointerId) return;
+                sideSplitter.ReleasePointerCapture(e.Pointer);
+                EndSideResize(canceled: true);
             };
             sideSplitter.DoubleTapped += (_, _) =>
             {
                 if (_sideColumn is null) return;
                 _sideColumn.Width = new GridLength(TimelineLayout.InspectorDefault);
                 _prefs.InspectorWidth = null;
-                try { _prefs.Save(); } catch (IOException) { }
+                SavePreferences();
             };
             ToolTipService.SetToolTip(sideSplitter, Strings.T("드래그해 우측 패널 너비 조절 · 더블클릭 초기화"));
             Grid.SetColumn(sideSplitter, 2);

@@ -190,6 +190,7 @@ struct ContentView: View {
                 )
                 .transition(.opacity)
             } else if let anchor = anchors[.feedbackButton],
+                      !(model.splittingStems && model.activePanePage != .stems),
                       FeedbackTipPolicy.shouldShow(
                           alreadySeen: feedbackTipSeen,
                           anyModalOrAlertOpen: anySheetOpen,
@@ -421,6 +422,8 @@ struct ContentView: View {
             }
         }
         .background(Color(Theme.bg))
+        .disabled(model.root == nil)
+        .accessibilityHidden(model.root == nil)
         .overlay { if model.root == nil { EmptyProject(model: model) } }
         .onChange(of: model.root) { _, _ in
             suppressGuideUntil = Date().addingTimeInterval(0.6)

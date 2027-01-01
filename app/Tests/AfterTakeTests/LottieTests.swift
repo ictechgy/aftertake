@@ -260,7 +260,7 @@ final class LottieTests: XCTestCase {
             ("@lane", 0xFFFFFF, 0x101114), ("@well", 0xE5E8EE, 0x262930),
             ("@hairline", 0xDDE0E7, 0x292C35), ("@edge", 0xC7CCD6, 0x3D414E),
             ("@ink", 0x171A21, 0xF1F3F7), ("@primaryInk", 0xFFFFFF, 0x17181C),
-            ("@sub", 0x636B7A, 0x8D94A3), ("@faint", 0xAEB5C2, 0x4B5261),
+            ("@sub", 0x5C6473, 0x8D94A3), ("@faint", 0xAEB5C2, 0x4B5261),
             ("@wave", 0xAEBFE8, 0x3F5487), ("@waveNow", 0x3B63C8, 0x80A0F4),
             ("@waveFill", 0xE9EFFD, 0x232B40), ("@waveEdge", 0xA7BCE9, 0x405891),
             ("@markTone", 0xD45249, 0xFF7C72), ("@markInk", 0xFFFFFF, 0x17181C),

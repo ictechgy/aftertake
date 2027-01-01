@@ -918,11 +918,12 @@ def import_midi(project: str, folder: str) -> dict:
     - A folder of `<part>.mid` Suno stem transcriptions (moves stem-clock times onto the song timeline).
     - A single multi-track `.mid` / `.midi` file (e.g. NeuralNote v2 or DAW export), split by GM program &
       channel 9 into song-clock parts even without stems.json. Drum tracks are skipped from pitch view."""
+    from . import stems as _stems
     from .melody import import_midi as _import
 
     logs: list[str] = []
     data = _import(_song(project), folder, log=logs.append) or {"tracks": []}
-    return {"tracks": [{"part": t["part"], "name": t["name"], "source": t["source"], "notes": len(t["notes"])}
+    return {"tracks": [{"part": t["part"], "name": _stems.PARTS.get(t["part"], t["name"]), "source": t["source"], "notes": len(t["notes"])}
                        for t in data["tracks"]], "log": logs}
 
 
@@ -986,6 +987,7 @@ def transcribe_local(project: str, parts: list[str] | None = None, overwrite_mid
     """Transcribe chord-instrument stems (`keyboard`, `guitar`, `strings`, `synth`, `other`, `bass`; skips
     vocals and drums) locally with Spotify Basic Pitch (`nmp.onnx`, Apache-2.0, `[ml-onnx]`), writing song-clock
     `midi/<part>.mid` files and merging them into `melody.json`."""
+    from . import stems as _stems
     from .transcribe import transcribe_stems as _tr_stems
 
     logs: list[str] = []
@@ -996,7 +998,7 @@ def transcribe_local(project: str, parts: list[str] | None = None, overwrite_mid
         overwrite_midi=overwrite_midi,
         log=logs.append,
     ) or {"tracks": []}
-    return {"tracks": [{"part": t["part"], "name": t["name"], "source": t["source"], "notes": len(t["notes"])}
+    return {"tracks": [{"part": t["part"], "name": _stems.PARTS.get(t["part"], t["name"]), "source": t["source"], "notes": len(t["notes"])}
                        for t in data["tracks"]], "log": logs}
 
 

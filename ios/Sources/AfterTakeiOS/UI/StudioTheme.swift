@@ -42,7 +42,7 @@ enum StudioTheme {
         static let ink = dyn(0x171A21, 0xF1F3F7)
         static let primaryInk = dyn(0xFFFFFF, 0x17181C)
         static let soft = dyn(0x3C424F, 0xC7C7CC)
-        static let sub = dyn(0x636B7A, 0x8D94A3)
+        static let sub = dyn(0x5C6473, 0x8D94A3)
         static let faint = dyn(0xAEB5C2, 0x4B5261)
         static let selection = dyn(0x171A21, 0xF1F3F7, alpha: 0.08)
         static let playhead = dyn(0x171A21, 0xF1F3F7)
@@ -63,7 +63,8 @@ enum StudioTheme {
         static let markTone = dyn(0xD45249, 0xFF7C72)
         static let markInk = dyn(0xFFFFFF, 0x17181C)
         static let markSoft = dyn(0xD45249, 0.11, 0xFF7C72, 0.14)
-        static let diff = dyn(0x636B7A, 0x8D94A3)
+        static let segOn = dyn(0xFFFFFF, 0x393D47)
+        static let diff = dyn(0x5C6473, 0x8D94A3)
         static let cycle = dyn(0x3B63C8, 0x80A0F4)
         static let cycleInk = dyn(0xFFFFFF, 0x17181C)
         static let loop = dyn(0x3B63C8, 0x80A0F4)
@@ -100,7 +101,7 @@ enum StudioTheme {
     // The names the older screens use.
     static let elevated = button
     static let elevatedLow = button
-    static let segOn = selected
+    static let segOn = Color(uiColor: UI.segOn)
 
     // MARK: ink
 

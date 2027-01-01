@@ -172,4 +172,29 @@ fn timeline_layout_axis_overrides_clamp_and_ignore_non_finite() {
         ..TimelineLayout::new(Rect::new(0.0, 0.0, 960.0, 460.0), true)
     };
     assert_eq!(low_win.overview_height(), 460.0 - TimelineLayout::DETAIL_MIN_ROOM);
+
+    assert_eq!(TimelineLayout::GUTTER_MIN, 148.0);
+    assert_eq!(TimelineLayout::INSPECTOR_MIN, 328.0);
+
+    // Monotonic stem-row drag at height 650 (auto wave height stays pinned).
+    let h650 = TimelineLayout { stem_count: 4, ..TimelineLayout::new(Rect::new(0.0, 0.0, 1200.0, 650.0), true) };
+    let h650_grow = TimelineLayout { stem_row_override: Some(38.0), ..h650.clone() };
+    assert_eq!(h650_grow.wave().height, h650.wave().height);
+    assert!(h650_grow.stem_rect(0).max_y() > h650.stem_rect(0).max_y());
+
+    // Tall 900-high timeline: spectrogram drag stays continuous above 380.
+    let h900 = TimelineLayout::new(Rect::new(0.0, 0.0, 1200.0, 900.0), true);
+    let auto_spec = h900.spectro().height;
+    assert!(auto_spec > TimelineLayout::SPECTRO_DRAG_MAX);
+    let h900_drag = TimelineLayout { spectro_override: Some(auto_spec - 1.0), ..h900 };
+    assert_eq!(h900_drag.spectro().height, auto_spec - 1.0);
+
+    // Paired spectrum floor is 180.
+    let paired = TimelineLayout {
+        paired_spectrum: true,
+        take_count: 1,
+        spectro_override: Some(90.0),
+        ..TimelineLayout::new(Rect::new(0.0, 0.0, 1200.0, 800.0), true)
+    };
+    assert_eq!(paired.spectro().height, 180.0);
 }

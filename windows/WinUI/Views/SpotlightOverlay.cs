@@ -158,7 +158,7 @@ public sealed partial class MainWindow
         _tourCard = Column(12, header, Label(Ui.Keys(T(hint.Title)), 18, true), body, Across(10, (dots, -1), (back, 0), (next, 0)));
         var card = StudioCard(_tourCard, 20);
         card.BorderBrush = Ui.Brush("AfterTakeEdgeBrush");
-        var layer = new Canvas { Background = Ui.Brush("AfterTakeGlowEdgeBrush"), TabFocusNavigation = KeyboardNavigationMode.Cycle };
+        var layer = new Canvas { Background = Ui.Brush("AfterTakeClearBrush"), TabFocusNavigation = KeyboardNavigationMode.Cycle };
         var shade = Ui.Color("AfterTakeHudColor");
         shade.A = 163;
         var scrim = new Microsoft.UI.Xaml.Shapes.Path { Fill = new SolidColorBrush(shade) };

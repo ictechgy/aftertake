@@ -423,6 +423,7 @@ impl SongApp {
             "project": {
                 "dir": self.root.as_ref().map(|r| r.to_string_lossy().into_owned()),
                 "title": meta.map(|m| m.title.clone()), "slug": meta.map(|m| m.slug.clone()), "duration": self.duration(),
+                "sample_rate": meta.map(|m| m.sample_rate),
             },
             "easy": self.song_easy,
             "detail_stage": !self.song_easy,

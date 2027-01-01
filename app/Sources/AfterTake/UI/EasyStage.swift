@@ -25,10 +25,18 @@ struct EasyStage {
     init(bounds: CGRect, left: CGFloat, width: CGFloat, compact: Bool = false) {
         isCompact = compact
         if compact {
-            header = CGRect(x: left, y: 4, width: width, height: 20)
-            rulerY = 4
-            labels = .zero
-            wave = CGRect(x: left, y: 24, width: width, height: max(48, bounds.height - 32))
+            if bounds.height <= 60 {
+                header = .zero
+                rulerY = 0
+                labels = .zero
+                wave = CGRect(x: left, y: 4, width: width, height: max(20, bounds.height - 8))
+            } else {
+                let headerH = min(20, max(14, bounds.height * 0.22))
+                header = CGRect(x: left, y: 4, width: width, height: headerH)
+                rulerY = 4
+                labels = .zero
+                wave = CGRect(x: left, y: header.maxY, width: width, height: max(20, bounds.height - header.maxY - 6))
+            }
             lyrics = .zero
         } else {
             header = CGRect(x: 0, y: 0, width: bounds.width, height: 40)
@@ -250,6 +258,9 @@ extension TimelineContentView {
         let left = overviewLeft
         let right = left + overviewWidth
         let paneRect = CGRect(x: 0, y: 0, width: bounds.width, height: layout.overviewHeight)
+        ctx.saveGState()
+        ctx.clip(to: paneRect)
+        defer { ctx.restoreGState() }
         ctx.setFillColor(Theme.canvas.cgColor)
         ctx.fill(paneRect)
         if S.isCompact {
@@ -370,23 +381,29 @@ extension TimelineContentView {
     }
 
     private func drawCompactOverviewHeader(_ ctx: CGContext, _ S: EasyStage, left: CGFloat, right: CGFloat, model: AppModel) {
+        let ovH = layout.overviewHeight
         ctx.saveGState()
-        ctx.clip(to: CGRect(x: 0, y: 0, width: max(0, detailGutter - 1), height: layout.overviewHeight))
-        // Divider between the fixed top-left 40pt control row and the whole-song label below it.
-        ctx.setFillColor(Theme.hairline.cgColor)
-        ctx.fill(CGRect(x: 0, y: 40, width: detailGutter, height: 1))
+        ctx.clip(to: CGRect(x: 0, y: 0, width: max(0, detailGutter - 1), height: ovH))
         let title = String(localized: "곡 전체") as NSString
         let titleAttrs = textAttrs(color: Theme.soft, size: 11.5, weight: .semibold)
         let titleSize = title.size(withAttributes: titleAttrs)
-        title.draw(at: CGPoint(x: 14, y: 48), withAttributes: titleAttrs)
+        let titleY = max(4, (ovH - titleSize.height) / 2)
+        title.draw(at: CGPoint(x: 14, y: titleY), withAttributes: titleAttrs)
         if model.duration > 0 {
             let dur = Fmt.clock(model.duration) as NSString
             let durAttrs = textAttrs(color: Theme.sub, size: 11, weight: .regular, mono: true)
-            dur.draw(at: CGPoint(x: 14 + titleSize.width + 6, y: 48.5), withAttributes: durAttrs)
+            let durSize = dur.size(withAttributes: durAttrs)
+            let inlineX = 14 + titleSize.width + 6
+            if inlineX + durSize.width <= detailGutter - 10 {
+                dur.draw(at: CGPoint(x: inlineX, y: max(4, (ovH - durSize.height) / 2)), withAttributes: durAttrs)
+            } else if ovH >= 64 {
+                dur.draw(at: CGPoint(x: 14, y: titleY + titleSize.height + 2), withAttributes: durAttrs)
+            }
         }
         ctx.restoreGState()
 
-        // Section names now span the full overview time strip without a floating pill competing on the right.
+        // Section names span the overview time strip when header height permits.
+        guard S.header.height >= 14 else { return }
         let maxX = right - 8
         guard left < maxX else { return }
         let secAttrs = textAttrs(color: Theme.sub, size: 10.5, weight: .medium)

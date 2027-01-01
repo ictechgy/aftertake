@@ -232,6 +232,25 @@ key down
 until selected_mark=m1 {patience}
 shot {shots}/panel.png
 key esc
+clickid rail.detailToggle
+until detail_stage=false {patience}
+clickid rail.spectrumToggle
+until detail_stage=true {patience}
+until spectrum_shown=true {patience}
+state {folder}/rail-spectrum.json
+clickid rail.spectrumToggle
+until spectrum_shown=false {patience}
+dragid workbench.inspectorSplitter -40 0
+wait 0.25
+state {folder}/splitter-dragged.json
+dclickid workbench.inspectorSplitter
+wait 0.25
+state {folder}/splitter-reset.json
+window 960 540
+wait 0.25
+state {folder}/narrow-960.json
+window 1280 940
+wait 0.25
 log == M.projects
 open {two}
 until project={two.name} {patience}
@@ -252,6 +271,11 @@ attachlyrics {srt}
 until lyrics_count=2 {patience}
 until lyrics_source=srt {patience}
 until busy=false {patience}
+clickid rail.detailToggle
+until detail_stage=false {patience}
+clickid rail.lyricsToggle
+until detail_stage=true {patience}
+until show_lyrics=true {patience}
 state {folder}/lyrics.json
 log == M.archive
 exportarchive {archive}
@@ -392,8 +416,31 @@ def judge(folder: Path, log: str, said: str, code: Optional[int], names: tuple, 
     found["M.master"].need(isinstance(disk_ceil, (int, float)) and abs(float(disk_ceil) - (-1.5)) < 0.01,
                            f"on-disk app.json master.ceiling did not persist -1.5: {disk_ceil!r}")
     lyr_state = json_of(folder / "lyrics.json")
-    found["M.lyrics"].need(lyr_state.get("lyrics_count") == 2 and lyr_state.get("lyrics_source") == "srt",
-                           f"attached lyrics state mismatch: {lyr_state.get('lyrics_count')!r}, {lyr_state.get('lyrics_source')!r}")
+    found["M.lyrics"].need(
+        lyr_state.get("lyrics_count") == 2 and lyr_state.get("lyrics_source") == "srt"
+        and lyr_state.get("detail_stage") is True and lyr_state.get("show_lyrics") is True,
+        f"attached lyrics state mismatch: {lyr_state.get('lyrics_count')!r}, {lyr_state.get('lyrics_source')!r}, detail={lyr_state.get('detail_stage')!r}, show_lyrics={lyr_state.get('show_lyrics')!r}",
+    )
+    rail_spec = json_of(folder / "rail-spectrum.json")
+    found["M.panel"].need(
+        rail_spec.get("detail_stage") is True and rail_spec.get("spectrum_shown") is True,
+        f"rail.spectrumToggle from closed detail failed: detail={rail_spec.get('detail_stage')!r}, spectrum={rail_spec.get('spectrum_shown')!r}",
+    )
+    dragged = json_of(folder / "splitter-dragged.json")
+    reset = json_of(folder / "splitter-reset.json")
+    found["M.panel"].need(
+        float(dragged.get("right_panel_width", 0)) > 364 and dragged.get("has_custom_layout") is True,
+        f"splitter drag failed: width={dragged.get('right_panel_width')!r}, custom={dragged.get('has_custom_layout')!r}",
+    )
+    found["M.panel"].need(
+        abs(float(reset.get("right_panel_width", 0)) - 364) < 0.5 and reset.get("has_custom_layout") is False,
+        f"splitter dclick reset failed: width={reset.get('right_panel_width')!r}, custom={reset.get('has_custom_layout')!r}",
+    )
+    narrow = json_of(folder / "narrow-960.json")
+    nhooks = narrow.get("hooks") if isinstance(narrow.get("hooks"), dict) else {}
+    for rid in ("rail.detailToggle", "rail.spectrumToggle", "rail.stemsToggle", "rail.lyricsToggle", "topbar.speedControl", "topbar.moreButton"):
+        rh = nhooks.get(rid)
+        found["M.panel"].need(isinstance(rh, dict) and rh.get("visible") is True, f"960x540 hook {rid} missing or hidden")
     _check_srt_lines(lyr_state.get("lyrics"), "lyrics state", found["M.lyrics"])
     disk_lyr = json_of(folder / "projects" / two / "lyrics.json")
     found["M.lyrics"].need(disk_lyr.get("source") == "srt", f"on-disk lyrics.json source mismatch: {disk_lyr.get('source')!r}")

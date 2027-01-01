@@ -129,9 +129,11 @@ public sealed partial class MainWindow
             var tab = Named(QuietButton(name, () => SwitchPane(pane)), name, "Pane." + pane);
             tab.HorizontalAlignment = HorizontalAlignment.Stretch;
             tab.Height = 28;
+            tab.MinHeight = 0;
+            tab.Padding = new Thickness(6, 4, 6, 5);
             tab.CornerRadius = new CornerRadius(7);
             tab.BorderThickness = new Thickness(0);
-            tab.Background = Ui.Brush(active ? "AfterTakeSegOnBrush" : "AfterTakeGlowEdgeBrush");
+            tab.Background = Ui.Brush(active ? "AfterTakeSegOnBrush" : "AfterTakeClearBrush");
             tab.Foreground = Ui.Brush(active ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
             tab.FontSize = 12.5;
             tab.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
@@ -575,8 +577,18 @@ public sealed partial class MainWindow
 
         if (_selectingMarks) return row;
         var trash = SymbolButton("\uE74D", T("마커 삭제…"), () => _ = Safe(() => ConfirmDeleteMarksAsync([id])));
-        trash.Opacity = 0.65;
-        return Across(2, (row, -1), (trash, 30));
+        trash.Opacity = 0;
+        var wrap = Across(2, (row, -1), (trash, 30));
+        void ShowTrash(bool on) => trash.Opacity = on ? 0.9 : 0;
+        bool rowHover = false, trashHover = false, trashFocus = false;
+        void SyncTrash() => ShowTrash(rowHover || trashHover || trashFocus);
+        wrap.PointerEntered += (_, _) => { rowHover = true; SyncTrash(); };
+        wrap.PointerExited += (_, _) => { rowHover = false; SyncTrash(); };
+        trash.PointerEntered += (_, _) => { trashHover = true; SyncTrash(); };
+        trash.PointerExited += (_, _) => { trashHover = false; SyncTrash(); };
+        trash.GotFocus += (_, _) => { trashFocus = true; SyncTrash(); };
+        trash.LostFocus += (_, _) => { trashFocus = false; SyncTrash(); };
+        return wrap;
     }
 
     /// <summary>Where a marker stands, in a word, and the colour of the word.</summary>

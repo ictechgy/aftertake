@@ -232,6 +232,44 @@ enum DebugScript {
             let local = localRect(w.convertToScreen(winRect))
             await click(CGPoint(x: local.midX, y: local.midY), right: false, count: 1, mods: [])
             log("clickid \(rest) at \(Int(local.midX)),\(Int(local.midY))")
+        case "dclickid":
+            guard let v = liveHooks().first(where: { $0.hookID == rest }),
+                  let w = v.window, !v.isHiddenOrHasHiddenAncestor,
+                  v.bounds.width > 1, v.bounds.height > 1, v.hookEnabled else {
+                return log("FAILED: dclickid \(rest) (missing or disabled)")
+            }
+            v.scrollToVisible(v.bounds.insetBy(dx: -8, dy: -24))
+            await sleep(0.15)
+            let visible = v.bounds.intersection(v.visibleRect)
+            guard !visible.isNull, visible.width > 1, visible.height > 1 else {
+                return log("FAILED: dclickid \(rest) (offscreen)")
+            }
+            let winRect = v.convert(visible, to: nil)
+            let local = localRect(w.convertToScreen(winRect))
+            await click(CGPoint(x: local.midX, y: local.midY), right: false, count: 2, mods: [])
+            log("dclickid \(rest) at \(Int(local.midX)),\(Int(local.midY))")
+        case "dragid":
+            guard words.count >= 3, let dx = Double(words[1]), let dy = Double(words[2]) else {
+                return log("bad: \(line)")
+            }
+            let id = words[0]
+            guard let v = liveHooks().first(where: { $0.hookID == id }),
+                  let w = v.window, !v.isHiddenOrHasHiddenAncestor,
+                  v.bounds.width > 1, v.bounds.height > 1, v.hookEnabled else {
+                return log("FAILED: dragid \(id) (missing or disabled)")
+            }
+            v.scrollToVisible(v.bounds.insetBy(dx: -8, dy: -24))
+            await sleep(0.15)
+            let visible = v.bounds.intersection(v.visibleRect)
+            guard !visible.isNull, visible.width > 1, visible.height > 1 else {
+                return log("FAILED: dragid \(id) (offscreen)")
+            }
+            let winRect = v.convert(visible, to: nil)
+            let local = localRect(w.convertToScreen(winRect))
+            let start = CGPoint(x: local.midX, y: local.midY)
+            let end = CGPoint(x: start.x + dx, y: start.y + dy)
+            await drag(start, end, seconds: 0.35)
+            log("dragid \(id) \(Int(start.x)),\(Int(start.y)) -> \(Int(end.x)),\(Int(end.y))")
         case "log":
             log(rest)
         case "quit":
@@ -472,6 +510,12 @@ enum DebugScript {
             },
             "windows": NSApp.orderedWindows.filter(\.isVisible).map { "\(type(of: $0)) \"\($0.title)\"" },
             "detail_stage": model.showDetailStage,
+            "show_spectrum": model.showSpectrum,
+            "spectrum_shown": model.spectrumShown,
+            "show_lyrics": model.showLyrics,
+            "right_panel_width": Double(model.rightPanelWidth),
+            "timeline_gutter_width": Double(model.timelineGutterWidth),
+            "has_custom_layout": model.hasCustomWorkbenchLayout,
             "checked": model.checkup != nil && !model.checkingUp,
             "findings": model.shownFindings.map { ["check": $0.check, "start": $0.start ?? -1, "fixable": AppModel.easyFixable($0)] as [String: Any] },
             "rendering": model.renderingMarkID ?? "",

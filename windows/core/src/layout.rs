@@ -84,9 +84,9 @@ impl TimelineLayout {
     pub const GUTTER_PLAIN: f64 = 196.0;
     pub const GUTTER_STEMS: f64 = 196.0;
     // Resizable axis clamp bounds (separate from the 16 shared default layout constants).
-    pub const GUTTER_MIN: f64 = 124.0;
+    pub const GUTTER_MIN: f64 = 148.0;
     pub const GUTTER_MAX: f64 = 280.0;
-    pub const INSPECTOR_MIN: f64 = 300.0;
+    pub const INSPECTOR_MIN: f64 = 328.0;
     pub const INSPECTOR_MAX: f64 = 460.0;
     pub const INSPECTOR_DEFAULT: f64 = 364.0;
     pub const OVERVIEW_DRAG_MIN: f64 = 48.0;
@@ -238,12 +238,7 @@ impl TimelineLayout {
         (self.bounds.height - self.pinned_height()).max(60.0)
     }
 
-    /// 악기별 소리: one thin row per part (thinner when there are many), at least 26 points so the solo / mute
-    /// buttons stay easy to hit.
-    pub fn stem_row(&self) -> f64 {
-        if let Some(o) = self.stem_row_override.filter(|v| v.is_finite()) {
-            return o.clamp(Self::STEM_ROW_DRAG_MIN, Self::STEM_ROW_DRAG_MAX);
-        }
+    fn default_stem_row(&self) -> f64 {
         if self.stem_count <= 2 {
             48.0
         } else if self.stem_count <= 4 {
@@ -253,8 +248,27 @@ impl TimelineLayout {
         }
     }
 
+    /// 악기별 소리: one thin row per part (thinner when there are many), at least 26 points so the solo / mute
+    /// buttons stay easy to hit.
+    pub fn stem_row(&self) -> f64 {
+        if let Some(o) = self.stem_row_override.filter(|v| v.is_finite()) {
+            return o.clamp(Self::STEM_ROW_DRAG_MIN, Self::STEM_ROW_DRAG_MAX);
+        }
+        self.default_stem_row()
+    }
+
     fn has_stems_block(&self) -> bool {
         self.detail_open && (self.stem_count > 0 || self.stems_folded)
+    }
+
+    fn default_stems_height(&self) -> f64 {
+        if self.stem_count > 0 {
+            self.stem_count as f64 * self.default_stem_row() + Self::STEM_HEADER
+        } else if self.stems_folded {
+            Self::GROUP_HEADER
+        } else {
+            0.0
+        }
     }
 
     fn stems_height(&self) -> f64 {
@@ -298,14 +312,11 @@ impl TimelineLayout {
         }
     }
 
-    fn spectro_need(&self) -> f64 {
+    fn default_spectro_need(&self) -> f64 {
         if !self.detail_open {
             return 0.0;
         }
         if self.show_spectrum {
-            if let Some(o) = self.spectro_override.filter(|v| v.is_finite()) {
-                return o.clamp(Self::SPECTRO_DRAG_MIN, Self::SPECTRO_DRAG_MAX);
-            }
             if self.paired_spectrum {
                 Self::SPECTRO_PAIR_MIN
             } else {
@@ -316,6 +327,24 @@ impl TimelineLayout {
         }
     }
 
+    pub fn spectro_drag_min_bound(&self) -> f64 {
+        if self.paired_spectrum { 180.0 } else { Self::SPECTRO_DRAG_MIN }
+    }
+
+    pub fn spectro_drag_max_bound(&self) -> f64 {
+        if !self.detail_open || !self.show_spectrum {
+            return Self::SPECTRO_DRAG_MAX;
+        }
+        let y = self.spectro_top();
+        let need = if self.paired_spectrum { Self::SPECTRO_PAIR_MIN } else { Self::SPECTRO_MIN };
+        let mut below = 0.0;
+        if self.spectro_first() && (self.has_notes_block() || self.has_stems_block()) {
+            below = if self.show_notes() || self.stem_count > 0 { 34.0 } else { self.notes_space() + self.stems_height() };
+        }
+        let auto_height = need.max(self.bounds.height - y - below);
+        Self::SPECTRO_DRAG_MAX.max(auto_height)
+    }
+
     fn wave_base(&self) -> Rect {
         if !self.detail_open {
             return Rect::ZERO;
@@ -324,9 +353,9 @@ impl TimelineLayout {
             return self.row(self.lyrics_base().max_y(), o.clamp(Self::WAVE_DRAG_MIN, Self::WAVE_DRAG_MAX));
         }
         let ideal = if self.show_spectrum { Self::WAVE_WITH_SPECTRUM } else { Self::WAVE_MAX };
-        // at an open marker they follow the spectrogram
-        let below = if self.take_count > 0 { 0.0 } else { self.stems_height() + self.notes_space() };
-        let h = (self.rest() - self.above_wave_height() - below - self.takes_height() - self.spectro_need())
+        // independent of downstream overrides so stem/spectro drags never move wave_base
+        let below = if self.take_count > 0 { 0.0 } else { self.default_stems_height() + self.notes_space() };
+        let h = (self.rest() - self.above_wave_height() - below - self.takes_height() - self.default_spectro_need())
             .min(ideal)
             .max(Self::WAVE_MIN);
         self.row(self.lyrics_base().max_y(), h)
@@ -363,9 +392,6 @@ impl TimelineLayout {
             return Rect::ZERO;
         }
         let y = self.spectro_top();
-        if let Some(o) = self.spectro_override.filter(|v| v.is_finite()) {
-            return self.row(y, o.clamp(Self::SPECTRO_DRAG_MIN, Self::SPECTRO_DRAG_MAX));
-        }
         let need = if self.paired_spectrum { Self::SPECTRO_PAIR_MIN } else { Self::SPECTRO_MIN };
         // open at a marker, it leaves a strip at the bottom so the lanes under it are seen to be there; when
         // those are only folded header rows, room for the rows themselves, so they are in view without scrolling
@@ -373,7 +399,12 @@ impl TimelineLayout {
         if self.spectro_first() && (self.has_notes_block() || self.has_stems_block()) {
             below = if self.show_notes() || self.stem_count > 0 { 34.0 } else { self.notes_space() + self.stems_height() };
         }
-        self.row(y, need.max(self.bounds.height - y - below))
+        let auto_height = need.max(self.bounds.height - y - below);
+        if let Some(o) = self.spectro_override.filter(|v| v.is_finite()) {
+            let effective_max = Self::SPECTRO_DRAG_MAX.max(auto_height);
+            return self.row(y, o.clamp(self.spectro_drag_min_bound(), effective_max));
+        }
+        self.row(y, auto_height)
     }
 
     fn fold_base(&self) -> Rect {

@@ -43,7 +43,7 @@ X = "http://schemas.microsoft.com/winfx/2006/xaml"
 
 # 0bde36c baseline: existing exported names must never vanish silently.
 BASELINE_COLOR_TOKENS = {
-    "canvas", "surface", "elevated", "elevatedLow", "well", "rail", "hairline", "glowEdge", "edge",
+    "canvas", "surface", "elevated", "elevatedLow", "well", "rail", "hairline", "glowEdge", "clear", "edge",
     "shadow", "wellShade", "hud", "hudInk", "lane", "panel", "line2", "button", "selected", "soft",
     "bg", "line", "segOn", "groove", "ink", "primaryInk", "sub", "faint", "wave", "waveNow",
     "groupLine", "textButton", "waveFill", "waveEdge", "candidate", "fixed", "heardWave", "heardFill",
@@ -218,7 +218,19 @@ def check_winui_consumers(tokens: list) -> list[str]:
             for key in CONSUMER_KEY.findall(line):
                 if key not in want:
                     problems.append(f"{path.relative_to(ROOT)}:{lineno}: unknown theme key {key}")
+            if path.suffix == ".cs" and "AfterTakeGlowEdgeBrush" in line and "Background" in line:
+                problems.append(f"{path.relative_to(ROOT)}:{lineno}: AfterTakeGlowEdgeBrush used as Background (use AfterTakeClearBrush)")
     return problems
+
+
+def check_clear_token(tokens: list) -> list[str]:
+    by_name = {t[0]: t for t in tokens}
+    clear = by_name.get("clear")
+    if clear is None:
+        return ["Theme.swift is missing `clear` token"]
+    if clear[2] != 0.0 or clear[4] != 0.0:
+        return [f"Theme.clear must have 0 alpha in both themes (got light={clear[2]}, dark={clear[4]})"]
+    return []
 
 
 def check_ios_parity(tokens: list) -> list[str]:
@@ -257,7 +269,7 @@ def main(argv: list[str]) -> int:
         out = Path(argv[argv.index("--out") + 1]).resolve()
     source = THEME.read_text(encoding="utf-8")
     tokens, radii, problems = parse(source)
-    problems += check_baseline(tokens, radii) + check_winui_consumers(tokens) + check_ios_parity(tokens)
+    problems += check_baseline(tokens, radii) + check_clear_token(tokens) + check_winui_consumers(tokens) + check_ios_parity(tokens)
     # every `dyn(` in the file is a token that was read (none hides in a form this script does not know)
     calls = len(re.findall(r"=\s*dyn\(", source))
     direct = sum(1 for line in theme_body(source) if re.match(r"^    static let \w+\s*=\s*dyn\(", line))

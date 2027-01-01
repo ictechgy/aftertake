@@ -218,9 +218,9 @@ internal sealed class TimelineCanvas
     private double _dragStart;
     private double _dragEnd;
     private (string Id, int Edge, double Grab, double OrigStart, double OrigEnd, double Start, double End, bool Active)? _dragMark;
-    private (AxisResizeKind Kind, Point StartPoint, double StartValue, int StemDivisor)? _resizeAxis;
+    private (AxisResizeKind Kind, Point StartPoint, double StartValue, double? PrevOverride, int StemDivisor, bool Moved, uint PointerId)? _resizeAxis;
     private AxisResizeKind? _hoveredAxis;
-    private (AxisResizeKind Kind, ulong Stamp)? _lastAxisClick;
+    private (AxisResizeKind Kind, int StemDivisor, Point Position, ulong Stamp)? _lastAxisClick;
     private double _overviewPanGrab;
     private float _dragY, _dragEndY;
     private double _minHz, _maxHz;
@@ -521,7 +521,7 @@ internal sealed class TimelineCanvas
         double maxFit = Math.Max(TimelineLayout.GutterMin, Math.Min(TimelineLayout.GutterMax, width - 200));
         if (App.Preferences.GutterWidth is { } saved && double.IsFinite(saved))
             return (float)Math.Clamp(saved, TimelineLayout.GutterMin, maxFit);
-        return Math.Clamp(width * 0.2f, 112, 196);
+        return (float)Math.Clamp(196, TimelineLayout.GutterMin, maxFit);
     }
 
     /// <summary>The state as the lanes need it, read once for each state. Another marker is seen from its first lane, and
@@ -1072,13 +1072,18 @@ internal sealed class TimelineCanvas
                 LyricSpan line = lines[i];
                 if (line.E < from || line.S > to) continue;
                 double x = XAt(line.S, w), rawWide = Math.Max(3, XAt(line.E, w) - x);
-                double nextLimit = i + 1 < lines.Length ? XAt(lines[i + 1].S, w) - 6 : x + rawWide;
-                double wide = Math.Min(rawWide, Math.Max(3, nextLimit - x));
+                double nextLimit = i + 1 < lines.Length ? XAt(lines[i + 1].S, w) - 6 : double.PositiveInfinity;
+                if (nextLimit - x < 3) continue;
+                double wide = Math.Min(rawWide, nextLimit - x);
                 ds.FillRoundedRectangle(new Rect(x, lane.Y + LineTop, wide, LineHeight), 4, 4, p.Selected);
                 if (wide >= 40) Write(ds, line.Text, x + 5, lane.Y + LineTop, wide - 9, LineHeight, p.LyricInk, Format(12, Medium)); // under that the box alone says where it is
                 _drawn.Add(nameof(Lanes.Lyrics));
             }
-            if (_lyrics.LineAt(_time) is { } sung) DrawSung(ds, p, w, lane, _lyrics.Lines[sung]);
+            if (_lyrics.LineAt(_time) is { } sung)
+            {
+                double nextLimit = sung + 1 < lines.Length ? XAt(lines[sung + 1].S, w) - 6 : double.PositiveInfinity;
+                DrawSung(ds, p, w, lane, lines[sung], nextLimit);
+            }
         }
 
         // Where the compared fix changed the notes, along the bottom; where it only took a sound out, dashed in grey.
@@ -1089,23 +1094,35 @@ internal sealed class TimelineCanvas
     }
 
     /// <summary>The line being sung, whole over its box and kept on the screen: washed as far as it is sung, the word under way underlined.</summary>
-    private void DrawSung(CanvasDrawingSession ds, Palette p, float w, LaneRect lane, LyricSpan line)
+    private void DrawSung(CanvasDrawingSession ds, Palette p, float w, LaneRect lane, LyricSpan line, double nextLimit)
     {
         const float Size = 12.5f;
-        double left = XAt(line.S, w), wide = Math.Max(3, XAt(line.E, w) - left), text = WidthOf(ds, line.Text, Size, SemiBold);
-        double x = Math.Min(Math.Max(left + 5, Gutter(w) + 5), w - text - 8), start = Math.Min(left, x - 5);
-        var plate = new Rect(start, lane.Y + LineTop, Math.Max(wide, x + text + 6 - start), LineHeight);
+        double left = XAt(line.S, w);
+        double maxRight = Math.Min(w - 2, nextLimit);
+        if (maxRight - left < 3) return;
+        double rawWide = Math.Max(3, XAt(line.E, w) - left), text = WidthOf(ds, line.Text, Size, SemiBold);
+        double wide = Math.Min(rawWide, maxRight - left);
+        double x = Math.Min(Math.Max(left + 5, Gutter(w) + 5), Math.Max(left + 5, maxRight - text - 6));
+        double start = Math.Min(left, x - 5);
+        double plateWidth = Math.Max(3, Math.Min(Math.Max(wide, x + text + 6 - start), maxRight - start));
+        var plate = new Rect(start, lane.Y + LineTop, plateWidth, LineHeight);
         ds.FillRoundedRectangle(plate, 4, 4, p.Lane);
         ds.FillRoundedRectangle(plate, 4, 4, p.Selected);
         _drawn.Add("Sung");
-        ds.FillRoundedRectangle(new Rect(left, plate.Y, Math.Clamp(XAt(_time, w) - left, 2, Math.Max(2, wide)), LineHeight), 4, 4, Faded(p.LyricNow, 41));
-        Write(ds, line.Text, x, plate.Y, text + 6, LineHeight, p.Ink, Format(Size, SemiBold, false));
+        double progressW = Math.Clamp(XAt(_time, w) - left, 2, Math.Max(2, Math.Min(wide, plate.Right - left)));
+        if (left < plate.Right)
+            ds.FillRoundedRectangle(new Rect(left, plate.Y, progressW, LineHeight), 4, 4, Faded(p.LyricNow, 41));
+        double textRoom = Math.Max(0, plate.Right - x - 4);
+        if (textRoom >= 8) Write(ds, line.Text, x, plate.Y, textRoom, LineHeight, p.Ink, Format(Size, SemiBold, cut: true));
         if (_lyrics.WordAt(_time) is not { } now || now < line.First || now >= line.End) return;
         string[] parts = line.Text.Split(' ');
         int index = _lyrics.Words[now].Index;
         if (index >= parts.Length) return;
         double before = index == 0 ? 0 : WidthOf(ds, string.Join(' ', parts[..index]) + " ", Size, SemiBold);
-        ds.FillRectangle(new Rect(x + before, plate.Bottom - 3.5, Math.Max(2, WidthOf(ds, parts[index], Size, SemiBold)), 1.5), p.LyricNow);
+        double ux = x + before;
+        if (ux >= plate.Right - 2) return;
+        double uw = Math.Min(Math.Max(2, WidthOf(ds, parts[index], Size, SemiBold)), plate.Right - ux - 1);
+        if (uw >= 2) ds.FillRectangle(new Rect(ux, plate.Bottom - 3.5, uw, 1.5), p.LyricNow);
     }
 
     /// <summary>마디: a hairline at each bar's first beat behind the original's waveform, and every few bars its number
@@ -1274,7 +1291,7 @@ internal sealed class TimelineCanvas
     }
 
     /// <summary>A group's header: its cell a step darker than the others, and the chevron of whether it is open.</summary>
-    private void GroupHeader(CanvasDrawingSession ds, Palette p, LaneRect cell, string name, string? sub, bool open, bool folds = true, float below = 0)
+    private void GroupHeader(CanvasDrawingSession ds, Palette p, LaneRect cell, string name, string? sub, bool open, bool folds = true, float below = 0, double? textRight = null)
     {
         if (!cell.Shown) return;
         ds.FillRectangle(new Rect(0, cell.Y, cell.Width - 1, cell.Height - below), p.Well);
@@ -1285,7 +1302,7 @@ internal sealed class TimelineCanvas
             ds.DrawLine(x + a.Item1, y + a.Item2, x + b.Item1, y + b.Item2, p.Sub, 1.6f, RoundEnds);
             ds.DrawLine(x + b.Item1, y + b.Item2, x + c.Item1, y + c.Item2, p.Sub, 1.6f, RoundEnds);
         }
-        Name(ds, p, cell, name, sub, right: cell.Width - 10);
+        Name(ds, p, cell, name, sub, right: textRight ?? cell.Width - 10);
     }
 
     /// <summary>The names of the lanes that scroll: at an open marker each with the digit it is heard with, and the speaker at the one that is.</summary>
@@ -1339,10 +1356,11 @@ internal sealed class TimelineCanvas
         if (scene.ShowStems)
         {
             LaneRect strip = layout.StemsHeader;
-            GroupHeader(ds, p, strip, Strings.T("스템"), scene.Stems.Length.ToString(), open: true, below: 0);
+            var cols = StemColumns(strip, gutter, showNotesCol);
+            double headerRight = cols.Length > 0 ? cols.Min(c => c.X) - 6 : gutter - 10;
+            GroupHeader(ds, p, strip, Strings.T("스템"), scene.Stems.Length.ToString(), open: true, below: 0, textRight: headerRight);
             if (lanes.InView(strip))
             {
-                var cols = StemColumns(strip, gutter, showNotesCol);
                 foreach (var (kind, bx, bw) in cols)
                 {
                     var cell = new Rect(bx, strip.Y, bw, strip.Height);
@@ -1412,7 +1430,8 @@ internal sealed class TimelineCanvas
 
     private static (StemButton Kind, double X, double Width)[] StemColumns(LaneRect row, float gutter, bool showNotesCol)
     {
-        const double w = 26, gap = 4, pad = 10;
+        bool compact = gutter < 168;
+        double w = compact ? 22 : 26, gap = compact ? 3 : 4, pad = compact ? 8 : 10;
         double mx = gutter - pad - w;
         double sx = mx - gap - w;
         if (!showNotesCol) return [(StemButton.Solo, sx, w), (StemButton.Mute, mx, w)];
@@ -1602,24 +1621,55 @@ internal sealed class TimelineCanvas
         menu.ShowAt(_canvas, new FlyoutShowOptions { Position = at });
     }
 
+    private bool HitsStemButton(Point at, float w, Lanes lanes)
+    {
+        Scene scene = Read();
+        float gutter = Gutter(w);
+        if (!scene.ShowStems || scene.Stems.Length == 0 || at.X >= gutter || at.Y < lanes.Pinned) return false;
+        bool showNotesCol = scene.Stems.Any(t => t.HasNotes);
+        for (int i = 0; i < scene.Stems.Length; i++)
+        {
+            LaneRect row = lanes.Layout.StemRect(i);
+            if (!row.Contains(at.X, at.Y)) continue;
+            foreach (var (_, rect) in StemButtons(row, scene.Stems[i], gutter, showNotesCol))
+                if (new Rect(rect.X - 1.5, rect.Y - 2, rect.Width + 3, rect.Height + 4).Contains(at))
+                    return true;
+        }
+        return false;
+    }
+
     private (AxisResizeKind Kind, int StemDivisor)? HitResizeAxis(Point at, float w, Lanes lanes)
     {
         if (!_host.IsDetailStage || _canvas is null) return null;
         double h = _canvas.ActualHeight;
-        const double Tol = 4.5;
-        if (Math.Abs(at.X - Gutter(w)) <= Tol) return (AxisResizeKind.Gutter, 1);
-        if (Math.Abs(at.Y - lanes.Layout.OverviewLane.Bottom) <= Tol) return (AxisResizeKind.Overview, 1);
-        if (at.Y < lanes.Pinned || at.Y > h) return null;
-        if (lanes.Wave.Shown && lanes.Wave.Bottom >= lanes.Pinned && lanes.Wave.Bottom <= h && Math.Abs(at.Y - lanes.Wave.Bottom) <= Tol)
+        float g = Gutter(w);
+        // Overview horizontal divider spans the full width.
+        if (Math.Abs(at.Y - lanes.Layout.OverviewLane.Bottom) <= 4.0) return (AxisResizeKind.Overview, 1);
+        // Keep the gutter handle strictly on the header side so 0:00 marker trimming & seeking stay untouched.
+        if (at.X < g && g - at.X <= 6.0 && !HitsStemButton(at, w, lanes)) return (AxisResizeKind.Gutter, 1);
+        // Restrict lane-height resize handles to the gutter column so waveform/stem/spectrogram gestures never collide.
+        double topGuard = lanes.Layout.TakeCount > 0 ? Math.Max(lanes.Pinned, lanes.Layout.TakeHeaderRect.Bottom) : lanes.Pinned;
+        if (at.X >= g || at.Y < topGuard || at.Y > h || HitsStemButton(at, w, lanes)) return null;
+        if (lanes.Wave.Shown && lanes.Wave.Bottom >= topGuard && lanes.Wave.Bottom <= h && Math.Abs(at.Y - lanes.Wave.Bottom) <= 4.5)
             return (AxisResizeKind.Wave, 1);
-        if (lanes.Spectrum.Shown && lanes.Spectrum.Bottom >= lanes.Pinned && lanes.Spectrum.Bottom <= h && Math.Abs(at.Y - lanes.Spectrum.Bottom) <= Tol)
+        if (lanes.Spectrum.Shown && lanes.Spectrum.Bottom >= topGuard && lanes.Spectrum.Bottom <= h && Math.Abs(at.Y - lanes.Spectrum.Bottom) <= 4.5)
             return (AxisResizeKind.Spectro, 1);
         if (lanes.Layout.StemCount > 0)
+        {
+            double best = 3.0;
+            int? bestIdx = null;
             for (int i = 0; i < lanes.Layout.StemCount; i++)
             {
                 double y = lanes.Layout.StemRect(i).Bottom;
-                if (y >= lanes.Pinned && y <= h && Math.Abs(at.Y - y) <= Tol) return (AxisResizeKind.StemRow, i + 1);
+                double d = Math.Abs(at.Y - y);
+                if (y >= topGuard && y <= h && d <= best)
+                {
+                    best = d;
+                    bestIdx = i + 1;
+                }
             }
+            if (bestIdx is { } idx) return (AxisResizeKind.StemRow, idx);
+        }
         return null;
     }
 
@@ -1633,18 +1683,37 @@ internal sealed class TimelineCanvas
         _ => 0,
     };
 
-    private static void ResetAxis(AxisResizeKind kind)
+    private static double? AxisOverride(AxisResizeKind kind)
+    {
+        var prefs = App.Preferences;
+        return kind switch
+        {
+            AxisResizeKind.Gutter => prefs.GutterWidth,
+            AxisResizeKind.Overview => prefs.OverviewHeight,
+            AxisResizeKind.Wave => prefs.WaveHeight,
+            AxisResizeKind.Spectro => prefs.SpectroHeight,
+            AxisResizeKind.StemRow => prefs.StemRowHeight,
+            _ => null,
+        };
+    }
+
+    private static void SetAxisOverride(AxisResizeKind kind, double? value)
     {
         var prefs = App.Preferences;
         switch (kind)
         {
-            case AxisResizeKind.Gutter: prefs.GutterWidth = null; break;
-            case AxisResizeKind.Overview: prefs.OverviewHeight = null; break;
-            case AxisResizeKind.Wave: prefs.WaveHeight = null; break;
-            case AxisResizeKind.Spectro: prefs.SpectroHeight = null; break;
-            case AxisResizeKind.StemRow: prefs.StemRowHeight = null; break;
+            case AxisResizeKind.Gutter: prefs.GutterWidth = value; break;
+            case AxisResizeKind.Overview: prefs.OverviewHeight = value; break;
+            case AxisResizeKind.Wave: prefs.WaveHeight = value; break;
+            case AxisResizeKind.Spectro: prefs.SpectroHeight = value; break;
+            case AxisResizeKind.StemRow: prefs.StemRowHeight = value; break;
         }
-        try { prefs.Save(); } catch (IOException) { }
+    }
+
+    private void ResetAxis(AxisResizeKind kind)
+    {
+        SetAxisOverride(kind, null);
+        _host.SavePreferences();
     }
 
     private void TimelinePressed(object sender, PointerRoutedEventArgs e)
@@ -1655,27 +1724,32 @@ internal sealed class TimelineCanvas
         if (!menu && !point.Properties.IsLeftButtonPressed) return;
         if (!menu && HitResizeAxis(point.Position, (float)_canvas.ActualWidth, LanesNow()) is { } hit)
         {
-            if (_lastAxisClick is { } prev && prev.Kind == hit.Kind && point.Timestamp - prev.Stamp <= DoubleClickMicroseconds)
+            if (_lastAxisClick is { } prev
+                && prev.Kind == hit.Kind
+                && prev.StemDivisor == hit.StemDivisor
+                && point.Timestamp - prev.Stamp <= DoubleClickMicroseconds
+                && Math.Abs(point.Position.X - prev.Position.X) <= ClickSlop
+                && Math.Abs(point.Position.Y - prev.Position.Y) <= ClickSlop)
             {
                 _lastAxisClick = null;
                 ResetAxis(hit.Kind);
                 _canvas.Invalidate();
                 return;
             }
-            _lastAxisClick = (hit.Kind, point.Timestamp);
+            if (!_canvas.CapturePointer(e.Pointer)) return;
+            _lastAxisClick = (hit.Kind, hit.StemDivisor, point.Position, point.Timestamp);
             Lanes lanes = LanesNow();
-            _resizeAxis = (hit.Kind, point.Position, AxisValue(hit.Kind, (float)_canvas.ActualWidth, lanes), hit.StemDivisor);
+            _resizeAxis = (hit.Kind, point.Position, AxisValue(hit.Kind, (float)_canvas.ActualWidth, lanes), AxisOverride(hit.Kind), hit.StemDivisor, false, e.Pointer.PointerId);
             _dragZone = DragZone.ResizeAxis;
             _dragging = true;
             _pointer = e.Pointer;
-            _canvas.CapturePointer(e.Pointer);
             _canvas.Invalidate();
             return;
         }
         if (PressLane(point.Position, menu, point.Timestamp) || menu) return;
+        if (!_canvas.CapturePointer(e.Pointer)) return;
         BeginDrag(point.Position);
         _pointer = e.Pointer;
-        _canvas.CapturePointer(e.Pointer);
     }
 
     private void BeginDrag(Point at)
@@ -1727,29 +1801,37 @@ internal sealed class TimelineCanvas
         Lanes lanes = LanesNow();
         if (_dragZone == DragZone.ResizeAxis && _resizeAxis is { } rz)
         {
+            double delta = rz.Kind == AxisResizeKind.Gutter ? position.X - rz.StartPoint.X : position.Y - rz.StartPoint.Y;
+            if (!rz.Moved && Math.Abs(delta) < 2.0) return;
+            if (!rz.Moved)
+            {
+                _lastAxisClick = null;
+                rz = rz with { Moved = true };
+                _resizeAxis = rz;
+            }
             var prefs = App.Preferences;
             switch (rz.Kind)
             {
                 case AxisResizeKind.Gutter:
                 {
                     double maxFit = Math.Max(TimelineLayout.GutterMin, Math.Min(TimelineLayout.GutterMax, w - 200));
-                    prefs.GutterWidth = Math.Clamp(Math.Round(rz.StartValue + (position.X - rz.StartPoint.X)), TimelineLayout.GutterMin, maxFit);
+                    prefs.GutterWidth = Math.Clamp(Math.Round(rz.StartValue + delta), TimelineLayout.GutterMin, maxFit);
                     break;
                 }
                 case AxisResizeKind.Overview:
                 {
                     double maxFit = Math.Max(TimelineLayout.OverviewDragMin, Math.Min(TimelineLayout.OverviewDragMax, _canvas.ActualHeight - TimelineLayout.DetailMinRoom));
-                    prefs.OverviewHeight = Math.Clamp(Math.Round(rz.StartValue + (position.Y - rz.StartPoint.Y)), TimelineLayout.OverviewDragMin, maxFit);
+                    prefs.OverviewHeight = Math.Clamp(Math.Round(rz.StartValue + delta), TimelineLayout.OverviewDragMin, maxFit);
                     break;
                 }
                 case AxisResizeKind.Wave:
-                    prefs.WaveHeight = Math.Clamp(Math.Round(rz.StartValue + (position.Y - rz.StartPoint.Y)), TimelineLayout.WaveDragMin, TimelineLayout.WaveDragMax);
+                    prefs.WaveHeight = Math.Clamp(Math.Round(rz.StartValue + delta), TimelineLayout.WaveDragMin, TimelineLayout.WaveDragMax);
                     break;
                 case AxisResizeKind.Spectro:
-                    prefs.SpectroHeight = Math.Clamp(Math.Round(rz.StartValue + (position.Y - rz.StartPoint.Y)), TimelineLayout.SpectroDragMin, TimelineLayout.SpectroDragMax);
+                    prefs.SpectroHeight = Math.Clamp(Math.Round(rz.StartValue + delta), TimelineLayout.SpectroDragMin, lanes.Layout.SpectroDragMaxBound);
                     break;
                 case AxisResizeKind.StemRow:
-                    prefs.StemRowHeight = Math.Clamp(Math.Round(rz.StartValue + (position.Y - rz.StartPoint.Y) / Math.Max(1, rz.StemDivisor)), TimelineLayout.StemRowDragMin, TimelineLayout.StemRowDragMax);
+                    prefs.StemRowHeight = Math.Clamp(Math.Round(rz.StartValue + delta / Math.Max(1, rz.StemDivisor)), TimelineLayout.StemRowDragMin, TimelineLayout.StemRowDragMax);
                     break;
             }
             return;
@@ -1821,6 +1903,7 @@ internal sealed class TimelineCanvas
             }
             return;
         }
+        if (_pointer is { } held && e.Pointer.PointerId != held.PointerId) return;
         MoveTo(pos);
         _canvas.Invalidate();
     }
@@ -1839,12 +1922,16 @@ internal sealed class TimelineCanvas
     {
         if (!_dragging) return false;
         var cancelled = _dragMark;
+        var cancelledAxis = _dragZone == DragZone.ResizeAxis ? _resizeAxis : null;
         _dragMark = null;
         _resizeAxis = null;
+        _hoveredAxis = null;
         _dragging = false;
         _dragZone = DragZone.None;
         if (_pointer is { } pointer) _canvas?.ReleasePointerCapture(pointer);
         _pointer = null;
+        if (cancelledAxis is { Moved: true } rz)
+            SetAxisOverride(rz.Kind, rz.PrevOverride);
         if (cancelled is { Active: true } dm)
         {
             try
@@ -1858,13 +1945,18 @@ internal sealed class TimelineCanvas
         return true;
     }
 
-    private void TimelineLost(object sender, PointerRoutedEventArgs e) => CancelDrag();
+    private void TimelineLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (_pointer is { } held && e.Pointer.PointerId != held.PointerId) return;
+        CancelDrag();
+    }
 
     private async void TimelineReleased(object sender, PointerRoutedEventArgs e)
     {
         try
         {
             if (!_dragging || _canvas is null) return;
+            if (_pointer is { } held && e.Pointer.PointerId != held.PointerId) return;
             await ReleaseAsync(e.GetCurrentPoint(_canvas).Position);
         }
         catch (Exception ex)
@@ -1879,9 +1971,11 @@ internal sealed class TimelineCanvas
         if (!_dragging) return;
         if (_dragZone == DragZone.ResizeAxis)
         {
+            bool moved = _resizeAxis?.Moved == true;
             _resizeAxis = null;
             CancelDrag();
-            try { App.Preferences.Save(); } catch (IOException) { }
+            if (_canvas is not null) _hoveredAxis = HitResizeAxis(position, (float)_canvas.ActualWidth, LanesNow())?.Kind;
+            if (moved) _host.SavePreferences();
             return;
         }
         if (_dragZone == DragZone.Mark && _dragMark is { } dm)

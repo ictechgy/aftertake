@@ -14,14 +14,7 @@ struct MarkList: View {
         self.picked = picked
     }
 
-    private static let rowHeight: CGFloat = 62
     private static let cardGap: CGFloat = 8
-
-    static func height(_ model: AppModel) -> CGFloat {
-        let count = model.marks.count
-        guard count > 0 else { return 16 }
-        return 16 + CGFloat(count) * rowHeight + CGFloat(max(0, count - 1)) * cardGap
-    }
 
     var body: some View {
         let nextChooseID = model.nextToChoose(after: nil)?.id
@@ -166,7 +159,9 @@ struct MarkRow: View {
         let cardFill = Color(selected || isChecked ? Theme.selected : Theme.cardBg)
         let cardBorder: Color = isNextToChoose && !selected && !isChecked
             ? Color(Theme.markTone).opacity(0.45)
-            : Color(hover || selected || isChecked ? Theme.edge : Theme.cardEdge)
+            : isRecentlyClosed && !selected && !isChecked
+                ? Color(Theme.waveNow).opacity(0.55)
+                : Color(hover || selected || isChecked ? Theme.edge : Theme.cardEdge)
 
         HStack(spacing: 0) {
             Button {
@@ -285,7 +280,7 @@ struct MarkRow: View {
         case .fixes:
             Text("수정본 \(model.shownCandidates(for: mark.id).count)개")
                 .font(Theme.digits(11.5, weight: .semibold))
-                .foregroundStyle(Color(Theme.markTone))
+                .foregroundStyle(Color(Theme.accentText))
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(Color(Theme.markSoft)))
@@ -315,18 +310,16 @@ struct MarkRow: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Color(Theme.sub))
                 .fixedSize()
-        default:
-            if mark.requested != nil {
-                Text("요청됨")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Color(Theme.waveNow))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color(Theme.waveFill)))
-                    .fixedSize()
-            } else {
-                EmptyView()
-            }
+        case .requested:
+            Text("요청 대기")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color(Theme.waveNow))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color(Theme.waveFill)))
+                .fixedSize()
+        case .fresh:
+            EmptyView()
         }
     }
 

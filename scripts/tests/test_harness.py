@@ -1099,7 +1099,16 @@ class MacSmoke(Folder):
         self.put("master-codec.json", json.dumps({"active_slot": 13, "playing": True, "looping": True, "loop_start": 3.5, "loop_end": 4.51}))
         self.put("master-ceiling.json", json.dumps({"master_ceiling": -1.5}))
         self.put("projects/one/app.json", json.dumps({"master": {"ceiling": -1.5}}))
-        self.put("lyrics.json", json.dumps({"lyrics_count": 2, "lyrics_source": "srt", "lyrics": srt_lines}))
+        self.put("lyrics.json", json.dumps({"lyrics_count": 2, "lyrics_source": "srt", "lyrics": srt_lines, "detail_stage": True, "show_lyrics": True}))
+        self.put("rail-spectrum.json", json.dumps({"detail_stage": True, "spectrum_shown": True}))
+        self.put("splitter-dragged.json", json.dumps({"right_panel_width": 404, "has_custom_layout": True}))
+        self.put("splitter-reset.json", json.dumps({"right_panel_width": 364, "has_custom_layout": False}))
+        self.put("narrow-960.json", json.dumps({
+            "hooks": {
+                hid: {"visible": True, "enabled": True, "text": ""}
+                for hid in ("rail.detailToggle", "rail.spectrumToggle", "rail.stemsToggle", "rail.lyricsToggle", "topbar.speedControl", "topbar.moreButton")
+            }
+        }))
         self.put("projects/two/lyrics.json", json.dumps({"source": "srt", "lines": srt_lines}))
         self.put("projects/two/stems/vocals.wav", "vocals-bytes")
         self.put("projects/two/stems/instrumental.wav", "inst-bytes")

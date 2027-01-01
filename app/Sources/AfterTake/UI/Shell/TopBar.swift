@@ -1,5 +1,61 @@
 import SwiftUI
 
+// MARK: - Native Speed Menu Anchor
+
+private struct SpeedMenuAnchor: NSViewRepresentable {
+    @Binding var isPresented: Bool
+    @Binding var selection: Float
+
+    final class Coordinator: NSObject {
+        var selection: Binding<Float>
+        var isPresented: Binding<Bool>
+        var showing = false
+
+        init(isPresented: Binding<Bool>, selection: Binding<Float>) {
+            self.isPresented = isPresented
+            self.selection = selection
+        }
+
+        @objc func pickSpeed(_ sender: NSMenuItem) {
+            if let value = sender.representedObject as? Float {
+                selection.wrappedValue = value
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isPresented: $isPresented, selection: $selection)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.setAccessibilityHidden(true)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.selection = $selection
+        context.coordinator.isPresented = $isPresented
+        guard isPresented, !context.coordinator.showing else { return }
+        context.coordinator.showing = true
+        DispatchQueue.main.async {
+            let menu = NSMenu()
+            for r in AppModel.speeds {
+                let title = r == 1.0 ? String(localized: "1× (원래 속도)") : Fmt.speed(r)
+                let item = NSMenuItem(title: title, action: #selector(Coordinator.pickSpeed(_:)), keyEquivalent: "")
+                item.target = context.coordinator
+                item.representedObject = r
+                item.state = abs(selection - r) < 0.01 ? .on : .off
+                menu.addItem(item)
+            }
+            let point = NSPoint(x: 0, y: -4)
+            menu.popUp(positioning: nil, at: point, in: nsView)
+            context.coordinator.showing = false
+            isPresented = false
+        }
+    }
+}
+
 // MARK: - Unified 56pt TopBar
 
 private struct SongTimeLabel: View {
@@ -19,6 +75,7 @@ struct TopBar: View {
     @ObservedObject var model: AppModel
     @AppStorage("abHintSeen") private var abHintSeen = false
     @State private var speedHover = false
+    @State private var showSpeedMenu = false
     @State private var showMorePopover = false
 
     static let barHeight: CGFloat = 56
@@ -170,7 +227,7 @@ struct TopBar: View {
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color(Theme.lcdEdge), lineWidth: 1))
             .fixedSize()
 
-            activeShortcutPills
+            activeShortcutPills(d.pill)
 
             if !lanes {
                 abSwitch
@@ -207,80 +264,96 @@ struct TopBar: View {
 
     private var speedControl: some View {
         let modified = abs(model.speed - 1.0) > 0.01
-        return Menu {
-            Picker(String(localized: "재생 속도"), selection: $model.speed) {
-                ForEach(AppModel.speeds, id: \.self) { r in
-                    Text(r == 1.0 ? String(localized: "1× (원래 속도)") : Fmt.speed(r)).tag(r)
-                }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
+        return Button {
+            showSpeedMenu = true
         } label: {
-            Text(Fmt.speed(model.speed))
-                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color(modified ? Theme.waveNow : Theme.ink))
-                .padding(.trailing, 12)
-                .frame(width: Self.speedMenuWidth, height: 28)
-                .contentShape(Rectangle())
+            HStack(spacing: 4) {
+                Text(Fmt.speed(model.speed))
+                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(Color(modified ? Theme.waveNow : Theme.sub))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(Color(modified ? Theme.waveNow : Theme.ink))
+            .frame(width: Self.speedMenuWidth, height: 28)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color(modified ? Theme.waveFill : (speedHover ? Theme.well : .clear))))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color(modified ? Theme.waveEdge : (speedHover ? Theme.edge : .clear)), lineWidth: 1))
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: Self.speedMenuWidth, height: 28)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(Color(modified ? Theme.waveFill : (speedHover ? Theme.well : .clear))))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .strokeBorder(Color(modified ? Theme.waveEdge : (speedHover ? Theme.edge : .clear)), lineWidth: 1))
-        .overlay(alignment: .trailing) {
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8.5, weight: .bold))
-                .foregroundStyle(Color(modified ? Theme.waveNow : Theme.sub))
-                .padding(.trailing, 8)
-                .allowsHitTesting(false)
-        }
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .background(SpeedMenuAnchor(isPresented: $showSpeedMenu, selection: $model.speed))
         .onHover { speedHover = $0 }
         .fixedSize()
+        .smokeHook("topbar.speedControl")
         .help(String(localized: "재생 속도 바꾸기 · 음높이는 그대로 ([ ] 키)"))
         .accessibilityLabel(String(localized: "재생 속도"))
         .accessibilityValue(Fmt.speed(model.speed))
     }
 
     @ViewBuilder
-    private var activeShortcutPills: some View {
-        if model.hearingRemoved {
-            shortcutPill(String(localized: "차이 듣기"), help: String(localized: "차이 듣기 끄기 (R)")) {
-                model.toggleRemoved()
+    private func activeShortcutPills(_ mode: PillMode) -> some View {
+        if mode != .none {
+            if model.hearingRemoved {
+                shortcutPill(
+                    mode == .compact ? nil : String(localized: "차이 듣기"),
+                    symbol: "waveform.slash",
+                    help: String(localized: "차이 듣기 끄기 (R)")
+                ) {
+                    model.toggleRemoved()
+                }
             }
-        }
-        if model.bandSolo {
-            shortcutPill(String(localized: "대역만"), help: String(localized: "대역만 듣기 끄기 (B)")) {
-                model.bandSolo = false
+            if model.bandSolo {
+                shortcutPill(
+                    mode == .compact ? nil : String(localized: "대역만"),
+                    symbol: "slider.horizontal.3",
+                    help: String(localized: "대역만 듣기 끄기 (B)")
+                ) {
+                    model.bandSolo = false
+                }
             }
-        }
-        if model.stemListening != nil, !(model.stems?.present.isEmpty ?? true) {
-            shortcutPill(String(localized: "솔로·뮤트"), help: model.stemListening ?? String(localized: "솔로·뮤트 해제")) {
-                model.hearAllStems()
+            if model.stemListening != nil, !(model.stems?.present.isEmpty ?? true) {
+                shortcutPill(
+                    mode == .compact ? nil : String(localized: "솔로·뮤트"),
+                    symbol: "speaker.wave.2",
+                    help: model.stemListening ?? String(localized: "솔로·뮤트 해제")
+                ) {
+                    model.hearAllStems()
+                }
             }
         }
     }
 
-    private func shortcutPill(_ label: String, help: String, action: @escaping () -> Void) -> some View {
+    private func shortcutPill(_ label: String?, symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(label)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Color(Theme.waveNow))
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-                    .fill(Color(Theme.waveFill)))
-                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-                    .strokeBorder(Color(Theme.waveNow), lineWidth: 1))
-                .contentShape(Rectangle())
+            Group {
+                if let label {
+                    Text(label)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .frame(width: 28)
+                }
+            }
+            .foregroundStyle(Color(Theme.waveNow))
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                .fill(Color(Theme.waveFill)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                .strokeBorder(Color(Theme.waveNow), lineWidth: 1))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .fixedSize()
         .help(help)
+        .accessibilityLabel(label ?? help)
     }
 
     @ViewBuilder
@@ -377,6 +450,7 @@ struct TopBar: View {
         }
         .buttonStyle(.plain)
         .frame(width: Self.iconButtonWidth, height: 34)
+        .smokeHook("topbar.moreButton")
         .popover(isPresented: $showMorePopover, arrowEdge: .bottom) {
             TopBarMorePopover(model: model) { showMorePopover = false }
         }

@@ -45,8 +45,8 @@ public sealed record TimelineLayout(double Width, double Height)
     public const double Peek = 34;
 
     // Resizable axis clamp bounds (Hybrid v3). Default layout constants above stay unchanged.
-    public const double GutterMin = 124, GutterMax = 280;
-    public const double InspectorMin = 300, InspectorMax = 460, InspectorDefault = 364;
+    public const double GutterMin = 148, GutterMax = 280;
+    public const double InspectorMin = 328, InspectorMax = 460, InspectorDefault = 364;
     public const double OverviewDragMin = 48, OverviewDragMax = 220;
     public const double WaveDragMin = 64, WaveDragMax = 300;
     public const double SpectroDragMin = 90, SpectroDragMax = 380;
@@ -103,10 +103,12 @@ public sealed record TimelineLayout(double Width, double Height)
     private double LyricsHeight => HasLyrics ? Lyrics : 0;
     private double Rest => Math.Max(60, Height - PinnedHeight);
 
+    private double DefaultStemRow => StemCount <= 2 ? 48 : StemCount <= 4 ? 36 : 26;
     public double StemRow => StemRowOverride is { } o && double.IsFinite(o)
         ? Math.Clamp(o, StemRowDragMin, StemRowDragMax)
-        : (StemCount <= 2 ? 48 : StemCount <= 4 ? 36 : 26);
+        : DefaultStemRow;
     private bool HasStemsBlock => DetailOpen && (StemCount > 0 || StemsFolded);
+    private double DefaultStemsHeight => StemCount > 0 ? StemCount * DefaultStemRow + StemHeader : StemsFolded ? GroupHeader : 0;
     private double StemsHeight => StemCount > 0 ? StemCount * StemRow + StemHeader : StemsFolded ? GroupHeader : 0;
 
     /// <summary>Whether a part's notes are open as a piano roll.</summary>
@@ -118,9 +120,19 @@ public sealed record TimelineLayout(double Width, double Height)
 
     private bool HasTakes => DetailOpen && TakeCount > 0;
     private double TakesHeight => HasTakes ? TakeHeader + TakeCount * TakeRow + DiffRow : 0;
-    private double SpectroNeed => ShowSpectrum
-        ? (SpectroOverride is { } o && double.IsFinite(o) ? Math.Clamp(o, SpectroDragMin, SpectroDragMax) : SpectroMin)
-        : SpectroFold;
+    private double DefaultSpectroNeed => !DetailOpen ? 0 : ShowSpectrum ? SpectroMin : SpectroFold;
+    public double SpectroDragMaxBound
+    {
+        get
+        {
+            if (!DetailOpen || !ShowSpectrum) return SpectroDragMax;
+            double below = SpectroFirst && (HasNotesBlock || HasStemsBlock)
+                ? (ShowNotes || StemCount > 0 ? Peek : NotesSpace + StemsHeight)
+                : 0;
+            double autoHeight = Math.Max(SpectroMin, Height - SpectroTop - below);
+            return Math.Max(SpectroDragMax, autoHeight);
+        }
+    }
     /// <summary>Whether the spectrogram comes before the notes: right under an open marker's difference.</summary>
     public bool SpectroFirst => HasTakes;
 
@@ -136,8 +148,8 @@ public sealed record TimelineLayout(double Width, double Height)
             if (WaveOverride is { } o && double.IsFinite(o))
                 return Row(LyricsBase.Bottom, Math.Clamp(o, WaveDragMin, WaveDragMax));
             double ideal = ShowSpectrum ? WaveWithSpectrum : WaveMax;
-            double below = HasTakes ? 0 : StemsHeight + NotesSpace; // at an open marker they follow the spectrogram
-            double height = Rest - SectionsHeight - LyricsHeight - below - TakesHeight - SpectroNeed;
+            double below = HasTakes ? 0 : DefaultStemsHeight + NotesSpace; // independent of downstream overrides
+            double height = Rest - SectionsHeight - LyricsHeight - below - TakesHeight - DefaultSpectroNeed;
             return Row(LyricsBase.Bottom, Math.Max(WaveMin, Math.Min(ideal, height)));
         }
     }
@@ -150,12 +162,13 @@ public sealed record TimelineLayout(double Width, double Height)
         get
         {
             if (!DetailOpen || !ShowSpectrum) return LaneRect.None;
-            if (SpectroOverride is { } o && double.IsFinite(o))
-                return Row(SpectroTop, Math.Clamp(o, SpectroDragMin, SpectroDragMax));
             double below = SpectroFirst && (HasNotesBlock || HasStemsBlock)
                 ? (ShowNotes || StemCount > 0 ? Peek : NotesSpace + StemsHeight)
                 : 0;
-            return Row(SpectroTop, Math.Max(SpectroMin, Height - SpectroTop - below));
+            double autoHeight = Math.Max(SpectroMin, Height - SpectroTop - below);
+            if (SpectroOverride is { } o && double.IsFinite(o))
+                return Row(SpectroTop, Math.Clamp(o, SpectroDragMin, Math.Max(SpectroDragMax, autoHeight)));
+            return Row(SpectroTop, autoHeight);
         }
     }
 
@@ -192,7 +205,8 @@ public sealed record TimelineLayout(double Width, double Height)
             if (!HasTakes) return MaxScrollY;
             double top = PinnedHeight + TakeHeader;
             if (Spectro.Bottom <= Height && DiffRect.Y >= top) return ClampedScrollY;
-            return Math.Clamp((Height - top >= DiffRow + SpectroMin ? TakesBase.Bottom - DiffRow : SpectroBase.Y) - top, 0, MaxScrollY);
+            double spectroNeed = SpectroOverride is { } o && double.IsFinite(o) ? SpectroBase.Height : SpectroMin;
+            return Math.Clamp((Height - top >= DiffRow + spectroNeed ? TakesBase.Bottom - DiffRow : SpectroBase.Y) - top, 0, MaxScrollY);
         }
     }
 

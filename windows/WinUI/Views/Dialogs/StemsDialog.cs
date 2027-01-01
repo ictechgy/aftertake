@@ -534,10 +534,10 @@ internal sealed class StemsDialog
         void SetTab(int idx)
         {
             activeTab = idx == 1 ? 1 : 0;
-            easyTabBtn.Background = Ui.Brush(activeTab == 0 ? "AfterTakeSegOnBrush" : "AfterTakeGlowEdgeBrush");
+            easyTabBtn.Background = Ui.Brush(activeTab == 0 ? "AfterTakeSegOnBrush" : "AfterTakeClearBrush");
             easyTabBtn.Foreground = Ui.Brush(activeTab == 0 ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
             easyTabBtn.FontWeight = activeTab == 0 ? FontWeights.SemiBold : FontWeights.Normal;
-            advTabBtn.Background = Ui.Brush(activeTab == 1 ? "AfterTakeSegOnBrush" : "AfterTakeGlowEdgeBrush");
+            advTabBtn.Background = Ui.Brush(activeTab == 1 ? "AfterTakeSegOnBrush" : "AfterTakeClearBrush");
             advTabBtn.Foreground = Ui.Brush(activeTab == 1 ? "AfterTakeInkBrush" : "AfterTakeSubBrush");
             advTabBtn.FontWeight = activeTab == 1 ? FontWeights.SemiBold : FontWeights.Normal;
             SyncVisibility();

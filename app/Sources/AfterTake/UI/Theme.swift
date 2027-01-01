@@ -55,6 +55,8 @@ enum Theme {
     static let hairline = dyn(0xDDE0E7, 0x292C35)
     /// The lit top edge of a raised surface (dark: a luminous hairline; light: the paper's own highlight).
     static let glowEdge = dyn(0xFFFFFF, 0.72, 0xFFFFFF, 0.05)
+    /// Fully transparent brush (used by WinUI surfaces that previously overloaded `glowEdge`).
+    static let clear = dyn(0xFFFFFF, 0, 0xFFFFFF, 0)
     /// A key's edge: stronger than a hairline, so with its shadow a raised surface says "press me" in both themes
     /// (2026-11-22, "뭐가 버튼이고 뭐가 뭔지 하나도 모르겠음": still true, now said by depth instead of a grey box).
     static let edge = dyn(0xC7CCD6, 0x3D414E)
@@ -95,7 +97,7 @@ enum Theme {
     /// What is written on the ink primary button.
     static let primaryInk = dyn(0xFFFFFF, 0x17181C)
     /// Secondary text, lane names: legible and never looks like a control.
-    static let sub = dyn(0x636B7A, 0x8D94A3)
+    static let sub = dyn(0x5C6473, 0x8D94A3)
     /// Ticks, scale marks, the faintest labels: decoration, not text to be read.
     static let faint = dyn(0xAEB5C2, 0x4B5261)
 
@@ -131,7 +133,7 @@ enum Theme {
     static let markInk = dyn(0xFFFFFF, 0x17181C)
     static let markSoft = dyn(0xD45249, 0.11, 0xFF7C72, 0.14)
     /// What a fixed version took out (the 차이 lane): neutral grey so red stays reserved for pending markers and alerts.
-    static let diff = dyn(0x636B7A, 0x8D94A3)
+    static let diff = dyn(0x5C6473, 0x8D94A3)
     /// 구간 반복 on: the loop button and the brace on the ruler.
     static let cycle = dyn(0x3B63C8, 0x80A0F4)
     static let cycleInk = dyn(0xFFFFFF, 0x17181C)
@@ -139,7 +141,7 @@ enum Theme {
     static let loop = dyn(0x3B63C8, 0x80A0F4)
     static let selection = dyn(0x171A21, 0xF1F3F7, alpha: 0.08)
     static let playhead = dyn(0x171A21, 0xF1F3F7)
-    static let lyricInk = dyn(0x636B7A, 0x8D94A3)    // lyric text, a step softer than body text
+    static let lyricInk = dyn(0x5C6473, 0x8D94A3)    // lyric text, a step softer than body text
     static let lyricBar = dyn(0xE2E5EC, 0x323640)    // where a word or line is sung
     static let lyricNow = dyn(0x171A21, 0xF1F3F7)    // the word / line being sung
     /// A label over a spectrogram (frequencies): on its own plate, so it reads over any colour.

@@ -106,7 +106,7 @@ internal static class StudioUi
     public static Button QuietButton(string text, Action? action = null)
     {
         var b = OutlineButton(text, action);
-        b.Background = Ui.Brush("AfterTakeGlowEdgeBrush");
+        b.Background = Ui.Brush("AfterTakeClearBrush");
         b.BorderThickness = new Thickness(0);
         b.Padding = new Thickness(7, 3, 7, 4);
         return b;

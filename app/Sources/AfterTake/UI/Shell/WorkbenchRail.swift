@@ -14,6 +14,7 @@ struct WorkbenchRail: View {
     var body: some View {
         let parts = model.stems?.present ?? []
         let hasLyrics = !model.words.isEmpty
+        let lyricsActive = model.showDetailStage && model.showLyrics && hasLyrics
         VStack(spacing: 0) {
             VStack(spacing: 5) {
                 railButton(
@@ -23,10 +24,12 @@ struct WorkbenchRail: View {
                     help: model.showDetailStage
                         ? String(localized: "정밀 보기를 닫고 곡 전체 파형만 크게 봐요 (⌘0)")
                         : String(localized: "확대 파형, 수정본 비교 줄, 스펙트로그램과 스템을 아래에 열어요 (⌘0)"),
-                    accessibilityID: "stage.detailToggle"
+                    accessibilityID: "stage.detailToggle",
+                    smokeHookID: "rail.detailToggle"
                 ) {
                     model.setDetailStage(!model.showDetailStage)
                 }
+                .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.detailButton: $0] }
 
                 railButton(
                     symbol: "waveform.path.ecg",
@@ -35,7 +38,8 @@ struct WorkbenchRail: View {
                     help: model.spectrumShown
                         ? String(localized: "스펙트로그램 레인 숨기기 (⌘2)")
                         : String(localized: "스펙트로그램 레인 표시 (⌘2)"),
-                    accessibilityID: "stage.spectrumToggle"
+                    accessibilityID: "stage.spectrumToggle",
+                    smokeHookID: "rail.spectrumToggle"
                 ) {
                     model.setSpectrumVisible(!model.spectrumShown)
                 }
@@ -47,10 +51,13 @@ struct WorkbenchRail: View {
                     badge: parts.isEmpty ? nil : "\(parts.count)",
                     busy: model.splittingStems,
                     help: String(localized: "보컬·악기 스템 분리 및 관리"),
-                    accessibilityID: "stage.stemsToggle"
+                    accessibilityID: "stage.stemsToggle",
+                    accessibilityValue: parts.isEmpty ? nil : "\(parts.count)",
+                    smokeHookID: "rail.stemsToggle"
                 ) {
                     showStemsPopover.toggle()
                 }
+                .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.stemsButton: $0] }
                 .popover(isPresented: $showStemsPopover, arrowEdge: .trailing) {
                     StemsQuickPopover(model: model) { showStemsPopover = false }
                 }
@@ -58,12 +65,13 @@ struct WorkbenchRail: View {
                 railButton(
                     symbol: "text.alignleft",
                     title: String(localized: "가사"),
-                    active: model.showDetailStage && model.showLyrics && hasLyrics,
+                    active: lyricsActive,
                     enabled: hasLyrics,
                     help: hasLyrics
-                        ? (model.showLyrics ? String(localized: "가사 레인 숨기기") : String(localized: "가사 레인 표시"))
+                        ? (lyricsActive ? String(localized: "가사 레인 숨기기") : String(localized: "가사 레인 표시"))
                         : String(localized: "불러온 가사가 없어요"),
-                    accessibilityID: "stage.lyricsToggle"
+                    accessibilityID: "stage.lyricsToggle",
+                    smokeHookID: "rail.lyricsToggle"
                 ) {
                     if !model.showDetailStage {
                         model.setDetailStage(true)
@@ -91,7 +99,9 @@ struct WorkbenchRail: View {
                     active: false,
                     statusDot: aiDotColor,
                     help: aiHelpText,
-                    accessibilityID: "rail.aiButton"
+                    accessibilityID: "rail.aiButton",
+                    accessibilityValue: aiHelpText,
+                    smokeHookID: "rail.aiButton"
                 ) {
                     model.refreshEnvironmentStatus(force: true)
                     model.showSetupGuide = true
@@ -103,7 +113,8 @@ struct WorkbenchRail: View {
                     title: String(localized: "문의"),
                     active: false,
                     help: String(localized: "문의 · 버그 제보…"),
-                    accessibilityID: "rail.feedbackButton"
+                    accessibilityID: "rail.feedbackButton",
+                    smokeHookID: "rail.feedbackButton"
                 ) {
                     model.showFeedbackSheet = true
                 }
@@ -114,7 +125,8 @@ struct WorkbenchRail: View {
                     title: String(localized: "설정"),
                     active: false,
                     help: String(localized: "설정 (⌘,)"),
-                    accessibilityID: "rail.settingsButton"
+                    accessibilityID: "rail.settingsButton",
+                    smokeHookID: "rail.settingsButton"
                 ) {
                     openSettings()
                 }
@@ -155,9 +167,11 @@ struct WorkbenchRail: View {
         enabled: Bool = true,
         help: String,
         accessibilityID: String,
+        accessibilityValue: String? = nil,
+        smokeHookID: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
-        WorkbenchRailButton(
+        let base = WorkbenchRailButton(
             symbol: symbol,
             title: title,
             active: active,
@@ -166,10 +180,15 @@ struct WorkbenchRail: View {
             statusDot: statusDot,
             help: help,
             accessibilityID: accessibilityID,
+            accessibilityValue: accessibilityValue,
             action: action
         )
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
+        if let smokeHookID {
+            return AnyView(base.smokeHook(smokeHookID))
+        }
+        return AnyView(base)
     }
 }
 
@@ -182,6 +201,7 @@ private struct WorkbenchRailButton: View {
     var statusDot: NSColor? = nil
     let help: String
     let accessibilityID: String
+    var accessibilityValue: String? = nil
     let action: () -> Void
     @State private var hover = false
 
@@ -227,7 +247,7 @@ private struct WorkbenchRailButton: View {
                 if let badge {
                     Text(verbatim: badge)
                         .font(Theme.digits(9.5, weight: .bold))
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(Color(Theme.primaryInk))
                         .padding(.horizontal, 4)
                         .frame(minWidth: 15, minHeight: 15)
                         .background(Capsule().fill(Color(Theme.waveNow)))
@@ -247,6 +267,7 @@ private struct WorkbenchRailButton: View {
         .onHover { hover = $0 }
         .help(help)
         .accessibilityLabel(title)
+        .accessibilityValue(accessibilityValue ?? "")
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier(accessibilityID)
     }
@@ -258,13 +279,14 @@ struct InspectorSplitter: View {
     @ObservedObject var model: AppModel
     @State private var hover = false
     @State private var dragStartWidth: CGFloat? = nil
+    @GestureState private var isDragging = false
 
     var body: some View {
         ZStack {
             Rectangle()
                 .fill(Color(Theme.hairline))
                 .frame(width: 1)
-            if hover || dragStartWidth != nil {
+            if hover || isDragging || dragStartWidth != nil {
                 Rectangle()
                     .fill(Color(Theme.waveNow))
                     .frame(width: 2)
@@ -277,12 +299,13 @@ struct InspectorSplitter: View {
             hover = inside
             if inside {
                 NSCursor.resizeLeftRight.set()
-            } else if dragStartWidth == nil {
+            } else if !isDragging && dragStartWidth == nil {
                 NSCursor.arrow.set()
             }
         }
         .gesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .updating($isDragging) { _, state, _ in state = true }
                 .onChanged { value in
                     if dragStartWidth == nil { dragStartWidth = model.rightPanelWidth }
                     NSCursor.resizeLeftRight.set()
@@ -295,13 +318,31 @@ struct InspectorSplitter: View {
                     if !hover { NSCursor.arrow.set() }
                 }
         )
+        .onChange(of: isDragging) { _, dragging in
+            if !dragging {
+                dragStartWidth = nil
+                if !hover { NSCursor.arrow.set() }
+            }
+        }
         .onTapGesture(count: 2) {
             model.rightPanelWidth = TimelineLayout.inspectorDefault
         }
         .onDisappear {
-            if hover || dragStartWidth != nil { NSCursor.arrow.set() }
+            if hover || isDragging || dragStartWidth != nil { NSCursor.arrow.set() }
         }
+        .smokeHook("workbench.inspectorSplitter")
         .help(String(localized: "드래그해 우측 패널 너비 조절 · 더블클릭 초기화"))
         .accessibilityLabel(String(localized: "우측 패널 너비 조절선"))
+        .accessibilityValue(Text(verbatim: "\(Int(model.rightPanelWidth)) pt"))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                model.rightPanelWidth = min(TimelineLayout.inspectorMax, model.rightPanelWidth + 20)
+            case .decrement:
+                model.rightPanelWidth = max(TimelineLayout.inspectorMin, model.rightPanelWidth - 20)
+            @unknown default:
+                break
+            }
+        }
     }
 }

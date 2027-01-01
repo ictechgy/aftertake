@@ -41,9 +41,9 @@ struct TimelineLayout {
     static let gutterPlain: CGFloat = 196
     static let gutterStems: CGFloat = 196
     /// Resizable axis clamp bounds (separate from the 16 shared default layout constants above).
-    static let gutterMin: CGFloat = 124
+    static let gutterMin: CGFloat = 148
     static let gutterMax: CGFloat = 280
-    static let inspectorMin: CGFloat = 300
+    static let inspectorMin: CGFloat = 328
     static let inspectorMax: CGFloat = 460
     static let inspectorDefault: CGFloat = 364
     static let overviewDragMin: CGFloat = 48
@@ -123,13 +123,19 @@ struct TimelineLayout {
     private var rest: CGFloat { max(60, bounds.height - pinnedHeight) }
     /// 악기별 소리: one thin row per part (thinner when there are many). With the solo / mute buttons in the header a
     /// row is at least 26 points, so the buttons stay easy to hit.
+    private var defaultStemRow: CGFloat {
+        stemCount <= 2 ? 48 : stemCount <= 4 ? 36 : 26
+    }
     var stemRow: CGFloat {
         if let o = stemRowOverride, o.isFinite {
             return min(Self.stemRowDragMax, max(Self.stemRowDragMin, o))
         }
-        return stemCount <= 2 ? 48 : stemCount <= 4 ? 36 : 26
+        return defaultStemRow
     }
     private var hasStemsBlock: Bool { detailOpen && (stemCount > 0 || stemsFolded) }
+    private var defaultStemsHeight: CGFloat {
+        stemCount > 0 ? CGFloat(stemCount) * defaultStemRow + Self.stemHeader : stemsFolded ? Self.groupHeader : 0
+    }
     private var stemsHeight: CGFloat {
         stemCount > 0 ? CGFloat(stemCount) * stemRow + Self.stemHeader : stemsFolded ? Self.groupHeader : 0
     }
@@ -141,15 +147,23 @@ struct TimelineLayout {
     private var takesHeight: CGFloat {
         detailOpen && takeCount > 0 ? Self.takeHeader + CGFloat(takeCount) * Self.takeRow + Self.diffRow : 0
     }
-    private var spectroNeed: CGFloat {
+    private var defaultSpectroNeed: CGFloat {
         guard detailOpen else { return 0 }
-        if showSpectrum {
-            if let o = spectroOverride, o.isFinite {
-                return min(Self.spectroDragMax, max(Self.spectroDragMin, o))
-            }
-            return pairedSpectrum ? Self.spectroPairMin : Self.spectroMin
+        return showSpectrum ? (pairedSpectrum ? Self.spectroPairMin : Self.spectroMin) : Self.spectroFold
+    }
+    var spectroDragMinBound: CGFloat {
+        pairedSpectrum ? 180 : Self.spectroDragMin
+    }
+    var spectroDragMaxBound: CGFloat {
+        guard detailOpen, showSpectrum else { return Self.spectroDragMax }
+        let y = spectroTop
+        let need = pairedSpectrum ? Self.spectroPairMin : Self.spectroMin
+        var below: CGFloat = 0
+        if spectroFirst, hasNotesBlock || hasStemsBlock {
+            below = showNotes || stemCount > 0 ? 34 : notesSpace + stemsHeight
         }
-        return Self.spectroFold
+        let autoHeight = max(need, bounds.height - y - below)
+        return max(Self.spectroDragMax, autoHeight)
     }
     private var waveBase: CGRect {
         guard detailOpen else { return .zero }
@@ -158,8 +172,8 @@ struct TimelineLayout {
             return CGRect(x: 0, y: lyricsBase.maxY, width: bounds.width, height: h)
         }
         let ideal = showSpectrum ? Self.waveWithSpectrum : Self.waveMax
-        let below = takeCount > 0 ? 0 : stemsHeight + notesSpace   // at an open marker they follow the spectrogram
-        let h = max(Self.waveMin, min(rest - aboveWaveHeight - below - takesHeight - spectroNeed, ideal))
+        let below = takeCount > 0 ? 0 : defaultStemsHeight + notesSpace   // independent of downstream overrides
+        let h = max(Self.waveMin, min(rest - aboveWaveHeight - below - takesHeight - defaultSpectroNeed, ideal))
         return CGRect(x: 0, y: lyricsBase.maxY, width: bounds.width, height: h)
     }
     private var takesBase: CGRect {
@@ -176,16 +190,18 @@ struct TimelineLayout {
     private var spectroBase: CGRect {
         guard detailOpen, showSpectrum else { return .zero }
         let y = spectroTop
-        if let o = spectroOverride, o.isFinite {
-            let h = min(Self.spectroDragMax, max(Self.spectroDragMin, o))
-            return CGRect(x: 0, y: y, width: bounds.width, height: h)
-        }
         let need = pairedSpectrum ? Self.spectroPairMin : Self.spectroMin
         var below: CGFloat = 0
         if spectroFirst, hasNotesBlock || hasStemsBlock {
             below = showNotes || stemCount > 0 ? 34 : notesSpace + stemsHeight
         }
-        return CGRect(x: 0, y: y, width: bounds.width, height: max(need, bounds.height - y - below))
+        let autoHeight = max(need, bounds.height - y - below)
+        if let o = spectroOverride, o.isFinite {
+            let effectiveMax = max(Self.spectroDragMax, autoHeight)
+            let h = min(effectiveMax, max(spectroDragMinBound, o))
+            return CGRect(x: 0, y: y, width: bounds.width, height: h)
+        }
+        return CGRect(x: 0, y: y, width: bounds.width, height: autoHeight)
     }
     private var foldBase: CGRect {
         guard detailOpen, !showSpectrum else { return .zero }
@@ -1150,73 +1166,84 @@ struct SpectrogramBandBar: View {
 
     var body: some View {
         if let band = model.selectionBand, let sel = model.selection, sel.upperBound > sel.lowerBound {
-            HStack(spacing: 6) {
-                Text(verbatim: Fmt.band(band))
-                    .font(Theme.digits(11.5, weight: .semibold))
-                    .foregroundStyle(Color(Theme.hudInk).opacity(0.82))
-                    .lineLimit(1)
-                    .fixedSize()
-                Button {
-                    model.addMark()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .bold))
-                        Text("이 영역 마커 만들기")
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(Color(Theme.hud))
-                    .padding(.horizontal, 10)
-                    .frame(height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(Theme.hudInk)))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help(String(localized: "선택한 시간·주파수 영역으로 마커 만들기 (M)"))
-                .accessibilityIdentifier("spectrogram.createBandMark")
+            ViewThatFits(in: .horizontal) {
+                bandBar(band: band, compact: false)
+                bandBar(band: band, compact: true)
+            }
+            .studioHUD()
+        }
+    }
 
-                Button {
-                    model.toggleBandSolo()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: model.bandSolo ? "speaker.wave.2.fill" : "headphones")
-                            .font(.system(size: 10, weight: .semibold))
+    func bandBar(band: ClosedRange<Double>, compact: Bool) -> some View {
+        HStack(spacing: compact ? 4 : 6) {
+            Text(verbatim: Fmt.band(band))
+                .font(Theme.digits(compact ? 11 : 11.5, weight: .semibold))
+                .foregroundStyle(Color(Theme.hudInk).opacity(0.82))
+                .lineLimit(1)
+                .fixedSize()
+            Button {
+                model.addMark()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(compact ? String(localized: "마커") : String(localized: "이 영역 마커 만들기"))
+                        .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color(Theme.hud))
+                .padding(.horizontal, compact ? 8 : 10)
+                .frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(Theme.hudInk)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help(String(localized: "선택한 시간·주파수 영역으로 마커 만들기 (M)"))
+            .accessibilityLabel(String(localized: "이 영역 마커 만들기"))
+            .accessibilityIdentifier("spectrogram.createBandMark")
+
+            Button {
+                model.toggleBandSolo()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: model.bandSolo ? "speaker.wave.2.fill" : "headphones")
+                        .font(.system(size: 10, weight: .semibold))
+                    if !compact {
                         Text(model.bandSolo ? String(localized: "대역 듣는 중") : String(localized: "대역만 듣기"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(Color(Theme.hudInk))
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color(Theme.hudInk).opacity(model.bandSolo ? 0.26 : 0.13)))
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help(String(localized: "선택한 주파수 대역만 듣기 (B)"))
-
-                Button {
-                    model.clearSpectrogramSelection()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Color(Theme.hudInk).opacity(0.75))
-                        .frame(width: 22, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(String(localized: "영역 선택 해제 (Esc)"))
-                .accessibilityLabel(String(localized: "영역 선택 해제"))
+                .foregroundStyle(Color(Theme.hudInk))
+                .padding(.horizontal, compact ? 7 : 8)
+                .frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color(Theme.hudInk).opacity(model.bandSolo ? 0.26 : 0.13)))
+                .contentShape(Rectangle())
             }
-            .padding(.leading, 10)
-            .padding(.trailing, 6)
-            .frame(height: 34)
-            .studioHUD()
+            .buttonStyle(.plain)
             .fixedSize()
+            .help(String(localized: "선택한 주파수 대역만 듣기 (B)"))
+            .accessibilityLabel(model.bandSolo ? String(localized: "대역 듣는 중") : String(localized: "대역만 듣기"))
+
+            Button {
+                model.clearSpectrogramSelection()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Color(Theme.hudInk).opacity(0.75))
+                    .frame(width: 22, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "영역 선택 해제 (Esc)"))
+            .accessibilityLabel(String(localized: "영역 선택 해제"))
         }
+        .padding(.leading, compact ? 8 : 10)
+        .padding(.trailing, compact ? 4 : 6)
+        .frame(height: 34)
+        .fixedSize()
     }
 }
 
@@ -1461,7 +1488,16 @@ final class TimelineContentView: NSView {
     private var easyRulerDrag = false // dragging on the full overview ruler selects a plain range
     private var draggingMark: (id: String, edge: Int, grab: Double, origStart: Double, origEnd: Double)?   // edge: 0 = move, -1 = start, 1 = end
     enum AxisResizeKind: Equatable { case gutter, overview, wave, spectro, stemRow }
-    private var resizingAxis: (kind: AxisResizeKind, startPoint: CGPoint, startValue: CGFloat, stemDivisor: CGFloat)?
+    struct ActiveAxisResize {
+        let kind: AxisResizeKind
+        let startPoint: CGPoint
+        let startValue: CGFloat
+        let prevOverride: CGFloat?
+        let stemDivisor: CGFloat
+        var moved: Bool
+        let wasFit: Bool
+    }
+    private var resizingAxis: ActiveAxisResize?
     private var hoveredResizeAxis: AxisResizeKind?
 
     var scrollY: CGFloat = 0
@@ -2285,7 +2321,8 @@ final class TimelineContentView: NSView {
                      weight: .medium, clip: CGRect(x: Col.text, y: first.minY, width: gutter - 10 - Col.text, height: first.height))
             if lanes.count == 2 {
                 let name = model.compareFix.flatMap { model.number(of: $0) }.map { String(localized: "수정본 \($0)") } ?? String(localized: "수정본")
-                drawText(name, at: CGPoint(x: Col.text, y: lanes[1].minY + 8), color: Theme.ink, size: 11.5, weight: .semibold)
+                drawText(name, at: CGPoint(x: Col.text, y: lanes[1].minY + 8), color: Theme.ink, size: 11.5, weight: .semibold,
+                         clip: CGRect(x: Col.text, y: lanes[1].minY, width: max(0, gutter - 10 - Col.text), height: lanes[1].height))
             }
         }
     }
@@ -2330,10 +2367,13 @@ final class TimelineContentView: NSView {
     /// Each button column: its left edge and width. Omits `.notes` when no stem has a melody track.
     func trackColumns(_ L: TimelineLayout) -> [(TrackButton, CGFloat, CGFloat)] {
         guard L.stemCount > 0 else { return [] }
-        let w: CGFloat = 26, gap: CGFloat = 4
+        let compact = L.gutter < 168
+        let w: CGFloat = compact ? 22 : 26
+        let gap: CGFloat = compact ? 3 : 4
+        let pad: CGFloat = compact ? 8 : 10
         let hasAnyNotes = (model?.stems?.present ?? []).prefix(L.stemCount).contains { model?.melody?.track($0.part) != nil }
         let cols: [TrackButton] = hasAnyNotes ? [.mute, .solo, .notes] : [.mute, .solo]
-        return cols.enumerated().map { k, b in (b, L.gutter - 10 - w - CGFloat(k) * (w + gap), w) }
+        return cols.enumerated().map { k, b in (b, L.gutter - pad - w - CGFloat(k) * (w + gap), w) }
     }
 
     func trackButtons(_ i: Int, _ part: StemPart, _ L: TimelineLayout) -> [(TrackButton, CGRect)] {
@@ -3185,6 +3225,15 @@ final class TimelineContentView: NSView {
         hoverArea = a
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            hoveredResizeAxis = nil
+            resizingAxis = nil
+            NSCursor.arrow.set()
+        }
+    }
+
     override func mouseExited(with e: NSEvent) {
         if hoveredResizeAxis != nil {
             hoveredResizeAxis = nil
@@ -3251,25 +3300,33 @@ final class TimelineContentView: NSView {
         return takeLanes.enumerated().first { L.takeRect($0.offset).contains(p) }?.element
     }
 
-    private func hitResizeAxis(_ p: CGPoint, _ L: TimelineLayout) -> (kind: AxisResizeKind, stemDivisor: CGFloat)? {
+    func hitResizeAxis(_ p: CGPoint, _ L: TimelineLayout) -> (kind: AxisResizeKind, stemDivisor: CGFloat)? {
         guard isDetailOpen else { return nil }
-        let tol: CGFloat = 4.5
-        if abs(p.x - detailGutter) <= tol { return (.gutter, 1) }
-        if abs(p.y - L.overviewLane.maxY) <= tol { return (.overview, 1) }
-        guard p.y >= L.pinnedHeight && p.y <= bounds.height else { return nil }
-        if L.wave.height > 0, L.wave.maxY >= L.pinnedHeight, L.wave.maxY <= bounds.height, abs(p.y - L.wave.maxY) <= tol {
+        // Overview horizontal divider spans the full width.
+        if abs(p.y - L.overviewLane.maxY) <= 4.0 { return (.overview, 1) }
+        // Keep the gutter handle strictly on the header side so 0:00 marker trimming & seeking stay untouched.
+        if p.x < detailGutter, detailGutter - p.x <= 6.0, trackButtonHit(p) == nil { return (.gutter, 1) }
+        // Restrict lane-height resize handles to the gutter column so waveform/stem/spectrogram gestures never collide.
+        let topGuard = L.takeCount > 0 ? max(L.pinnedHeight, L.takeHeaderRect.maxY) : L.pinnedHeight
+        guard p.x < detailGutter, p.y >= topGuard, p.y <= bounds.height, trackButtonHit(p) == nil else { return nil }
+        if L.wave.height > 0, L.wave.maxY >= topGuard, L.wave.maxY <= bounds.height, abs(p.y - L.wave.maxY) <= 4.5 {
             return (.wave, 1)
         }
-        if L.spectro.height > 0, L.spectro.maxY >= L.pinnedHeight, L.spectro.maxY <= bounds.height, abs(p.y - L.spectro.maxY) <= tol {
+        if L.spectro.height > 0, L.spectro.maxY >= topGuard, L.spectro.maxY <= bounds.height, abs(p.y - L.spectro.maxY) <= 4.5 {
             return (.spectro, 1)
         }
         if L.stemCount > 0 {
+            var best: CGFloat = 3.0
+            var bestIdx: Int?
             for i in 0..<L.stemCount {
                 let y = L.stemRect(i).maxY
-                if y >= L.pinnedHeight, y <= bounds.height, abs(p.y - y) <= tol {
-                    return (.stemRow, CGFloat(i + 1))
+                let d = abs(p.y - y)
+                if y >= topGuard, y <= bounds.height, d <= best {
+                    best = d
+                    bestIdx = i + 1
                 }
             }
+            if let idx = bestIdx { return (.stemRow, CGFloat(idx)) }
         }
         return nil
     }
@@ -3284,13 +3341,35 @@ final class TimelineContentView: NSView {
         }
     }
 
-    private func resetAxis(_ kind: AxisResizeKind, _ model: AppModel) {
+    private func currentAxisOverride(_ kind: AxisResizeKind, _ model: AppModel) -> CGFloat? {
         switch kind {
-        case .gutter: model.timelineGutterWidth = TimelineLayout.gutterPlain
-        case .overview: model.overviewHeightOverride = nil
-        case .wave: model.waveHeightOverride = nil
-        case .spectro: model.spectroHeightOverride = nil
-        case .stemRow: model.stemRowHeightOverride = nil
+        case .gutter: return model.timelineGutterWidth
+        case .overview: return model.overviewHeightOverride
+        case .wave: return model.waveHeightOverride
+        case .spectro: return model.spectroHeightOverride
+        case .stemRow: return model.stemRowHeightOverride
+        }
+    }
+
+    private func restoreAxisOverride(_ kind: AxisResizeKind, _ value: CGFloat?, _ model: AppModel) {
+        switch kind {
+        case .gutter: model.timelineGutterWidth = value ?? TimelineLayout.gutterPlain
+        case .overview: model.overviewHeightOverride = value
+        case .wave: model.waveHeightOverride = value
+        case .spectro: model.spectroHeightOverride = value
+        case .stemRow: model.stemRowHeightOverride = value
+        }
+    }
+
+    private func resetAxis(_ kind: AxisResizeKind, _ model: AppModel) {
+        let wasFit = kind == .gutter && duration > 0 && visibleSeconds >= duration * 0.999
+        restoreAxisOverride(kind, nil, model)
+        if kind == .gutter {
+            if wasFit {
+                pps = minPPS
+                viewStart = 0
+            }
+            clampView()
         }
         clampVerticalScroll()
         lanesMoved?()
@@ -3381,7 +3460,11 @@ final class TimelineContentView: NSView {
             tip = part.fix ?? false ? part.shown
                 : part.shown + "\n" + String(localized: "듣기 전용: 원곡과 흐름이 달라 이 스템에서는 수정할 수 없어요. 곡 전체에서 수정해요")
         } else if !showsWords, scrolling, !onStickyHeader, L.lyricsLane.contains(p),
-                  let line = model.lineSpans.first(where: { x($0.s) <= p.x && p.x <= max(x($0.e), x($0.s) + 3) }) {
+                  let line = model.lineSpans.enumerated().first(where: { idx, span in
+                      let startX = x(span.s)
+                      let nextLimit = idx + 1 < model.lineSpans.count ? x(model.lineSpans[idx + 1].s) - 6 : max(x(span.e), startX + 3)
+                      return startX <= p.x && p.x <= min(max(x(span.e), startX + 3), nextLimit)
+                  })?.element {
             tip = line.text
         } else if L.markersLane.contains(p), p.x >= detailGutter,
                   let f = flags(L, model).last(where: { $0.rect.insetBy(dx: -3, dy: -2).contains(p) }) {
@@ -3448,16 +3531,24 @@ final class TimelineContentView: NSView {
                 resetAxis(hit.kind, model)
                 NSCursor.arrow.set()
             } else {
-                resizingAxis = (hit.kind, p, currentAxisValue(hit.kind, L), hit.stemDivisor)
+                let wasFit = duration > 0 && visibleSeconds >= duration * 0.999
+                resizingAxis = ActiveAxisResize(
+                    kind: hit.kind,
+                    startPoint: p,
+                    startValue: currentAxisValue(hit.kind, L),
+                    prevOverride: currentAxisOverride(hit.kind, model),
+                    stemDivisor: hit.stemDivisor,
+                    moved: false,
+                    wasFit: wasFit
+                )
                 if hit.kind == .gutter { NSCursor.resizeLeftRight.set() } else { NSCursor.resizeUpDown.set() }
                 needsDisplay = true
             }
             return
         }
 
-        // Top whole-song overview pane (top-left 40pt holds the fixed stage control bar).
+        // Top whole-song overview pane.
         if p.y < L.overviewLane.maxY {
-            if !isDetailOpen && p.y < 40 { return }
             if isDetailOpen && p.x < detailGutter { return }
             let S = easyStage
             if let handle = overviewViewportHandle(in: S), handle.insetBy(dx: -4, dy: -4).contains(p) {
@@ -3564,29 +3655,36 @@ final class TimelineContentView: NSView {
     override func mouseDragged(with e: NSEvent) {
         guard let model else { return }
         let p = convert(e.locationInWindow, from: nil)
-        if let rz = resizingAxis {
+        if var rz = resizingAxis {
+            let delta = rz.kind == .gutter ? p.x - rz.startPoint.x : p.y - rz.startPoint.y
+            if !rz.moved && abs(delta) < 2.0 { return }
+            if !rz.moved {
+                rz.moved = true
+                resizingAxis = rz
+            }
+            let L = layout
             switch rz.kind {
             case .gutter:
-                let dx = p.x - rz.startPoint.x
                 let maxFit = max(TimelineLayout.gutterMin, min(TimelineLayout.gutterMax, bounds.width - 200))
-                model.timelineGutterWidth = min(maxFit, max(TimelineLayout.gutterMin, (rz.startValue + dx).rounded()))
+                model.timelineGutterWidth = min(maxFit, max(TimelineLayout.gutterMin, (rz.startValue + delta).rounded()))
+                if rz.wasFit {
+                    pps = minPPS
+                    viewStart = 0
+                }
+                clampView()
                 NSCursor.resizeLeftRight.set()
             case .overview:
-                let dy = p.y - rz.startPoint.y
                 let maxFit = max(TimelineLayout.overviewDragMin, min(TimelineLayout.overviewDragMax, bounds.height - TimelineLayout.detailMinRoom))
-                model.overviewHeightOverride = min(maxFit, max(TimelineLayout.overviewDragMin, (rz.startValue + dy).rounded()))
+                model.overviewHeightOverride = min(maxFit, max(TimelineLayout.overviewDragMin, (rz.startValue + delta).rounded()))
                 NSCursor.resizeUpDown.set()
             case .wave:
-                let dy = p.y - rz.startPoint.y
-                model.waveHeightOverride = min(TimelineLayout.waveDragMax, max(TimelineLayout.waveDragMin, (rz.startValue + dy).rounded()))
+                model.waveHeightOverride = min(TimelineLayout.waveDragMax, max(TimelineLayout.waveDragMin, (rz.startValue + delta).rounded()))
                 NSCursor.resizeUpDown.set()
             case .spectro:
-                let dy = p.y - rz.startPoint.y
-                model.spectroHeightOverride = min(TimelineLayout.spectroDragMax, max(TimelineLayout.spectroDragMin, (rz.startValue + dy).rounded()))
+                model.spectroHeightOverride = min(L.spectroDragMaxBound, max(L.spectroDragMinBound, (rz.startValue + delta).rounded()))
                 NSCursor.resizeUpDown.set()
             case .stemRow:
-                let dy = p.y - rz.startPoint.y
-                model.stemRowHeightOverride = min(TimelineLayout.stemRowDragMax, max(TimelineLayout.stemRowDragMin, (rz.startValue + dy / max(1, rz.stemDivisor)).rounded()))
+                model.stemRowHeightOverride = min(TimelineLayout.stemRowDragMax, max(TimelineLayout.stemRowDragMin, (rz.startValue + delta / max(1, rz.stemDivisor)).rounded()))
                 NSCursor.resizeUpDown.set()
             }
             clampVerticalScroll()
@@ -3666,7 +3764,13 @@ final class TimelineContentView: NSView {
             lanesMoved?()
         }
         if resizingAxis != nil {
-            NSCursor.arrow.set()
+            let p = convert(e.locationInWindow, from: nil)
+            hoveredResizeAxis = hitResizeAxis(p, layout)?.kind
+            if let axis = hoveredResizeAxis {
+                if axis == .gutter { NSCursor.resizeLeftRight.set() } else { NSCursor.resizeUpDown.set() }
+            } else {
+                NSCursor.arrow.set()
+            }
             needsDisplay = true
             return
         }
@@ -3844,6 +3948,25 @@ final class TimelineContentView: NSView {
             model.openAdjacentMark(e.keyCode == 125 ? 1 : -1)
             return
         case 53:                                                    // escape: cancel active drag, close tool page, else back to list
+            if let rz = resizingAxis {
+                if rz.moved {
+                    restoreAxisOverride(rz.kind, rz.prevOverride, model)
+                    if rz.kind == .gutter {
+                        if rz.wasFit {
+                            pps = minPPS
+                            viewStart = 0
+                        }
+                        clampView()
+                    }
+                    clampVerticalScroll()
+                }
+                resizingAxis = nil
+                hoveredResizeAxis = nil
+                NSCursor.arrow.set()
+                lanesMoved?()
+                redrawAll()
+                return
+            }
             if let dm = draggingMark {
                 model.updateMark(dm.id) { m in
                     m.start = dm.origStart

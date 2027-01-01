@@ -308,6 +308,30 @@ internal static partial class Program
 
         var lowWindow = new TimelineLayout(960, 460) { ShowSpectrum = true, OverviewOverride = 220 };
         Check(lowWindow.OverviewHeight == 460 - TimelineLayout.DetailMinRoom, "overview override respects detail min room");
+
+        Check(TimelineLayout.GutterMin == 148 && TimelineLayout.InspectorMin == 328, "updated minimum axis widths");
+
+        // Monotonic stem-row drag at height 650 (wave height stays pinned so dragged edge moves downward).
+        var h650 = new TimelineLayout(1200, 650) { ShowSpectrum = true, StemCount = 4 };
+        var h650Grow = h650 with { StemRowOverride = 38 };
+        Check(h650Grow.Wave.Height == h650.Wave.Height
+            && h650Grow.StemRect(0).Bottom > h650.StemRect(0).Bottom,
+            "stem row drag moves monotonically without shrinking auto wave");
+
+        // Tall 900-high timeline: spectrogram drag near auto height (530) does not snap down to 380.
+        var h900 = new TimelineLayout(1200, 900) { ShowSpectrum = true };
+        double autoSpec = h900.Spectro.Height;
+        Check(autoSpec > TimelineLayout.SpectroDragMax
+            && (h900 with { SpectroOverride = autoSpec - 1 }).Spectro.Height == autoSpec - 1,
+            "tall window spectrogram override stays continuous up to available height");
+
+        // 12 stems at max scroll stay reachable and folded lanes preserve zero height.
+        var stems12 = new TimelineLayout(960, 540) { ShowSpectrum = true, StemCount = 12, ScrollY = 1e9 };
+        Check(stems12.StemRect(11).Bottom <= 540.001 && stems12.StemsFoldLane == LaneRect.None,
+            "12 stems reach bottom at max scroll");
+        var folded = new TimelineLayout(960, 540) { ShowSpectrum = false, StemsFolded = true, NotesFolded = true };
+        Check(folded.StemsFoldLane.Height == TimelineLayout.GroupHeader && folded.NotesFoldLane.Height == TimelineLayout.GroupHeader,
+            "folded stem and note lanes keep group header height");
     }
 
     private static void LaneFilesThatAreWrong()

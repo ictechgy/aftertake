@@ -417,6 +417,7 @@ fn a_song_without_sections_or_lyrics_has_no_lane_for_them() {
         assert_eq!(l.header_rect(g), Rect::ZERO);
     }
     assert!(!model.app.can_fold_takes());
+    assert!(!model.app.has_lyrics(), "empty easy song must report has_lyrics false");
 }
 
 #[test]

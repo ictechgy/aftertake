@@ -1,0 +1,172 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import AfterTake
+@testable import AfterTakeCore
+
+final class WorkbenchV3RegressionTests: XCTestCase {
+    private func luminance(_ c: NSColor) -> Double {
+        let s = c.usingColorSpace(.sRGB) ?? c
+        func ch(_ v: CGFloat) -> Double {
+            let d = Double(v)
+            return d <= 0.03928 ? d / 12.92 : pow((d + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * ch(s.redComponent) + 0.7152 * ch(s.greenComponent) + 0.0722 * ch(s.blueComponent)
+    }
+
+    private func contrast(_ a: NSColor, _ b: NSColor) -> Double {
+        let l1 = luminance(a), l2 = luminance(b)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    private func resolved(_ c: NSColor, dark: Bool) -> NSColor {
+        let ap = NSAppearance(named: dark ? .darkAqua : .aqua)!
+        var out = c
+        ap.performAsCurrentDrawingAppearance { out = c.usingColorSpace(.sRGB) ?? c }
+        return out
+    }
+
+    func testThemeClearTokenAndContrast() {
+        for dark in [false, true] {
+            XCTAssertEqual(resolved(Theme.clear, dark: dark).alphaComponent, 0, accuracy: 0.0001)
+        }
+        // Light secondary text must clear WCAG AA (>= 4.5:1) on every light surface.
+        let lightSub = resolved(Theme.sub, dark: false)
+        for (name, bg) in [
+            ("lcd", Theme.lcd),
+            ("well", Theme.well),
+            ("surface", Theme.surface),
+            ("railBg", Theme.railBg),
+            ("canvas", Theme.canvas),
+        ] {
+            let ratio = contrast(lightSub, resolved(bg, dark: false))
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, "light sub on \(name) contrast \(ratio)")
+        }
+        // Dark badge ink (primaryInk) on waveNow clears WCAG AA.
+        let badgeRatio = contrast(resolved(Theme.primaryInk, dark: true), resolved(Theme.waveNow, dark: true))
+        XCTAssertGreaterThanOrEqual(badgeRatio, 4.5, "dark primaryInk on waveNow contrast \(badgeRatio)")
+    }
+
+    func testLayoutAxisBoundsAndMonotonicStemDragAndTallSpectrogram() {
+        XCTAssertEqual(TimelineLayout.gutterMin, 148)
+        XCTAssertEqual(TimelineLayout.inspectorMin, 328)
+
+        let h650 = TimelineLayout(bounds: CGRect(x: 0, y: 0, width: 1200, height: 650), showSpectrum: true, stemCount: 4)
+        var h650Grow = h650
+        h650Grow.stemRowOverride = 38
+        XCTAssertEqual(h650Grow.wave.height, h650.wave.height, accuracy: 0.001)
+        XCTAssertGreaterThan(h650Grow.stemRect(0).maxY, h650.stemRect(0).maxY)
+
+        let h900 = TimelineLayout(bounds: CGRect(x: 0, y: 0, width: 1200, height: 900), showSpectrum: true)
+        let autoSpec = h900.spectro.height
+        XCTAssertGreaterThan(autoSpec, TimelineLayout.spectroDragMax)
+        var h900Drag = h900
+        h900Drag.spectroOverride = autoSpec - 1
+        XCTAssertEqual(h900Drag.spectro.height, autoSpec - 1, accuracy: 0.001)
+
+        let paired = TimelineLayout(
+            bounds: CGRect(x: 0, y: 0, width: 1200, height: 800),
+            showSpectrum: true,
+            takeCount: 1,
+            pairedSpectrum: true,
+            spectroOverride: 90
+        )
+        XCTAssertEqual(paired.spectro.height, 180, accuracy: 0.001)
+
+        let nonFinite = TimelineLayout(
+            bounds: CGRect(x: 0, y: 0, width: 1200, height: 800),
+            showSpectrum: true,
+            stemCount: 4,
+            overviewOverride: .nan,
+            waveOverride: .infinity,
+            spectroOverride: -.infinity,
+            stemRowOverride: .nan
+        )
+        let base = TimelineLayout(bounds: CGRect(x: 0, y: 0, width: 1200, height: 800), showSpectrum: true, stemCount: 4)
+        XCTAssertEqual(nonFinite.overviewHeight, base.overviewHeight)
+        XCTAssertEqual(nonFinite.wave.height, base.wave.height)
+        XCTAssertEqual(nonFinite.spectro.height, base.spectro.height)
+        XCTAssertEqual(nonFinite.stemRow, base.stemRow)
+    }
+
+    func testEasyStageCompactAt48ptStaysInsideBounds() {
+        let stage = EasyStage(bounds: CGRect(x: 0, y: 0, width: 960, height: 48), left: 196, width: 764, compact: true)
+        XCTAssertEqual(stage.header, .zero)
+        XCTAssertGreaterThanOrEqual(stage.wave.minY, 0)
+        XCTAssertLessThanOrEqual(stage.wave.maxY, 48)
+        XCTAssertGreaterThan(stage.wave.height, 20)
+    }
+
+    @MainActor
+    func testTimelineResizeHitZonesStayHeaderScoped() {
+        let model = AppModel()
+        model.showDetailStage = true
+        model.showSpectrum = true
+        let view = TimelineContentView(model: model)
+        view.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        let L = view.layout
+        let g = view.detailGutter
+
+        // Time-axis side right past gutter must NOT arm gutter resize (0:00 markers remain editable).
+        XCTAssertNil(view.hitResizeAxis(CGPoint(x: g + 2, y: L.markersLane.midY), L))
+        // Header side of gutter DOES arm gutter resize.
+        XCTAssertEqual(view.hitResizeAxis(CGPoint(x: g - 3, y: L.markersLane.midY), L)?.kind, .gutter)
+        // Wave horizontal divider in time axis must NOT arm resize; inside gutter it DOES.
+        XCTAssertNil(view.hitResizeAxis(CGPoint(x: g + 40, y: L.wave.maxY), L))
+        XCTAssertEqual(view.hitResizeAxis(CGPoint(x: 40, y: L.wave.maxY), L)?.kind, .wave)
+        // Spectro horizontal divider in time axis must NOT arm resize; inside gutter it DOES.
+        XCTAssertNil(view.hitResizeAxis(CGPoint(x: g + 40, y: L.spectro.maxY), L))
+        XCTAssertEqual(view.hitResizeAxis(CGPoint(x: 40, y: L.spectro.maxY), L)?.kind, .spectro)
+        // Overview horizontal divider spans full width.
+        XCTAssertEqual(view.hitResizeAxis(CGPoint(x: g + 80, y: L.overviewLane.maxY), L)?.kind, .overview)
+    }
+
+    @MainActor
+    func testSpotlightRailAnchorsPlaceArtworkBesideRail() {
+        let size = CGSize(width: 1280, height: 800)
+        let railDetail = CGRect(x: 6, y: 66, width: 52, height: 48)
+        let railStems = CGRect(x: 6, y: 172, width: 52, height: 48)
+        let anchors: [SpotlightTarget: CGRect] = [
+            .stageControls: CGRect(x: 0, y: 56, width: 64, height: 220),
+            .detailButton: railDetail,
+            .stemsButton: railStems,
+            .waveform: CGRect(x: 64, y: 56, width: 850, height: 744),
+            .rightPanel: CGRect(x: 916, y: 56, width: 364, height: 744),
+        ]
+        let mark = SpotlightLayout.cutoutRect(for: .mark, anchors: anchors, in: size)
+        XCTAssertEqual(mark.minY, 68, accuracy: 0.001)
+
+        let detailCutout = SpotlightLayout.guideCutoutRect(for: .detailOpened, anchors: anchors, stemsInGutter: false, in: size)
+        XCTAssertLessThanOrEqual(detailCutout.maxX, 70)
+        let detailGesture = SpotlightLayout.guideGestureRect(for: .detailOpened, cutout: detailCutout, stemsInGutter: false, in: size)
+        XCTAssertGreaterThanOrEqual(detailGesture.minX, detailCutout.maxX)
+
+        let stageCutout = SpotlightLayout.cutoutRect(for: .stage, anchors: anchors, in: size)
+        let stageGesture = SpotlightLayout.gestureRect(for: .stage, cutout: stageCutout, in: size)
+        XCTAssertGreaterThanOrEqual(stageGesture.minX, stageCutout.maxX)
+    }
+
+    @MainActor
+    func testSpectrogramBandBarFitsNarrowDetailWidths() {
+        let model = AppModel()
+        model.selection = 1.0...2.0
+        model.selectionBand = 5000.0...9000.0
+        let bar = SpectrogramBandBar(model: model)
+        let compactHosting = NSHostingView(rootView: bar.bandBar(band: 5000.0...9000.0, compact: true))
+        compactHosting.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(compactHosting.fittingSize.width, 220, "compact SpectrogramBandBar overflowed 220pt")
+        let fullHosting = NSHostingView(rootView: bar.bandBar(band: 5000.0...9000.0, compact: false))
+        fullHosting.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(fullHosting.fittingSize.width, compactHosting.fittingSize.width)
+    }
+
+    @MainActor
+    func testTopBarRendersWithSpeedControlAt960pt() {
+        let model = AppModel()
+        let hosting = NSHostingView(rootView: TopBar(model: model))
+        hosting.frame = CGRect(x: 0, y: 0, width: 960, height: 56)
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(TopBar.speedMenuWidth, 64)
+        XCTAssertLessThanOrEqual(hosting.frame.width, 960)
+    }
+}

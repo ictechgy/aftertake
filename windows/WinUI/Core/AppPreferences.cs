@@ -50,7 +50,7 @@ public sealed class AppPreferences
             p.InspectorWidth = ClampAxis(p.InspectorWidth, TimelineLayout.InspectorMin, TimelineLayout.InspectorMax);
             p.OverviewHeight = ClampAxis(p.OverviewHeight, TimelineLayout.OverviewDragMin, TimelineLayout.OverviewDragMax);
             p.WaveHeight = ClampAxis(p.WaveHeight, TimelineLayout.WaveDragMin, TimelineLayout.WaveDragMax);
-            p.SpectroHeight = ClampAxis(p.SpectroHeight, TimelineLayout.SpectroDragMin, TimelineLayout.SpectroDragMax);
+            p.SpectroHeight = ClampAxis(p.SpectroHeight, TimelineLayout.SpectroDragMin, 4096);
             p.StemRowHeight = ClampAxis(p.StemRowHeight, TimelineLayout.StemRowDragMin, TimelineLayout.StemRowDragMax);
             return p;
         }

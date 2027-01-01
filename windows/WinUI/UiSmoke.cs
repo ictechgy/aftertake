@@ -667,17 +667,29 @@ public sealed partial class MainWindow
         await UiSmoke.CheckAsync("W2.panes", async () =>
         {
             await SmokeOpen(UiSmoke.FirstSong);
+            foreach (string aid in new[] { "DetailToggle", "SpectrumToggle", "StemsButton", "LyricsToggle", "AiSetup", "FeedbackButton", "Settings", "InspectorSplitter" })
+                Must(Tree(_root).OfType<FrameworkElement>().Count(e => AutomationProperties.GetAutomationId(e) == aid) == 1, $"AutomationId {aid} is not unique");
+            Must(Tree(_contentHost).OfType<TextBlock>().Any(t => t.Text.Contains("48 kHz", StringComparison.Ordinal)), "song TopBar missing 48 kHz metadata");
             foreach (string pane in new[] { "Checkup", "Master", "Marks", "Master", "Marks" })
             {
                 Press(Find<Button>("Pane." + pane));
                 await SmokeSettle();
                 Must(_pane.ToString() == pane, $"{pane} did not open");
             }
+            // Closing detail then pressing SpectrumToggle must open detail AND turn spectrum ON.
+            Press(Find<Button>("DetailToggle"));
+            await SmokeUntil(() => !_detailStage, "DetailToggle did not close detail stage");
+            Press(Find<Button>("SpectrumToggle"));
+            await SmokeUntil(() => _detailStage && _state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true,
+                "SpectrumToggle from closed detail did not open detail with spectrum on");
+            Press(Find<Button>("SpectrumToggle"));
+            await SmokeUntil(() => _state?["folds"]?["show_spectrum"]?.GetValue<bool>() == false,
+                "SpectrumToggle did not turn spectrum off");
             Press(_sideFirst as Button ?? throw new UiSmoke.SmokeFailure("the marker is not in the list"));
             await SmokeUntil(() => _selectedMark == "m1" && Found<Button>("BackToMarks"), "the marker's page did not open");
             await Safe(() => ChangeSong(() => _core.SetShowSpectrum(true)));
             await SmokeSettle();
-            return "marks, check-up and master, a marker's page, the spectrogram";
+            return "marks, check-up, master, unique rail IDs, 48 kHz metadata, spectrum from closed detail";
         }, SmokeTrouble);
 
         await UiSmoke.CheckAsync("W2.lanes", async () =>
@@ -772,6 +784,7 @@ public sealed partial class MainWindow
                     Must(_root.ActualTheme.ToString().Equals(theme, StringComparison.OrdinalIgnoreCase), $"{view}: the window is {_root.ActualTheme}, not {theme}");
                     Must(Rgb(_root.Background) == canvas, $"{view}, {theme}: the window's ground is {Rgb(_root.Background)}, not {canvas}");
                     Must(Rgb(Ui.Brush("AfterTakeWellBrush")) == well, $"{view}, {theme}: a well is {Rgb(Ui.Brush("AfterTakeWellBrush"))}, not {well}");
+                    Must(Ui.Brush("AfterTakeClearBrush") is SolidColorBrush { Color.A: 0 }, $"{view}, {theme}: AfterTakeClearBrush is not transparent");
                     Must(Rgb(((Border)sample.Children[0]).Background) == canvas, $"{view}, {theme}: ThemeResource gives {Rgb(((Border)sample.Children[0]).Background)} for the canvas, not {canvas}");
                     Must(Rgb(((Border)sample.Children[1]).Background) == well, $"{view}, {theme}: ThemeResource gives {Rgb(((Border)sample.Children[1]).Background)} for a well, not {well}");
                     string expectedPage = view == "song" ? (theme == "dark" ? "#1C1E23" : "#F5F6F9") : canvas;
@@ -854,6 +867,13 @@ public sealed partial class MainWindow
             await SmokeOpen(UiSmoke.SecondSong);
             Must(_detailStage, "detail stage must be open for lyrics check");
             Must(_state?["folds"]?["has_lyrics"]?.GetValue<bool>() == false, "song two should start without lyrics");
+            Must(!Find<Button>("LyricsToggle").IsEnabled, "LyricsToggle must be disabled without lyrics (open detail)");
+            Press(Find<Button>("DetailToggle"));
+            await SmokeUntil(() => !_detailStage, "DetailToggle did not close detail for empty lyrics check");
+            Must(_state?["folds"]?["has_lyrics"]?.GetValue<bool>() == false && !Find<Button>("LyricsToggle").IsEnabled,
+                "LyricsToggle must remain disabled without lyrics when detail stage is closed");
+            Press(Find<Button>("DetailToggle"));
+            await SmokeUntil(() => _detailStage, "DetailToggle did not reopen detail for lyrics check");
             Must(!_timeline.Drawn.Contains("Lyrics") && !_timeline.Drawn.Contains("Words"), "timeline drew lyrics before attach");
             string srtPath = Path.Combine(UiSmoke.RunRoot, "smoke-attach.srt");
             File.WriteAllText(srtPath, "1\n00:00:00,500 --> 00:00:02,000\n첫째 줄\n\n2\n00:00:02,500 --> 00:00:04,500\n둘째 줄\n", new UTF8Encoding(false));
@@ -861,6 +881,11 @@ public sealed partial class MainWindow
             Must(_lyricsAttachJob is not null, "attach-lyrics job did not start");
             await SmokeUntil(() => _lyricsAttachJob is null && !_jobs.Busy && _state?["folds"]?["has_lyrics"]?.GetValue<bool>() == true,
                 "attached SRT lyrics did not update state folds.has_lyrics", 60000);
+            Press(Find<Button>("DetailToggle"));
+            await SmokeUntil(() => !_detailStage, "DetailToggle did not close detail after lyrics attach");
+            Press(Find<Button>("LyricsToggle"));
+            await SmokeUntil(() => _detailStage && _prefs.ShowLyrics,
+                "LyricsToggle from closed detail did not open detail with lyrics enabled");
             _timeline.ScrollLanes(0);
             await SmokeUntil(() => _timeline.Drawn.Contains("Lyrics") || _timeline.Drawn.Contains("Words"),
                 "timeline did not draw attached SRT lyrics", 15000);

@@ -83,6 +83,20 @@ internal static partial class Program
                 && clampedLayout.SpectroHeight == TimelineLayout.SpectroDragMin
                 && clampedLayout.StemRowHeight == TimelineLayout.StemRowDragMax,
                 "Workbench layout preferences clamp out-of-range values");
+            File.WriteAllText(file, """{"theme":"dark"}""");
+            var upgraded = AppPreferences.Load(file);
+            Check(upgraded.ShowLyrics && upgraded.GutterWidth is null && upgraded.InspectorWidth is null
+                && upgraded.OverviewHeight is null && upgraded.WaveHeight is null
+                && upgraded.SpectroHeight is null && upgraded.StemRowHeight is null,
+                "Upgrading older preferences keeps default null overrides and ShowLyrics=true");
+            File.WriteAllText(file, """{"spectro_height":530,"gutter_width":null,"inspector_width":null}""");
+            var tallSpec = AppPreferences.Load(file);
+            Check(tallSpec.SpectroHeight == 530 && tallSpec.GutterWidth is null && tallSpec.InspectorWidth is null,
+                "Tall-window spectrogram preference survives save/load without clamping to 380");
+            File.WriteAllText(file, """{"gutter_width":"oops","wave_height":true}""");
+            var badTypes = AppPreferences.Load(file);
+            Check(badTypes.GutterWidth is null && badTypes.WaveHeight is null && badTypes.ShowLyrics,
+                "Wrong-type layout preference fields safely reset to defaults");
 
             // ReleaseNotesCatalog launch policy
             Check(ReleaseNotesCatalog.EvaluateLaunch("0.2.0", null, hasExistingUserHistory: false, isShowingFirstLaunchLanguage: false, suppressed: false).Kind == ReleaseNotesLaunchKind.RecordSilently, "Fresh install records release notes silently");

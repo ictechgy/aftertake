@@ -89,12 +89,12 @@ struct EasyGroup<Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         VStack(spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .clipShape(shape)
             .background(
                 shape.fill(Color(Theme.cardBg))
                     .shadow(color: Color(Theme.shadow), radius: 3, x: 0, y: 1)
             )
             .overlay(shape.strokeBorder(Color(Theme.cardEdge), lineWidth: 1))
-            .clipShape(shape)
     }
 }
 

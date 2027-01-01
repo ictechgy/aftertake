@@ -88,6 +88,9 @@ internal interface IWorkbench
     /// <summary>A bar in the window: nothing waits for it.</summary>
     void Notify(string message, string? title = null, InfoBarSeverity severity = InfoBarSeverity.Error);
 
+    /// <summary>Persists user preferences safely, surfacing IO or permission failures instead of throwing.</summary>
+    void SavePreferences();
+
     /// <summary>Shows a dialog when those before it are closed (never one from inside another that is still open).</summary>
     Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog);
 

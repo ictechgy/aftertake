@@ -204,16 +204,23 @@ struct FeedbackTipCallout: View {
     let targetRect: CGRect
     let containerSize: CGSize
     let dismiss: () -> Void
+    @State private var cardHeight: CGFloat = 92
+
+    private struct CardHeightKey: PreferenceKey {
+        static var defaultValue: CGFloat = 92
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+    }
 
     var body: some View {
         let width = min(272, max(200, containerSize.width - 24))
-        let besideLeftRail = targetRect.maxY + 120 > containerSize.height
+        let besideLeftRail = targetRect.midX < 100 || targetRect.maxY + 120 > containerSize.height
         let bubbleLeft = besideLeftRail
             ? min(max(12, targetRect.maxX + 10), max(12, containerSize.width - width - 12))
             : min(max(12, targetRect.midX - width * 0.72), max(12, containerSize.width - width - 12))
         let caretX = min(max(20, targetRect.midX - bubbleLeft), width - 20)
+        let halfH = cardHeight / 2
         let top = besideLeftRail
-            ? max(64, min(targetRect.midY - 46, containerSize.height - 124))
+            ? max(64, min(targetRect.midY - halfH, containerSize.height - cardHeight - 16))
             : targetRect.maxY + 6
 
         Group {
@@ -228,9 +235,12 @@ struct FeedbackTipCallout: View {
                     .fill(Color(Theme.hud))
                     .frame(width: 7, height: 14)
                     .padding(.trailing, -1)
-                    .offset(y: max(-30, min(30, targetRect.midY - (top + 46))))
+                    .offset(y: max(-halfH + 14, min(halfH - 14, targetRect.midY - (top + halfH))))
 
                     card(width: width)
+                        .background(GeometryReader { proxy in
+                            Color.clear.preference(key: CardHeightKey.self, value: proxy.size.height)
+                        })
                 }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
@@ -248,6 +258,7 @@ struct FeedbackTipCallout: View {
                 }
             }
         }
+        .onPreferenceChange(CardHeightKey.self) { cardHeight = $0 }
         .offset(x: bubbleLeft, y: top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .zIndex(12)

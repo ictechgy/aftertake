@@ -246,7 +246,7 @@ NAMES = tuple(SPECS)
 TOKENS = {
     "@canvas": ("ECEEF2", "17181C"), "@surface": ("E6E9EF", "1D1F24"), "@lane": ("FFFFFF", "101114"),
     "@well": ("E5E8EE", "262930"), "@hairline": ("DDE0E7", "292C35"), "@edge": ("C7CCD6", "3D414E"),
-    "@ink": ("171A21", "F1F3F7"), "@primaryInk": ("FFFFFF", "17181C"), "@sub": ("636B7A", "8D94A3"),
+    "@ink": ("171A21", "F1F3F7"), "@primaryInk": ("FFFFFF", "17181C"), "@sub": ("5C6473", "8D94A3"),
     "@faint": ("AEB5C2", "4B5261"), "@wave": ("AEBFE8", "3F5487"), "@waveNow": ("3B63C8", "80A0F4"),
     "@waveFill": ("E9EFFD", "232B40"), "@waveEdge": ("A7BCE9", "405891"), "@markTone": ("D45249", "FF7C72"),
     "@markInk": ("FFFFFF", "17181C"), "@dim": ("8A919E", "8A919E"), "@hud": ("1C1C1E", "3A3A3C"),

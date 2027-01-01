@@ -99,7 +99,8 @@
     },
     "windows/WinUI/MainWindow.cs": {
       "CreateBandMark": "create marker from spectrogram band selection",
-      "FeedbackTip.Dismiss": "dismiss one-time feedback button tip"
+      "FeedbackTip.Dismiss": "dismiss one-time feedback button tip",
+      "InspectorSplitter": "resize the right inspector panel"
     },
     "windows/WinUI/Views/Dialogs/FeedbackDialog.cs": {
       "Feedback.Message": "feedback message input box",

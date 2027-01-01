@@ -109,7 +109,11 @@ public sealed partial class MainWindow
         if (AbSwitch(audio) is { } ab) tools.Children.Add(ab);
         var zoom = Row(0, SymbolButton("\uE71F", T("축소 (−)"), _timeline.ZoomOut),
             SymbolButton("\uE8A3", T(_detailStage ? "확대 (+)" : "정밀 보기로 확대 (+)"), () => _ = Safe(_timeline.ZoomInAsync)));
-        if (_detailStage) zoom.Children.Insert(0, SymbolButton("\uE9A6", T("곡 전체 보기 (F)"), _timeline.ResetZoom));
+        if (_detailStage)
+        {
+            zoom.Children.Insert(0, _timeline.BuildScroll());
+            zoom.Children.Insert(0, SymbolButton("\uE9A6", T("곡 전체 보기 (F)"), _timeline.ResetZoom));
+        }
         tools.Children.Add(zoom);
 
         var undo = SymbolButton("\uE7A7", T("되돌리기"), () => _ = Safe(() => ChangeSong(() => _core.Undo())), "Ctrl+Z");

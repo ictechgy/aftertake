@@ -140,6 +140,8 @@ public sealed partial class MainWindow
         });
     }
 
+    void IWorkbench.SavePreferences() => SavePreferences();
+
     private void SavePreferences()
     {
         try { _prefs.Save(); }
@@ -471,8 +473,7 @@ public sealed partial class MainWindow
         if (_aiStatus == status) return;
         _aiStatus = status;
         if (_aiPill != null) ShowAiWord();
-        if (_viewKind == WorkbenchView.Song && _railHost is not null)
-            _railHost.Child = BuildWorkbenchRail();
+        if (_viewKind == WorkbenchView.Song) UpdateRailAiDot();
     }
 
     /// <summary>A light and a word; the light alone where the bar has no room (the name and the tip still say it).</summary>

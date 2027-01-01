@@ -29,7 +29,7 @@ import uuid
 
 import numpy as np
 
-from . import _os
+from . import _os, stems
 from .ai_marks import find_mark
 from .bands import check_band, mark_band, split_band
 from .candidates import add_candidate, measure_lag, remove_candidate
@@ -1532,7 +1532,7 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
         if shifting and abs(pitch["shift_ms"]) > 0.01 and "timing" in (mark.get("keep") or []):
             raise ProjectError(tr("이 마커는 박자 지키기 설정이 켜져 있어요. 박자 이동(shift_ms)을 0으로 두거나 박자 지키기를 꺼 주세요."))
         if not entry.get("fix") and not (shifting and locked):
-            raise ProjectError(tr("{name} 스템은 원곡과 잘 맞지 않아 듣기 전용이에요. 곡 전체에서 수정해 주세요.", name=entry["name"]))
+            raise ProjectError(tr("{name} 스템은 원곡과 잘 맞지 않아 듣기 전용이에요. 곡 전체에서 수정해 주세요.", name=stems.PARTS.get(part, entry.get("name", part))))
         stem = _fit_len(decode(project.root / entry["file"], sr, ch), len(audio))
         # the pitch card is handled here, not by process (stems.STEM_CARDS may or may not list it)
         on_stem = [c for c in chain if c["kind"] in STEM_CARDS and c["kind"] != "pitch"]
@@ -1560,7 +1560,7 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
             lead = float(np.sum(xs[i0:i1].astype(np.float64) ** 2))
             whole = float(np.sum(audio[s0:s1].astype(np.float64) ** 2))
             if lead <= whole * 10 ** (PITCH_SILENT_DB / 10):
-                raise ProjectError(tr("이 음 자리에는 {name} 스템 소리가 거의 없어 음정을 옮길 수 없어요.", name=entry["name"]))
+                raise ProjectError(tr("이 음 자리에는 {name} 스템 소리가 거의 없어 음정을 옮길 수 없어요.", name=stems.PARTS.get(part, entry.get("name", part))))
             cents, shift_ms = pitch["cents"] * pitch["amount"], pitch["shift_ms"] * pitch["amount"]
             keep_fmt = bool(pitch.get("formant", True))
             base_hz = 0.0
@@ -1597,7 +1597,7 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
             y = y[a - ca:b - ca]
             if mode in ("partials", "gaps") and not clicks:
                 y = _keep_harmonics(x, y, sr, mode, melody, mark, a / sr, band)
-        fit = {"part": part, "name": entry["name"], **spot}
+        fit = {"part": part, "name": stems.PARTS.get(part, entry.get("name", part)), **spot}
         chain = on_stem + ([pitch] if pitch is not None else [])   # the pitch card kept as set (opening keeps it)
     else:
         focus = (s - ca / sr, e - ca / sr)
@@ -1628,7 +1628,6 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     y = x + (y - x) * w[:, None]
     stem_prov = None
     if fit is not None:
-        from . import stems
         stem_prov = stems.provenance_snapshot(project, part=fit["part"])
         if gen := stem_prov.get("generation"):
             fit["generation"] = gen

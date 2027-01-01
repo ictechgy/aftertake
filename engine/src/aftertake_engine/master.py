@@ -1353,7 +1353,7 @@ def _write_reaper(project: Project, folder: Path, wav: str, duration: float, st_
             continue
         (folder / "stems").mkdir(exist_ok=True)
         shutil.copyfile(source, folder / rel)
-        rows += _rpp_track(stem.get("name") or part, rel, duration, muted=True)
+        rows += _rpp_track(stems.PARTS.get(part, stem.get("name") or part), rel, duration, muted=True)
         written.append(rel)
     rpp = Path(wav).with_suffix(".rpp").name
     (folder / rpp).write_text("\n".join(rows + [">", ""]), encoding="utf-8", newline="\n")

@@ -334,8 +334,8 @@ private struct PaneToolStrip: View {
                 .font(.system(size: 12.5, weight: active ? .semibold : .medium))
                 .foregroundStyle(Color(active ? Theme.ink : Theme.sub))
                 .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 10)
+                .minimumScaleFactor(0.84)
+                .padding(.horizontal, 8)
                 .frame(height: 28)
                 .background {
                     if active {
@@ -360,7 +360,7 @@ private struct PaneToolStrip: View {
                     .font(.system(size: 12.5, weight: active ? .semibold : .medium))
                     .foregroundStyle(Color(active ? Theme.ink : Theme.sub))
                     .lineLimit(1)
-                    .fixedSize()
+                    .minimumScaleFactor(0.84)
                 if s.busy {
                     ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 10, height: 10)
                 } else if s.dot {
@@ -370,7 +370,7 @@ private struct PaneToolStrip: View {
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
             .frame(height: 28)
             .background {
                 if active {

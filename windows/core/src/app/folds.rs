@@ -316,7 +316,7 @@ impl SongApp {
     }
 
     pub fn has_lyrics(&self) -> bool {
-        self.song_easy || !self.words.is_empty()
+        !self.words.is_empty()
     }
 
     /// The timeline's lanes as the Mac timeline lays them out (`TimelineContentView.layout`) for a view of

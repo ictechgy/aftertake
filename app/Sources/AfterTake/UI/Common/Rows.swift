@@ -144,6 +144,7 @@ struct PopoverRowStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .opacity(enabled ? 1 : 0.4)
             .background(
                 Color(Theme.ink).opacity(!enabled ? 0 : (configuration.isPressed ? 0.09 : (hover ? 0.05 : 0)))
             )

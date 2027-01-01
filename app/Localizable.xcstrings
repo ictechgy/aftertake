@@ -39570,28 +39570,6 @@
         }
       }
     },
-    "요청됨": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Requested"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "依頼済み"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已请求"
-          }
-        }
-      }
-    },
     "요청문 복사": {
       "localizations": {
         "en": {

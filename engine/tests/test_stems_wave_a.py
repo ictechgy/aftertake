@@ -366,6 +366,14 @@ def test_a_split_with_fewer_parts_keeps_the_local_set_it_replaces(tmp_path, mode
     assert not (project2.root / "stems" / ".backup").exists()
 
 
+def test_legacy_other_stem_label_normalizes_to_current_part_name():
+    from aftertake_engine import stems as st
+
+    assert st.PARTS["other"] == "그 밖"
+    legacy = {"part": "other", "name": "기타 음원"}
+    assert st.PARTS.get(legacy["part"], legacy["name"]) == "그 밖"
+
+
 def test_restore_refuses_other_audio_and_paths_outside_stems(tmp_path, model_file):
     project, vocals, mix = _suno(tmp_path)
     _local(project, vocals)
