@@ -14,14 +14,15 @@ show what happens after the press, in small cards: a `@lane` fill at 90...94 %, 
 Where things are (the app places the overlay by these numbers, so the check below holds them fixed):
   spotlight-drag       360 x 140  drag (88, 76) -> (264, 76); marked span x 88...264, y 38...114; marker at
                                   y 20
-  spotlight-stage      300 x 164  taps at (54, 20) and (151, 20); rings on the two buttons (96 x 30 and
-                                  86 x 30, 6 pt apart); a small stage that opens downward x 12...132,
-                                  y 48...154; three stem lanes x 160...290, y 48...154, fed from x 151
+  spotlight-stage      300 x 164  vertical left rail x 10...56, y 10...154; taps at (33, 28) (정밀) and
+                                  (33, 84) (스템); stage opens downward x 66...178, y 10...154; three stem
+                                  lanes x 186...290, y 16...46, 62...92, 108...138, fed from (56, 84)
   spotlight-panel      300 x 180  highlight bar x 24...276, y 12...28; listen, listen, choose at y 66...156
   spotlight-save       240 x 120  focus ring 96 x 34 at (160, 26); pointer (114, 92) -> (160, 28); done at
                                   (74, 82)
-  guide-detail-toggle  300 x 156  ring on the button (96 x 30 at (54, 20)), pressed twice; a small timeline
-                                  x 12...288, y 48...148 that folds to y 48...88 and opens again
+  guide-detail-toggle  300 x 156  vertical left rail x 10...56, y 10...146; ring on top rail tile
+                                  (34 x 26 at (33, 29)), pressed twice; timeline x 66...288, y 10...146
+                                  that folds to y 10...50 and opens again
   guide-stems          300 x 168  three stem lanes x 12...288 (y 10...42, 48...80, 86...118): solo at
                                   (246, 26), notes at (270, 26); the note strip y 126...158
   guide-marker         300 x 160  kinds of sound y 10...42 (first kind at (49, 26)); the fix y 50...102;
@@ -93,19 +94,20 @@ SPECS = {
         ],
     },
     "spotlight-stage": {
-        "w": 300, "h": 164, "hero": 112, "tight": {"button ": 3.0},
+        "w": 300, "h": 164, "hero": 112, "tight": {},
         "anchors": [
-            ("button ring detail", "ring", 112, "box", (7, 6, 101, 34)),
-            ("button ring stems", "ring", 112, "box", (109, 6, 193, 34)),
-            ("button ripple detail", "ripple", 26, "centre", (54, 20)),
-            ("button ripple stems", "ripple", 66, "centre", (151, 20)),
-            ("pointer", "pointer", 20, "box", (54, 20, None, None)),
-            ("pointer", "pointer", 60, "box", (151, 20, None, None)),
-            ("stage card", "card", 16, "box", (12, 48, 132, 88)),
-            ("stage card", "card", 112, "box", (12, 48, 132, 154)),
-            ("stem lane vocal", "card", 112, "box", (160, 48, 290, 78)),
-            ("stem lane drum", "card", 112, "box", (160, 86, 290, 116)),
-            ("stem lane bass", "card", 112, "box", (160, 124, 290, 154)),
+            ("rail card", "card", 112, "box", (10, 10, 56, 154)),
+            ("rail ring detail", "ring", 112, "box", (16, 15, 50, 41)),
+            ("rail ring stems", "ring", 112, "box", (16, 71, 50, 97)),
+            ("button ripple detail", "ripple", 26, "centre", (33, 28)),
+            ("button ripple stems", "ripple", 66, "centre", (33, 84)),
+            ("pointer", "pointer", 20, "box", (33, 28, None, None)),
+            ("pointer", "pointer", 60, "box", (33, 84, None, None)),
+            ("stage card", "card", 16, "box", (66, 10, 178, 50)),
+            ("stage card", "card", 112, "box", (66, 10, 178, 154)),
+            ("stem lane vocal", "card", 112, "box", (186, 16, 290, 46)),
+            ("stem lane drum", "card", 112, "box", (186, 62, 290, 92)),
+            ("stem lane bass", "card", 112, "box", (186, 108, 290, 138)),
         ],
     },
     "spotlight-panel": {
@@ -128,19 +130,20 @@ SPECS = {
         ],
     },
     "guide-detail-toggle": {
-        "w": 300, "h": 156, "hero": 112, "tight": {"button ": 3.0},
+        "w": 300, "h": 156, "hero": 112, "tight": {},
         "anchors": [
-            ("button ring", "ring", 112, "box", (7, 6, 101, 34)),
-            ("button ripple fold", "ripple", 26, "centre", (54, 20)),
-            ("button ripple open", "ripple", 72, "centre", (54, 20)),
-            ("pointer", "pointer", 20, "box", (54, 20, None, None)),
-            ("pointer", "pointer", 66, "box", (54, 20, None, None)),
-            ("timeline card", "card", 16, "box", (12, 48, 288, 148)),
-            ("timeline card", "card", 52, "box", (12, 48, 288, 88)),
-            ("timeline card", "card", 112, "box", (12, 48, 288, 148)),
-            ("markers", "dot 2", 16, "centre", (150, 59)),      # the markers do not move when it folds
-            ("markers", "dot 2", 52, "centre", (150, 59)),
-            ("markers", "dot 2", 112, "centre", (150, 59)),
+            ("rail card", "card", 112, "box", (10, 10, 56, 146)),
+            ("rail ring", "ring", 112, "box", (16, 16, 50, 42)),
+            ("button ripple fold", "ripple", 26, "centre", (33, 29)),
+            ("button ripple open", "ripple", 72, "centre", (33, 29)),
+            ("pointer", "pointer", 20, "box", (33, 29, None, None)),
+            ("pointer", "pointer", 66, "box", (33, 29, None, None)),
+            ("timeline card", "card", 16, "box", (66, 10, 288, 146)),
+            ("timeline card", "card", 52, "box", (66, 10, 288, 50)),
+            ("timeline card", "card", 112, "box", (66, 10, 288, 146)),
+            ("markers", "dot 2", 16, "centre", (178, 21)),      # the markers do not move when it folds
+            ("markers", "dot 2", 52, "centre", (178, 21)),
+            ("markers", "dot 2", 112, "centre", (178, 21)),
         ],
     },
     "guide-stems": {
@@ -694,8 +697,8 @@ def mini_stage(x0, x1, top, zoom_h, spec_h, cell, folds, start_open, fade, borde
     body = [rc(back(*pos), back(*size), 8)]
 
     def rows(nm, groups):
-        # Squeezed toward a line 4 pt inside the closed card: a row's lower edge then stays above the card's.
-        return layer(nm, groups, p=(mid, closed - 4), a=(mid, closed - 4), s=back(*squeeze), o=Anim(*fade))
+        # Squeezed toward a line inside the closed card: a row's lower edge stays above the card's even for taller lanes.
+        return layer(nm, groups, p=(mid, closed - 8), a=(mid, closed - 8), s=back(*squeeze), o=Anim(*fade))
 
     # The whole song, and the window on it that the zoomed row shows.
     cy = top + 16.0
@@ -777,35 +780,79 @@ def mini_stage(x0, x1, top, zoom_h, spec_h, cell, folds, start_open, fade, borde
 
 
 # ---------------------------------------------------------------------------------------------------------
-# 2. Stage: the two buttons over the waveform. One opens the detail view below (and the same one folds it
-#    away again); one splits the song into stems.
+# 2. Stage: the vertical left workbench rail. One tile opens the detail view beside it (and folds it away
+#    again); the stems tile splits the song into lanes; bottom dots stand for AI, feedback and settings.
+
+def rail_tile_ring(nm, cx, cy, w, h, o, tint):
+    ring = [rc((cx, cy), (w, h), 6)]
+    return layer(nm, [filled("tint", ring, "@waveNow", o=tint)] + stack(edged("ring", ring, "@waveNow", 1.5, edge=1.0)),
+                 o=o)
+
 
 def scene_stage():
-    lx, rx, by = 54.0, 151.0, 20.0               # the two buttons' middles (96 wide, a 6 pt gap, 86 wide)
+    rx = 33.0
+    tile_ys = (28.0, 56.0, 84.0, 112.0)          # 정밀, 스펙트럼, 스템, 가사
+    y_detail, y_stems = tile_ys[0], tile_ys[2]
     tap1, glide0, glide1, tap2 = 20, 42, 56, 60
     out0, out1 = 153, 169                        # the stage folds back from 149; then all of it fades
     lit0, dim0 = 96, 98
 
-    def ring(nm, cx, width, t):
-        return button_ring(nm, cx, by, width, show(t, t + 7, out0, out1),
-                           back((t, 0, "out"), (t + 5, 24, "soft"), (t + 22, 10)))
+    # Vertical left workbench rail card (46 x 144).
+    rail_items = card([box_rc((10, 10, 56, 154), 9)], lane=92)
+    for idx, ty in enumerate(tile_ys):
+        rail_items.append(filled("tile %d" % (idx + 1), [rc((rx, ty), (32, 22), 5.5)], "@well"))
+        if idx == 0:
+            rail_items.append(stroked("detail glyph", [sh([(rx - 5, ty - 3), (rx, ty + 2), (rx + 5, ty - 3)])],
+                                      "@sub", 1.4))
+        elif idx == 1:
+            rail_items.append(stroked("spec glyph", [smooth_path([(rx - 6, ty + 1), (rx - 3, ty - 3.5),
+                                                                  (rx, ty + 3), (rx + 3, ty - 2.5),
+                                                                  (rx + 6, ty + 1)])], "@sub", 1.3))
+        elif idx == 2:
+            rail_items.append(filled("stems glyph", [rc((rx, ty - 3), (11, 2.2), 1.1),
+                                                     rc((rx, ty), (11, 2.2), 1.1),
+                                                     rc((rx, ty + 3), (11, 2.2), 1.1)], "@sub"))
+        else:
+            rail_items.append(filled("lyrics glyph", [rc((rx - 1, ty - 3), (9, 2), 1),
+                                                      rc((rx + 1, ty), (11, 2), 1),
+                                                      rc((rx - 2, ty + 3), (7, 2), 1)], "@sub"))
+    rail_items.append(stroked("rail divider", [sh([(20, 128), (46, 128)])], "@hairline", 1.0))
+    for k, dx in enumerate((-10, 0, 10)):
+        rail_items.append(filled("util %d" % (k + 1), [el((rx + dx, 140), (5, 5))],
+                                 "@wave" if k == 0 else "@faint"))
+    rail = layer("rail card", rail_items, o=show(4, 12, out0, out1))
 
-    # Below the left button: a small stage. The whole song stays; the detail rows open under it.
-    stage = mini_stage(12.0, 132.0, 48.0, 30.0, 22.0, 6.0, [(tap1 + 4, tap1 + 26, True), (149, 163, False)],
-                       False, (6, 14, out0, out1), "@waveNow", (40.0, 98.0), 20261220, "stage card")
+    def ring(nm, cy, t):
+        return rail_tile_ring(nm, rx, cy, 34, 26, show(t, t + 7, out0, out1),
+                              back((t, 0, "out"), (t + 5, 24, "soft"), (t + 22, 10)))
 
-    # Below the right button: one line leaves it and feeds three stem lanes.
-    x0, x1, turn = 160.0, 290.0, 6.0
-    tops = (48.0, 86.0, 124.0)
+    # Right of the rail: a compact timeline stage that expands downward (50 -> 154).
+    stage = mini_stage(66.0, 178.0, 10.0, 52.0, 38.0, 6.0, [(tap1 + 4, tap1 + 26, True), (149, 163, False)],
+                       False, (6, 14, out0, out1), "@waveNow", (94.0, 148.0), 20261220, "stage card")
+
+    # Brief resize-line cue along the divider between zoomed wave and spectrum.
+    resize_cue = layer("resize cue", stack(
+        edged("divider", [sh([(68, 108), (176, 108)])], "@waveNow", 2.0, edge=1.0),
+    ), o=Anim((50, 0, "out"), (58, 95, "lin"), (74, 95, "inout"), (88, 0)))
+
+    # From the rail's stems tile (56, 84): one branch feeds three stem lanes (x 186...290).
+    x0, x1, turn = 186.0, 290.0, 6.0
+    tops = (16.0, 62.0, 108.0)
+    trunk_x = 182.0
 
     def branch(y):
-        return sh([(rx, 38.0), (rx, y - turn), (rx + turn, y), (x0 - 1.0, y)],
-                  i=[(0, 0), (0, 0), (-turn * KAPPA, 0), (0, 0)], o=[(0, 0), (0, turn * KAPPA), (0, 0), (0, 0)])
+        if abs(y - y_stems) < 12:
+            return sh([(56.0, y_stems), (x0 - 1.0, y)])
+        step = -1 if y < y_stems else 1
+        return sh([(56.0, y_stems), (trunk_x - turn, y_stems), (trunk_x, y_stems + step * turn),
+                   (trunk_x, y - step * turn), (trunk_x + turn * 0.6, y), (x0 - 1.0, y)],
+                  i=[(0, 0), (0, 0), (0, -step * turn * KAPPA), (0, 0), (-turn * 0.6 * KAPPA, 0), (0, 0)],
+                  o=[(0, 0), (turn * KAPPA, 0), (0, 0), (0, step * turn * KAPPA), (0, 0), (0, 0)])
 
     lines = []
     for n, top in enumerate(tops):
         t = tap2 + 5 + 3 * n
-        lines.append(edged("branch %d" % (n + 1), [branch(top + 15)], "@waveNow", 1.75,
+        lines.append(edged("branch %d" % (n + 1), [branch(top + 15)], "@waveNow", 1.5, edge=1.0,
                            trim=tm(e=back((t, 0, "soft"), (t + 16, 100)))))
     branches = layer("stem branches", stack(*lines), o=show(tap2 + 5, tap2 + 7, out0, out1))
 
@@ -813,10 +860,9 @@ def scene_stage():
         top, t = tops[n], tap2 + 12 + 5 * n
         cy = top + 15.0
         body = [box_rc((x0, top, x1, top + 30), 8)]
-        # The voice is heard alone: its lamp comes on. The others' contents step back; their cards stay.
         o = 100 if n == 0 else back((dim0, 100, "soft"), (dim0 + 10, 42))
-        groups = card(body) + list(under) + [filled("chip", [rc((176, cy), (18, 18), 5.5)], "@well", o=o)] \
-            + icon(176.0, cy, token, o=o) + list(over) + wave(cy, o) + [
+        groups = card(body) + list(under) + [filled("chip", [rc((202, cy), (18, 18), 5.5)], "@well", o=o)] \
+            + icon(202.0, cy, token, o=o) + list(over) + wave(cy, o) + [
                 stroked("lamp", [el((278, cy), (9, 9))], "@edge", 1.25, o=o),
                 filled("port edge", [el((x0, cy), (8.5, 8.5))], EDGE),
                 filled("port", [el((x0, cy), (5, 5))], "@waveNow"),
@@ -828,28 +874,28 @@ def scene_stage():
                 filled("lamp dot", [el((278, cy), (5, 5))], "@waveNow", o=back((lit0, 0, "out"), (lit0 + 5, 100)),
                        p=(278, cy), a=(278, cy), s=back(*pop(lit0, lo=50, over=118, up=6, settle=5))),
             ]
-        return layer(nm, groups, p=(225, cy), a=(225, cy),
+        return layer(nm, groups, p=(238, cy), a=(238, cy),
                      s=popped(t, out0, out1, lo=90, over=102.5, up=8, settle=6), o=show(t, t + 6, out0, out1))
 
     def voice(cy, o):
-        heights = [17.0 * h for h in levels(25, 41, 0.25, 1.0, lambda u: 0.3 + 0.7 * abs(math.sin(u * 7.4)))]
-        return [filled("wave", bars(190, 268, cy, heights, 2.0), "@waveNow", o=o)]
+        heights = [16.0 * h for h in levels(18, 41, 0.25, 1.0, lambda u: 0.3 + 0.7 * abs(math.sin(u * 7.4)))]
+        return [filled("wave", bars(216, 268, cy, heights, 2.0), "@waveNow", o=o)]
 
     def hits(cy, o):
         beat = []
-        for k in range(4):
-            beat += [rc((193 + 19.5 * k + 3.5 * j, cy), (2.0, h), 1.0) for j, h in enumerate((15, 8, 4.5, 2.5))]
+        for k in range(3):
+            beat += [rc((218 + 16.5 * k + 3.5 * j, cy), (2.0, h), 1.0) for j, h in enumerate((14, 8, 4.5, 2.5))]
         return [filled("wave", beat, "@sub", o=o)]
 
     def low(cy, o):
-        return [stroked("wave", [smooth_path(wave_pts(190, 268, cy, (0, -5, 5, -5, 5, -5, 5, 0)))], "@sub", 1.75, o=o)]
+        return [stroked("wave", [smooth_path(wave_pts(216, 268, cy, (0, -5, 5, -5, 5, -5, 5, 0)))], "@sub", 1.75, o=o)]
 
     vocal_body = [box_rc((x0, tops[0], x1, tops[0] + 30), 8)]
     pulse = []
-    for n, t in enumerate((84, 96)):             # two beats on the drum
-        pulse.append(stroked("beat %d" % (n + 1), [el((176, tops[1] + 15), (11, 11))], "@sub", 1.25,
-                             o=Anim((t, 0, "lin"), (t + 2, 40, "out"), (t + 11, 0)), p=(176, tops[1] + 15),
-                             a=(176, tops[1] + 15), s=back((t, (100, 100), "out"), (t + 11, (185, 185)))))
+    for n, t in enumerate((84, 96)):
+        pulse.append(stroked("beat %d" % (n + 1), [el((202, tops[1] + 15), (11, 11))], "@sub", 1.25,
+                             o=Anim((t, 0, "lin"), (t + 2, 40, "out"), (t + 11, 0)), p=(202, tops[1] + 15),
+                             a=(202, tops[1] + 15), s=back((t, (100, 100), "out"), (t + 11, (185, 185)))))
     lanes = [
         lane("stem lane vocal", 0, mic_icon, voice, "@waveNow", under=[
             filled("lit tint", vocal_body, "@waveNow", o=back((lit0, 0, "out"), (lit0 + 10, 10))),
@@ -860,16 +906,17 @@ def scene_stage():
     ]
 
     hand = pointer(
-        p=back((4, (86, 44), "out"), (16, (lx, by), "lin"), (glide0, (lx, by), "inout"), (glide1, (rx, by), "lin"),
-               (tap2 + 8, (rx, by), "soft"), (tap2 + 22, (232, 22))),
+        p=back((4, (54, 48), "out"), (16, (rx, y_detail), "lin"), (glide0, (rx, y_detail), "inout"),
+               (glide1, (rx, y_stems), "lin"), (tap2 + 8, (rx, y_stems), "soft"), (tap2 + 22, (62, 98))),
         taps=(tap1, tap2), o=show(4, 12, out0, out1))
 
     return comp("spotlight-stage", [
-        ring("button ring detail", lx, 96, tap1),
-        ring("button ring stems", rx, 86, tap2),
-        branches, *stage, *lanes,
-        ripple("button ripple detail", (lx, by), tap1, "@waveNow", d1=28),
-        ripple("button ripple stems", (rx, by), tap2, "@waveNow", d1=28),
+        rail,
+        ring("rail ring detail", y_detail, tap1),
+        ring("rail ring stems", y_stems, tap2),
+        branches, *stage, resize_cue, *lanes,
+        ripple("button ripple detail", (rx, y_detail), tap1, "@waveNow", d1=26),
+        ripple("button ripple stems", (rx, y_stems), tap2, "@waveNow", d1=26),
         hand,
     ])
 
@@ -1008,35 +1055,42 @@ def scene_save():
 
 
 # ---------------------------------------------------------------------------------------------------------
-# 5. Guide, the detail button: pressing it folds the detail rows away. The whole song and its markers stay
-#    as they are, and the same button opens the rows again.
+# 5. Guide, the detail button on the left rail: pressing it folds the detail rows away. The whole song and
+#    its markers stay as they are, and the same tile opens the rows again.
 
 def scene_detail_toggle():
-    bx, by = 54.0, 20.0                          # the button's middle
+    rx, by = 33.0, 29.0                          # the top rail tile's middle
     tap1, tap2 = 20, 66
     out0, out1 = 149, 165
     folds = [(tap1 + 4, tap1 + 24, False), (tap2 + 6, tap2 + 30, True)]
-    dots = (78.0, 150.0, 226.0)
+    dots = (118.0, 178.0, 240.0)
 
-    focus = button_ring("button ring", bx, by, 96, show(6, 14, out0, out1),
-                        back((tap1, 0, "out"), (tap1 + 5, 26, "soft"), (tap1 + 22, 8, "lin"), (tap2, 8, "out"),
-                             (tap2 + 5, 26, "soft"), (tap2 + 22, 8)))
-    stage = mini_stage(12.0, 288.0, 48.0, 26.0, 20.0, 8.0, folds, True, (6, 14, out0, out1), "@edge", dots,
+    rail_items = card([box_rc((10, 10, 56, 146), 9)], lane=92)
+    for idx, ty in enumerate((29.0, 58.0, 86.0, 114.0)):
+        rail_items.append(filled("tile %d" % (idx + 1), [rc((rx, ty), (32, 22), 5.5)], "@well"))
+    rail_items.append(stroked("detail glyph", [sh([(rx - 5, by - 3), (rx, by + 2), (rx + 5, by - 3)])],
+                              "@waveNow", 1.5))
+    rail = layer("rail card", rail_items, o=show(4, 12, out0, out1))
+
+    focus = rail_tile_ring("rail ring", rx, by, 34, 26, show(6, 14, out0, out1),
+                           back((tap1, 0, "out"), (tap1 + 5, 26, "soft"), (tap1 + 22, 8, "lin"), (tap2, 8, "out"),
+                                (tap2 + 5, 26, "soft"), (tap2 + 22, 8)))
+    stage = mini_stage(66.0, 288.0, 10.0, 46.0, 36.0, 8.0, folds, True, (6, 14, out0, out1), "@edge", dots,
                        20261221, "timeline card")
     # Folded: each marker answers once. Nothing was lost.
-    still = [ring_layer("marker ping %d" % (n + 1), (x, 59.0), tap1 + 27 + 4 * n, "@markTone", d0=7, d1=19)
+    still = [ring_layer("marker ping %d" % (n + 1), (x, 21.0), tap1 + 27 + 4 * n, "@markTone", d0=7, d1=19)
              for n, x in enumerate(dots)]
 
     hand = pointer(
-        p=back((4, (96, 60), "out"), (16, (bx, by), "lin"), (tap1 + 10, (bx, by), "inout"), (tap1 + 22, (116, 32), "lin"),
-               (tap2 - 14, (116, 32), "inout"), (tap2 - 3, (bx, by), "lin"), (tap2 + 9, (bx, by), "soft"),
-               (tap2 + 22, (116, 30))),
+        p=back((4, (54, 54), "out"), (16, (rx, by), "lin"), (tap1 + 10, (rx, by), "inout"), (tap1 + 22, (62, 46), "lin"),
+               (tap2 - 14, (62, 46), "inout"), (tap2 - 3, (rx, by), "lin"), (tap2 + 9, (rx, by), "soft"),
+               (tap2 + 22, (62, 42))),
         taps=(tap1, tap2), o=show(4, 12, out0, out1))
 
     return comp("guide-detail-toggle", [
-        focus, *stage, *still,
-        ripple("button ripple fold", (bx, by), tap1, "@waveNow", d1=28),
-        ripple("button ripple open", (bx, by), tap2, "@waveNow", d1=28),
+        rail, focus, *stage, *still,
+        ripple("button ripple fold", (rx, by), tap1, "@waveNow", d1=26),
+        ripple("button ripple open", (rx, by), tap2, "@waveNow", d1=26),
         hand,
     ])
 

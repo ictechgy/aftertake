@@ -462,9 +462,9 @@ struct EasyHelpSheet: View {
             ),
             OnboardingStep(
                 lottie: "onboarding-stems",
-                tab: String(localized: "4. 정밀 · 스템"),
-                title: String(localized: "정밀 보기와 스템 분리"),
-                text: String(localized: "파형 왼쪽 위 ‘정밀 보기(⌘0)’로 확대 파형·비교 줄·스펙트로그램(⌘2)을 열고, ‘스템 분리’로 보컬·악기를 나눠 다듬어요.")
+                tab: String(localized: "4. 레일 · 크기"),
+                title: String(localized: "왼쪽 레일과 크기 조절"),
+                text: String(localized: "왼쪽 레일에서 정밀(⌘0)·스펙트럼(⌘2)·스템·가사를 켜고 끄고, 각 레인 경계선을 끌어 너비와 높이를 조절해요. 더블클릭하면 원래 크기로 돌아와요.")
             ),
         ]
     }
@@ -488,28 +488,33 @@ struct EasyHelpSheet: View {
                 .frame(height: 176)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(Theme.canvas)))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(Theme.edge), lineWidth: 1))
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(Theme.cardBg)))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(Theme.cardEdge), lineWidth: 1))
 
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 ForEach(list.indices, id: \.self) { i in
                     let selected = i == index
                     Button { activeStep = i } label: {
                         Text(list[i].tab)
                             .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(Color(selected ? Theme.primaryInk : Theme.sub))
+                            .foregroundStyle(Color(selected ? Theme.ink : Theme.sub))
                             .lineLimit(1)
                             .minimumScaleFactor(0.82)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 30)
+                            .frame(height: 28)
                             .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color(selected ? Theme.ink : Theme.well)))
+                                .fill(Color(selected ? Theme.segOn : Theme.clear)))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Color(selected ? Theme.cardEdge : Theme.clear), lineWidth: 1))
+                            .shadow(color: selected ? Color(Theme.shadow) : .clear, radius: 2, y: 1)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
                 }
             }
+            .padding(3)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(Theme.well)))
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(current.title)
@@ -551,7 +556,7 @@ struct EasyHelpSheet: View {
         }
         .padding(24)
         .frame(width: 560)
-        .background(Color(Theme.surface))
+        .background(Color(Theme.canvas))
     }
 }
 

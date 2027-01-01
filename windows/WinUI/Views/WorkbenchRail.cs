@@ -17,6 +17,7 @@ namespace AfterTake;
 public sealed partial class MainWindow
 {
     private Border? _railHost;
+    private Button? _detailButton;
     private Border? _aiDotBorder;
     private Button? _railAiButton;
 
@@ -146,6 +147,7 @@ public sealed partial class MainWindow
             () => _ = Safe(ToggleDetailStageAsync),
             itemStatus: T(_detailStage ? "켜짐" : "꺼짐"));
         AutomationProperties.SetAutomationId(detailBtn, "DetailToggle");
+        _detailButton = detailBtn;
         topGroup.Children.Add(detailBtn);
 
         var spectrumBtn = RailBtn(

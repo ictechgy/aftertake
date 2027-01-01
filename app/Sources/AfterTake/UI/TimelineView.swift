@@ -1362,6 +1362,26 @@ final class PlayheadOverlay: NSView {
 
     /// What is being sung now. Zoomed in: the word's underline turns to the "now" colour. Zoomed out: the line's box
     /// fills up to the playhead, and the whole line is written over it on a plate, the current word underlined.
+    /// Bounds of the zoomed-out sung lyric plate, clamped so it never collides with the next phrase or window edge.
+    static func sungPlateRect(
+        lineStartX: CGFloat,
+        lineEndX: CGFloat,
+        nextStartX: CGFloat?,
+        gutter: CGFloat,
+        boundsWidth: CGFloat,
+        top: CGFloat,
+        height: CGFloat
+    ) -> CGRect? {
+        let rawB = max(lineEndX, lineStartX + 3)
+        let nextLimit = nextStartX.map { $0 - 6 } ?? (boundsWidth - 4)
+        let b = min(rawB, max(lineStartX + 3, nextLimit))
+        let visibleRight = min(b, boundsWidth - 4)
+        let plateLeft = max(lineStartX, gutter)
+        let plateW = visibleRight - plateLeft
+        guard plateW >= 3 else { return nil }
+        return CGRect(x: plateLeft, y: top, width: plateW, height: height)
+    }
+
     private func drawSung(_ ctx: CGContext, _ c: TimelineContentView, _ model: AppModel, _ r: CGRect) {
         guard r.height > 8 else { return }   // no lyrics: the lane is not there
         let t = model.cursor
@@ -1374,35 +1394,50 @@ final class PlayheadOverlay: NSView {
             ctx.fill(CGRect(x: c.x(w.s), y: r.minY + TimelineContentView.wordBar - 0.5, width: max(2, c.x(w.e) - c.x(w.s)), height: 3))
             return
         }
-        guard let line = model.lineSpan(at: t) else { return }
+        let spans = model.lineSpans
+        guard let idx = spans.firstIndex(where: { $0.s <= t && t < $0.e }) else { return }
+        let line = spans[idx]
         let a = c.x(line.s)
-        let attrs = c.textAttrs(color: Theme.ink, size: 12.5, weight: .semibold)
-        let size = (line.text as NSString).size(withAttributes: attrs)
-        let x0 = min(max(a + 5, c.gutter + 5), bounds.width - size.width - 8)   // keep the whole line on screen
-        let boxW = max(3, c.x(line.e) - a)
-        let plate = CGRect(x: min(a, x0 - 5), y: r.minY + TimelineContentView.boxTop,
-                           width: max(boxW, x0 + size.width + 6 - min(a, x0 - 5)), height: TimelineContentView.boxHeight)
+        let nextStartX = idx + 1 < spans.count ? c.x(spans[idx + 1].s) : nil
+        guard let plate = Self.sungPlateRect(
+            lineStartX: a,
+            lineEndX: c.x(line.e),
+            nextStartX: nextStartX,
+            gutter: c.gutter,
+            boundsWidth: bounds.width,
+            top: r.minY + TimelineContentView.boxTop,
+            height: TimelineContentView.boxHeight
+        ) else { return }
         ctx.setFillColor(Theme.lane.cgColor)
         ctx.addPath(CGPath(roundedRect: plate, cornerWidth: 4, cornerHeight: 4, transform: nil))
         ctx.fillPath()
         ctx.setFillColor(Theme.selected.cgColor)
         ctx.addPath(CGPath(roundedRect: plate, cornerWidth: 4, cornerHeight: 4, transform: nil))
         ctx.fillPath()
+        ctx.saveGState()
+        ctx.clip(to: plate)
+        defer { ctx.restoreGState() }
         ctx.setFillColor(Theme.lyricNow.withAlphaComponent(0.16).cgColor)
-        ctx.addPath(CGPath(roundedRect: CGRect(x: a, y: plate.minY, width: max(2, min(c.x(t), a + boxW) - a), height: plate.height),
+        ctx.addPath(CGPath(roundedRect: CGRect(x: a, y: plate.minY, width: max(2, min(c.x(t), plate.maxX) - a), height: plate.height),
                            cornerWidth: 4, cornerHeight: 4, transform: nil))
         ctx.fillPath()
-        let y0 = plate.midY - size.height / 2
-        (line.text as NSString).draw(at: CGPoint(x: x0, y: y0), withAttributes: attrs)
-        // underline the word being sung inside the full line (its place in the text, not its time)
+        guard plate.width >= 20 else { return }
+        let attrs = c.textAttrs(color: Theme.ink, size: 12.5, weight: .semibold)
+        let textRect = CGRect(x: plate.minX + 5, y: plate.minY + 3, width: max(0, plate.width - 9), height: 16)
+        c.drawTruncated(line.text, in: textRect, attrs: attrs)
+        // underline the word being sung inside the line (clipped to the plate)
         if let w = model.words[line.words].first(where: { $0.s <= t && t < $0.e }) {
             let parts = line.text.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
             guard w.index < parts.count else { return }
             let before = parts[..<w.index].map { $0 + " " }.joined()
-            let wx = x0 + (before as NSString).size(withAttributes: attrs).width
+            let wx = plate.minX + 5 + (before as NSString).size(withAttributes: attrs).width
+            guard wx < plate.maxX - 4 else { return }
             let ww = (parts[w.index] as NSString).size(withAttributes: attrs).width
+            ctx.saveGState()
+            ctx.clip(to: plate.insetBy(dx: 4, dy: 0))
             ctx.setFillColor(Theme.lyricNow.cgColor)
             ctx.fill(CGRect(x: wx, y: plate.maxY - 3.5, width: max(2, ww), height: 1.5))
+            ctx.restoreGState()
         }
     }
 }
@@ -1834,6 +1869,9 @@ final class TimelineContentView: NSView {
         let wasFit = abs(pps - minPPS) < 1e-6
         super.setFrameSize(newSize)
         if wasFit { pps = minPPS }
+        if resizingAxis == nil && hoveredResizeAxis != nil {
+            hoveredResizeAxis = nil
+        }
         easyOverviewKey = nil
         clampView()
         needsDisplay = true
@@ -3546,6 +3584,10 @@ final class TimelineContentView: NSView {
             }
             return
         }
+        if hoveredResizeAxis != nil {
+            hoveredResizeAxis = nil
+            needsDisplay = true
+        }
 
         // Top whole-song overview pane.
         if p.y < L.overviewLane.maxY {
@@ -3764,13 +3806,8 @@ final class TimelineContentView: NSView {
             lanesMoved?()
         }
         if resizingAxis != nil {
-            let p = convert(e.locationInWindow, from: nil)
-            hoveredResizeAxis = hitResizeAxis(p, layout)?.kind
-            if let axis = hoveredResizeAxis {
-                if axis == .gutter { NSCursor.resizeLeftRight.set() } else { NSCursor.resizeUpDown.set() }
-            } else {
-                NSCursor.arrow.set()
-            }
+            hoveredResizeAxis = nil
+            NSCursor.arrow.set()
             needsDisplay = true
             return
         }

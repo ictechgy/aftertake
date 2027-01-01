@@ -51,7 +51,7 @@ enum SpotlightStep: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .mark: String(localized: "어느 파형이든 끌어 마커를 표시해요")
-        case .stage: String(localized: "정밀 보기 · 닫기와 스템 분리는 왼쪽 위에서")
+        case .stage: String(localized: "왼쪽 레일에서 화면 구성과 도구를 켜고 꺼요")
         case .panel: String(localized: "오른쪽에서 마커·곡 점검·완성본을 오가요")
         case .save: String(localized: "다 골랐으면 여기서 새 파일로 저장해요")
         }
@@ -62,9 +62,9 @@ enum SpotlightStep: Int, CaseIterable, Identifiable {
         case .mark:
             String(localized: "곡 전체·확대 원본·스템·스펙트로그램 어디든 거슬리는 구간을 마우스로 끌면 마커가 만들어져요. 스펙트로그램에서는 위아래로 네모 박스를 끌어 특정 주파수 대역만 콕 집을 수도 있어요.")
         case .stage:
-            String(localized: "‘정밀 보기(⌘0)’로 확대 파형·비교 줄·스펙트로그램을 열어요. 다시 누르면 접히고 작업은 그대로 남아요. 옆 ‘스템 분리’로 보컬·악기를 나눠요.")
+            String(localized: "왼쪽 레일 위쪽에서 정밀(⌘0)·스펙트럼(⌘2)·스템·가사 레인을 바로 켜고 끄고, 아래쪽에서 AI 연결·문의·설정을 열어요. 각 레인 경계선을 끌면 너비와 높이를 조절하고, 더블클릭하면 원래 크기로 돌아와요.")
         case .panel:
-            String(localized: "위 탭으로 마커·곡 점검·완성본을 바로 전환해요. 각 탭이나 버튼을 처음 누르면 그 화면에 맞는 짧은 안내도 한 번씩 보여 드려요.")
+            String(localized: "위 탭으로 마커·곡 점검·완성본을 바로 전환하고, 왼쪽 경계선을 끌어 패널 너비를 조절할 수 있어요. 각 탭이나 버튼을 처음 누르면 그 화면에 맞는 짧은 안내도 한 번씩 보여 드려요.")
         case .save:
             String(localized: "마커를 고르기만 해서는 파일이 바뀌지 않아요. 마지막에 ‘고친 곡 저장…’을 누르면 원본은 그대로 두고 새 파일이 만들어져요.")
         }
@@ -158,13 +158,13 @@ enum ContextualGuide: String, CaseIterable, Identifiable {
     var body: String {
         switch self {
         case .detailClosed:
-            String(localized: "마커·수정본·스템 작업은 사라지지 않고 그대로 유지돼요. 왼쪽 위 ‘정밀 보기’ 버튼이나 ⌘0을 다시 누르면 바로 되돌아와요.")
+            String(localized: "마커·수정본·스템 작업은 사라지지 않고 그대로 유지돼요. 왼쪽 레일의 ‘정밀’ 버튼이나 ⌘0을 다시 누르면 바로 되돌아와요.")
         case .detailOpened:
-            String(localized: "아래에서 확대 파형·수정본 비교 줄·스펙트로그램·스템을 다뤄요. ‘정밀 보기(⌘0)’를 다시 누르면 작업은 유지한 채 곡 전체 화면으로 접혀요.")
+            String(localized: "아래에서 확대 파형·수정본 비교 줄·스펙트로그램·스템을 다뤄요. 왼쪽 레일의 ‘정밀(⌘0)’을 다시 누르면 작업은 유지한 채 곡 전체 화면으로 접혀요.")
         case .stems:
-            String(localized: "왼쪽 스템 줄에서 솔로(S)로 한 악기만 듣거나 뮤트(M)로 끌 수 있어요. 음표(♪)로 음정·박자를 다듬고, ‘스템’ 메뉴에서 다른 모델로 다시 나눌 수도 있어요.")
+            String(localized: "왼쪽 스템 줄에서 솔로(S)로 한 악기만 듣거나 뮤트(M)로 끌 수 있어요. 음표(♪)로 음정·박자를 다듬고, 왼쪽 레일 ‘스템’ 메뉴에서 다른 모델로 다시 나눌 수도 있어요.")
         case .stemsDownload:
-            String(localized: "처음 분리할 때 AI 모델(약 13~480 MB)을 한 번 내려받고, 다음부터는 저장된 모델로 바로 나눠요. 모델과 품질은 ‘스템 설정’에서 바꾸고, 외부 WAV는 ‘스템 분리’의 ‘스템 가져오기…’로 가져와요.")
+            String(localized: "처음 분리할 때 AI 모델(약 13~480 MB)을 한 번 내려받고, 다음부터는 저장된 모델로 바로 나눠요. 모델과 품질은 ‘스템 설정’에서 바꾸고, 외부 WAV는 왼쪽 레일 ‘스템’의 ‘스템 가져오기…’로 가져와요.")
         case .markerDetail:
             String(localized: "AI에게 요청하거나 소리를 골라 수정본을 만들어요. 들어 본 뒤 아래에서 ‘이걸로 선택’이나 ‘원본 유지’를 누르세요.")
         case .checkupTab:
@@ -187,13 +187,17 @@ enum SpotlightLayout {
     private static let bottomMargin: CGFloat = 24
 
     private static func waveformRect(_ anchors: [SpotlightTarget: CGRect], in size: CGSize) -> CGRect {
-        anchors[.waveform] ?? CGRect(x: 0, y: 56, width: max(200, size.width - 344),
-                                     height: max(200, size.height - 56))
+        anchors[.waveform] ?? CGRect(x: 64, y: 52, width: max(200, size.width - 64 - 344),
+                                     height: max(200, size.height - 52))
     }
 
     private static func panelRect(_ anchors: [SpotlightTarget: CGRect], in size: CGSize) -> CGRect {
-        anchors[.rightPanel] ?? CGRect(x: max(0, size.width - 344), y: 56, width: min(344, size.width),
-                                       height: max(240, size.height - 56))
+        anchors[.rightPanel] ?? CGRect(x: max(0, size.width - 344), y: 52, width: min(344, size.width),
+                                       height: max(240, size.height - 52))
+    }
+
+    static func isLeftRailCutout(_ cutout: CGRect, in windowSize: CGSize) -> Bool {
+        cutout.width <= 80 && cutout.midX < windowSize.width / 2
     }
 
     private static func clippedCutout(_ rect: CGRect, in size: CGSize) -> CGRect {
@@ -208,18 +212,20 @@ enum SpotlightLayout {
         let rect: CGRect
         switch step {
         case .mark:
-            // When stage controls sit in the left rail (outside the waveform), include nearly the full waveform.
-            if let stage = anchors[.stageControls], stage.maxX <= waveform.minX + 4 {
-                rect = CGRect(x: waveform.minX + 18, y: waveform.minY + 12,
-                              width: waveform.width - 36, height: waveform.height - 24)
-            } else {
-                // Leave the stage controls above the waveform outside the spotlight.
+            // When stage controls sit in the left rail (or absent in fallback), include nearly the full waveform.
+            if let stage = anchors[.stageControls], stage.maxX > waveform.minX + 4 {
                 rect = CGRect(x: waveform.minX + 18, y: waveform.minY + 44,
                               width: waveform.width - 36, height: waveform.height - 62)
+            } else {
+                rect = CGRect(x: waveform.minX + 18, y: waveform.minY + 12,
+                              width: waveform.width - 36, height: waveform.height - 24)
             }
         case .stage:
-            // The AppKit timeline hosts this bar in its own SwiftUI hierarchy.
-            rect = target ?? CGRect(x: waveform.minX + 2, y: waveform.minY + 2, width: 196, height: 38)
+            if let target {
+                rect = isLeftRailCutout(target, in: windowSize) ? target.insetBy(dx: 2, dy: 2) : target
+            } else {
+                rect = CGRect(x: 0, y: 52, width: 64, height: max(200, windowSize.height - 52)).insetBy(dx: 2, dy: 2)
+            }
         case .panel:
             let panel = panelRect(anchors, in: windowSize)
             rect = CGRect(x: panel.minX + 4, y: panel.minY + 4, width: panel.width - 8,
@@ -244,8 +250,9 @@ enum SpotlightLayout {
             let height = min(140, max(96, cutout.height - 20))
             rect = CGRect(x: cutout.midX - width / 2, y: cutout.midY - height / 2, width: width, height: height)
         case .stage:
-            if cutout.width <= 80 {
-                rect = CGRect(x: cutout.maxX + 14, y: max(68, cutout.minY), width: 300, height: 164)
+            if isLeftRailCutout(cutout, in: windowSize) {
+                let maxTop = max(16, windowSize.height - 164 - tallCardHeight - captionGap - bottomMargin)
+                rect = CGRect(x: cutout.maxX + 16, y: min(maxTop, max(68, cutout.minY + 8)), width: 300, height: 164)
             } else {
                 rect = CGRect(x: cutout.minX - 2, y: cutout.minY - 2, width: 300, height: 164)
             }
@@ -296,6 +303,13 @@ enum SpotlightLayout {
                                            in windowSize: CGSize) -> CGPoint {
         let right = windowSize.width - cardSize.width - 16
         let bottom = windowSize.height - cardSize.height - bottomMargin
+        if isLeftRailCutout(cutout, in: windowSize) {
+            if gesture.maxY + captionGap + cardSize.height <= windowSize.height - bottomMargin {
+                return CGPoint(x: max(16, min(right, gesture.minX)), y: gesture.maxY + captionGap)
+            }
+            let x = gesture.maxX + 16 <= right ? gesture.maxX + 16 : gesture.minX - cardSize.width - 16
+            return CGPoint(x: max(16, x), y: max(16, min(bottom, gesture.minY)))
+        }
         let target = gesture.union(cutout)
         // A lowered stage or taller translation may leave room only beside the artwork.
         if target.maxY >= bottom {
@@ -317,13 +331,13 @@ enum SpotlightLayout {
             if let live = anchors[.detailButton], !live.isEmpty {
                 rect = live.insetBy(dx: -3, dy: -3)
             } else {
-                rect = CGRect(x: wf.minX + 2, y: wf.minY + 2, width: 102, height: 38)
+                rect = CGRect(x: 6, y: 62, width: 52, height: 48)
             }
         case .stemsButton:
             if let live = anchors[.stemsButton], !live.isEmpty {
                 rect = live.insetBy(dx: -3, dy: -3)
             } else {
-                rect = CGRect(x: wf.minX + 103, y: wf.minY + 2, width: 92, height: 38)
+                rect = CGRect(x: 6, y: 168, width: 52, height: 48)
             }
         case .stemGutter:
             if let live = anchors[.stemGutter], !live.isEmpty {
@@ -362,14 +376,16 @@ enum SpotlightLayout {
         let origin: CGPoint
         switch guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
                                downloadInStageButton: downloadInStageButton) {
-        case .detailButton:
-            origin = cutout.width <= 80
-                ? CGPoint(x: cutout.maxX + 14, y: max(68, cutout.minY))
-                : CGPoint(x: cutout.minX - 2, y: cutout.minY - 2)
-        case .stemsButton:
-            origin = cutout.width <= 80
-                ? CGPoint(x: cutout.maxX + 14, y: max(68, cutout.minY))
-                : CGPoint(x: cutout.minX, y: cutout.maxY + 8)
+        case .detailButton, .stemsButton:
+            if isLeftRailCutout(cutout, in: windowSize) {
+                let maxTop = max(16, windowSize.height - size.height - tallCardHeight - captionGap - bottomMargin)
+                origin = CGPoint(x: cutout.maxX + 16, y: min(maxTop, max(68, cutout.minY + 8)))
+            } else if case .detailButton = guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
+                                                            downloadInStageButton: downloadInStageButton) {
+                origin = CGPoint(x: cutout.minX - 2, y: cutout.minY - 2)
+            } else {
+                origin = CGPoint(x: cutout.minX, y: cutout.maxY + 8)
+            }
         case .stemGutter:
             // Keep room for the longer caption as the window crosses the compact-height threshold.
             let y = windowSize.height < 640 ? 68 : max(68, min(cutout.midY - size.height / 2, lowestTop - captionGap))
@@ -503,9 +519,10 @@ private struct SpotlightCard<Close: View, Controls: View>: View {
             HStack {
                 Text(verbatim: badge)
                     .font(Theme.digits(12, weight: .bold))
+                    .foregroundStyle(Color(accent == Theme.markTone ? Theme.accentText : Theme.waveNow))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color(accent).opacity(0.15), in: Capsule())
+                    .background(Color(accent).opacity(0.14), in: Capsule())
                 Spacer()
                 close()
             }
@@ -524,9 +541,9 @@ private struct SpotlightCard<Close: View, Controls: View>: View {
         .padding(16)
         .frame(width: width)
         .fixedSize(horizontal: false, vertical: true)
-        .studioCard(fill: Theme.surface)
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(Color(Theme.edge), lineWidth: 1))
-        .shadow(color: .black.opacity(0.2), radius: 12, y: 5)
+        .studioCard(fill: Theme.cardBg)
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(Color(Theme.cardEdge), lineWidth: 1))
+        .shadow(color: Color(Theme.shadow).opacity(2.2), radius: 14, y: 6)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
     }
@@ -579,6 +596,7 @@ struct ContextualSpotlightOverlay: View {
             let placement = guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
                                             downloadInStageButton: downloadInStageButton)
             let isDetail = placement == .detailButton
+            let useStageOffset = isDetail && !SpotlightLayout.isLeftRailCutout(cutout, in: size)
 
             SpotlightBackdrop(cutout: cutout,
                               radius: isDetail || placement == .stemsButton || placement == .activityBanner ? 10 : 12,
@@ -587,7 +605,7 @@ struct ContextualSpotlightOverlay: View {
             LottieView(name: guide.lottieName)
                 .id(guide)
                 .frame(width: gesture.width, height: gesture.height)
-                .offset(isDetail ? SpotlightLayout.stageArtworkOffset : .zero)
+                .offset(useStageOffset ? SpotlightLayout.stageArtworkOffset : .zero)
                 .position(x: gesture.midX, y: gesture.midY)
                 .allowsHitTesting(false)
 
@@ -650,7 +668,7 @@ struct SpotlightOnboardingOverlay: View {
                 LottieView(name: current.lottieName)
                     .id(current)
                     .frame(width: gesture.width, height: gesture.height)
-                    .offset(artworkOffset(for: current, cutout: cutout, gesture: gesture))
+                    .offset(artworkOffset(for: current, cutout: cutout, gesture: gesture, in: size))
                     .position(x: gesture.midX, y: gesture.midY)
                     .allowsHitTesting(false)
 
@@ -678,9 +696,9 @@ struct SpotlightOnboardingOverlay: View {
         }
     }
 
-    private func artworkOffset(for current: SpotlightStep, cutout: CGRect, gesture: CGRect) -> CGSize {
+    private func artworkOffset(for current: SpotlightStep, cutout: CGRect, gesture: CGRect, in size: CGSize) -> CGSize {
         switch current {
-        case .stage: SpotlightLayout.stageArtworkOffset
+        case .stage: SpotlightLayout.isLeftRailCutout(cutout, in: size) ? .zero : SpotlightLayout.stageArtworkOffset
         case .save: SpotlightLayout.saveArtworkOffset(cutout: cutout, gesture: gesture)
         case .mark, .panel: .zero
         }

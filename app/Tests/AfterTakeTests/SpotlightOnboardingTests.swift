@@ -8,9 +8,11 @@ final class SpotlightOnboardingTests: XCTestCase {
     private func workbench(_ size: CGSize) -> [SpotlightTarget: CGRect] {
         let panelX = size.width - 344
         return [
-            .waveform: CGRect(x: 0, y: 56, width: panelX - 1, height: size.height - 56),
-            .stageControls: CGRect(x: 2, y: 58, width: 196, height: 38),
-            .rightPanel: CGRect(x: panelX, y: 56, width: 344, height: size.height - 56),
+            .stageControls: CGRect(x: 0, y: 52, width: 64, height: size.height - 52),
+            .detailButton: CGRect(x: 6, y: 62, width: 52, height: 48),
+            .stemsButton: CGRect(x: 6, y: 168, width: 52, height: 48),
+            .waveform: CGRect(x: 64, y: 52, width: panelX - 65, height: size.height - 52),
+            .rightPanel: CGRect(x: panelX, y: 52, width: 344, height: size.height - 52),
             .saveButton: CGRect(x: size.width - 122, y: 11, width: 106, height: 34),
         ]
     }
@@ -69,7 +71,7 @@ final class SpotlightOnboardingTests: XCTestCase {
             let anchors = workbench(size)
             let mark = SpotlightLayout.cutoutRect(for: .mark, anchors: anchors, in: size)
             let stage = SpotlightLayout.cutoutRect(for: .stage, anchors: anchors, in: size)
-            XCTAssertGreaterThan(mark.minY, stage.maxY)
+            XCTAssertGreaterThanOrEqual(mark.minX, stage.maxX)
             let drag = SpotlightLayout.gestureRect(for: .mark, cutout: mark, in: size)
             XCTAssertEqual(drag.size, CGSize(width: 360, height: 140))
             XCTAssertEqual(drag.midX, mark.midX)
@@ -111,22 +113,17 @@ final class SpotlightOnboardingTests: XCTestCase {
         }
     }
 
-    func testStageHalosCenterOnBothControlsEvenWithoutAnExplicitBarAnchor() {
+    func testStageRailCutoutAndArtworkSitBesideLeftRailEvenWithoutExplicitAnchor() {
         for size in windows {
             var anchors = workbench(size)
             let explicit = anchors.removeValue(forKey: .stageControls)
             let cutout = SpotlightLayout.cutoutRect(for: .stage, anchors: anchors, in: size)
-            XCTAssertEqual(cutout, explicit)
+            XCTAssertEqual(cutout, explicit?.insetBy(dx: 2, dy: 2))
+            XCTAssertTrue(SpotlightLayout.isLeftRailCutout(cutout, in: size))
             let gesture = SpotlightLayout.gestureRect(for: .stage, cutout: cutout, in: size)
-            XCTAssertEqual(gesture, CGRect(x: 0, y: 56, width: 300, height: 164))
-            // StageControlBar begins 4pt into the waveform and places a 6pt gap between buttons.
-            let detail = CGRect(x: 4, y: 61, width: 96, height: 30)
-            let stems = CGRect(x: detail.maxX + 6, y: 61, width: 86, height: 30)
-            let offset = SpotlightLayout.stageArtworkOffset
-            XCTAssertEqual(gesture.minX + offset.width + 54, detail.midX)
-            XCTAssertEqual(gesture.minX + offset.width + 151, stems.midX)
-            XCTAssertEqual(gesture.minY + offset.height + 20, detail.midY)
-            XCTAssertEqual(gesture.minY + offset.height + 20, stems.midY)
+            XCTAssertEqual(gesture.size, CGSize(width: 300, height: 164))
+            XCTAssertEqual(gesture.minX, cutout.maxX + 16)
+            XCTAssertGreaterThanOrEqual(gesture.minY, 68)
         }
     }
 
@@ -199,22 +196,26 @@ final class SpotlightOnboardingTests: XCTestCase {
         XCTAssertTrue(window.contains(gesture), label)
         switch guide {
         case .detailClosed, .detailOpened:
-            XCTAssertEqual(cutout, CGRect(x: 2, y: 58, width: 102, height: 38), label)
-            XCTAssertEqual(gesture, CGRect(x: 0, y: 56, width: 300, height: 156), label)
-            XCTAssertEqual(gesture.minX + SpotlightLayout.stageArtworkOffset.width + 54, 52, label)
-            XCTAssertEqual(gesture.minY + SpotlightLayout.stageArtworkOffset.height + 20, 76, label)
+            let expected = anchors[.detailButton] != nil
+                ? CGRect(x: 3, y: 59, width: 58, height: 54)
+                : CGRect(x: 6, y: 62, width: 52, height: 48)
+            XCTAssertEqual(cutout, expected, label)
+            XCTAssertTrue(SpotlightLayout.isLeftRailCutout(cutout, in: size), label)
+            XCTAssertEqual(gesture.minX, cutout.maxX + 16, label)
+            XCTAssertGreaterThanOrEqual(gesture.minY, 68, label)
         case .stems where gutter:
-            XCTAssertEqual(cutout, CGRect(x: 2, y: 172, width: 202, height: 260), label)
+            let wf = anchors[.waveform] ?? CGRect(x: 64, y: 52, width: size.width - 64 - 344, height: size.height - 52)
+            XCTAssertEqual(cutout, CGRect(x: wf.minX + 2, y: wf.minY + 116, width: 202, height: 260), label)
             XCTAssertEqual(gesture.minX, cutout.maxX + 20, label)
             if size.height < 640 { XCTAssertEqual(gesture.minY, 68, label) }
             if size.height == 900 { XCTAssertEqual(gesture.midY, cutout.midY, label) }
         case .stems, .stemsDownload, .markerDetail, .checkupTab, .masterTab:
-            XCTAssertEqual(cutout, CGRect(x: size.width - 340, y: 60, width: 336,
+            XCTAssertEqual(cutout, CGRect(x: size.width - 340, y: 56, width: 336,
                                          height: size.height * 0.78), label)
             XCTAssertEqual(gesture.maxX, cutout.minX - 24, label)
-            XCTAssertEqual(gesture.minY, cutout.minY + 8, label)
+            XCTAssertEqual(gesture.minY, max(68, cutout.minY + 8), label)
         case .spectrogram:
-            let wf = anchors[.waveform] ?? CGRect(x: 0, y: 56, width: size.width - 344, height: size.height - 56)
+            let wf = anchors[.waveform] ?? CGRect(x: 64, y: 52, width: size.width - 64 - 344, height: size.height - 52)
             let expectedY = wf.minY + max(150, wf.height * 0.52)
             let expectedH = max(120, wf.height * 0.48 - 6)
             XCTAssertEqual(cutout.minX, wf.minX + 6, label)
@@ -255,7 +256,7 @@ final class SpotlightOnboardingTests: XCTestCase {
         func cutout(_ guide: ContextualGuide, gutter: Bool = false) -> CGRect {
             SpotlightLayout.guideCutoutRect(for: guide, anchors: anchors, stemsInGutter: gutter, in: size)
         }
-        XCTAssertEqual(cutout(.detailOpened), CGRect(x: 0, y: 92, width: 94, height: 38))
+        XCTAssertEqual(cutout(.detailOpened), CGRect(x: 6, y: 62, width: 52, height: 48))
         XCTAssertEqual(cutout(.detailClosed), cutout(.detailOpened))
         XCTAssertEqual(cutout(.stems, gutter: true), CGRect(x: 0, y: 206, width: 194, height: 140))
         XCTAssertEqual(cutout(.stems), CGRect(x: 584, y: 92, width: 376, height: 282))
@@ -534,9 +535,10 @@ final class SpotlightOnboardingTests: XCTestCase {
                     XCTAssertTrue(window.contains(cutout), label)
                     XCTAssertTrue(window.contains(gesture), label)
                     if stage {
-                        let wf = anchors[.waveform] ?? CGRect(origin: .zero, size: size)
-                        XCTAssertLessThan(cutout.maxX, wf.maxX, "\(label) should target stage button, not right panel")
-                        XCTAssertEqual(cutout.width, 92, accuracy: 0.5, label)
+                        let wf = anchors[.waveform] ?? CGRect(x: 64, y: 52, width: size.width - 64 - 344, height: size.height - 52)
+                        XCTAssertLessThanOrEqual(cutout.maxX, wf.minX + 1, "\(label) should target left rail stems button, not right panel")
+                        XCTAssertTrue(SpotlightLayout.isLeftRailCutout(cutout, in: size), label)
+                        XCTAssertGreaterThanOrEqual(gesture.minX, cutout.maxX + 16, label)
                     }
                     for height in [SpotlightLayout.cardEstimatedHeight, 254] {
                         let card = CGSize(width: SpotlightLayout.cardWidth, height: height)

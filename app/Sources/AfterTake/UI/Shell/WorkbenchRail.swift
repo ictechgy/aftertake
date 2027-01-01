@@ -83,7 +83,6 @@ struct WorkbenchRail: View {
             }
             .padding(.top, 10)
             .padding(.horizontal, 6)
-            .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.stageControls: $0] }
 
             Spacer(minLength: 10)
 
@@ -140,6 +139,7 @@ struct WorkbenchRail: View {
         .overlay(alignment: .trailing) {
             Rectangle().fill(Color(Theme.hairline)).frame(width: 1)
         }
+        .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.stageControls: $0] }
     }
 
     private var aiDotColor: NSColor? {

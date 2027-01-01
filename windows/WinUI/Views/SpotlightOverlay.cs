@@ -49,14 +49,14 @@ public sealed partial class MainWindow
     {
         if (_tour.Guide is { } guide) return guide switch
         {
-            ContextualGuide.DetailClosed => new(_railHost, "정밀 보기 안내", "정밀 보기를 접어 곡 전체만 크게 봐요",
-                "마커·수정본·스템 작업은 사라지지 않고 그대로 유지돼요. 왼쪽 위 ‘정밀 보기’ 버튼이나 ⌘0을 다시 누르면 바로 되돌아와요."),
-            ContextualGuide.DetailOpened => new(_railHost, "정밀 보기 안내", "정밀 보기가 열렸어요",
-                "아래에서 확대 파형·비교 줄·스펙트로그램을 다뤄요. 같은 자리 ‘정밀 닫기(⌘0)’를 누르면 작업은 유지한 채 곡 전체 화면으로 접혀요."),
+            ContextualGuide.DetailClosed => new(_detailButton ?? (FrameworkElement?)_railHost, "정밀 보기 안내", "정밀 보기를 접어 곡 전체만 크게 봐요",
+                "마커·수정본·스템 작업은 사라지지 않고 그대로 유지돼요. 왼쪽 레일의 ‘정밀’ 버튼이나 ⌘0을 다시 누르면 바로 되돌아와요."),
+            ContextualGuide.DetailOpened => new(_detailButton ?? (FrameworkElement?)_railHost, "정밀 보기 안내", "정밀 보기가 열렸어요",
+                "아래에서 확대 파형·비교 줄·스펙트로그램을 다뤄요. 왼쪽 레일의 ‘정밀(⌘0)’을 다시 누르면 작업은 유지한 채 곡 전체 화면으로 접혀요."),
             ContextualGuide.Stems => new(_stemsButton ?? (FrameworkElement?)_railHost, "스템 분리 안내", "보컬과 악기를 나눠 두었어요",
-                "나눈 스템은 마커의 ‘직접 수정’에서 음정을 고치거나 직접 다시 부를 때 쓰여요. ‘스템 분리’ 메뉴에서 다른 모델로 다시 나누거나 외부 스템을 가져올 수 있어요."),
+                "나눈 스템은 마커의 ‘직접 수정’에서 음정을 고치거나 직접 다시 부를 때 쓰여요. 왼쪽 레일 ‘스템’ 메뉴에서 다른 모델로 다시 나누거나 외부 스템을 가져올 수 있어요."),
             ContextualGuide.StemsDownload => new(_stemsButton ?? (FrameworkElement?)_railHost, "스템 다운로드 안내", "처음 한 번만 모델을 받아 이 PC에서 나눠요",
-                "처음 분리할 때 AI 모델(약 13~480 MB)을 한 번 내려받고, 다음부터는 저장된 모델로 바로 나눠요. 진행 상황은 창 아래에 나오고, 끝나면 ‘스템 분리’ 옆에 어떤 스템인지 표시돼요."),
+                "처음 분리할 때 AI 모델(약 13~480 MB)을 한 번 내려받고, 다음부터는 저장된 모델로 바로 나눠요. 진행 상황은 창 아래에 나오고, 끝나면 왼쪽 레일 ‘스템’ 버튼에 개수가 표시돼요."),
             ContextualGuide.MarkerDetail => new(_songSidePanelHost, "마커 안내", "마커에서 수정본을 만들고 골라요",
                 "거슬리는 소리 종류를 고르면 수정본이 자동으로 만들어져요. 원본과 수정본을 번갈아 들어 본 뒤, 아래에서 ‘이걸로 선택’ 또는 ‘원본 유지’를 누르세요."),
             ContextualGuide.CheckupTab => new(_songSidePanelHost, "곡 점검 안내", "곡 점검이 잡음·끊김 후보를 먼저 찾아요",
@@ -83,10 +83,10 @@ public sealed partial class MainWindow
             SongSpotlightStep.Mark => new(_waveform, "AfterTake", "어느 파형이든 끌어 마커를 표시해요",
                 "곡 전체·확대 파형·스펙트로그램 어디든 거슬리는 구간을 마우스로 끌면 마커가 만들어져요. 스펙트로그램에서는 위아래로 네모 박스를 끌어 특정 주파수 대역만 콕 집을 수도 있어요.",
                 () => _timeline.OverviewArea),
-            SongSpotlightStep.Stage => new(_railHost, "AfterTake", "정밀 보기 · 닫기와 스템 분리는 왼쪽 위에서",
-                "‘정밀 보기(⌘0)’로 확대 파형·비교 줄·스펙트로그램을 열고, ‘정밀 닫기’를 눌러도 작업은 그대로 남으며 같은 버튼으로 언제든 되돌아와요. 옆 ‘스템 분리’로 보컬·악기를 나눠요."),
+            SongSpotlightStep.Stage => new(_railHost, "AfterTake", "왼쪽 레일에서 화면 구성과 도구를 켜고 꺼요",
+                "왼쪽 레일 위쪽에서 정밀(⌘0)·스펙트럼(⌘2)·스템·가사 레인을 바로 켜고 끄고, 아래쪽에서 AI 연결·문의·설정을 열어요. 각 레인 경계선을 끌면 너비와 높이를 조절하고, 더블클릭하면 원래 크기로 돌아와요."),
             SongSpotlightStep.Panel => new(_songSidePanelHost, "AfterTake", "오른쪽에서 마커·곡 점검·완성본을 오가요",
-                "위 탭으로 마커·곡 점검·완성본을 바로 전환해요. 각 탭이나 버튼을 처음 누르면 그 화면에 맞는 짧은 안내도 한 번씩 보여 드려요."),
+                "위 탭으로 마커·곡 점검·완성본을 바로 전환하고, 왼쪽 경계선을 끌어 패널 너비를 조절할 수 있어요. 각 탭이나 버튼을 처음 누르면 그 화면에 맞는 짧은 안내도 한 번씩 보여 드려요."),
             SongSpotlightStep.Save => new(_saveButton, "AfterTake", "다 골랐으면 여기서 새 파일로 저장해요",
                 "마커를 고르기만 해서는 파일이 바뀌지 않아요. 마지막에 ‘고친 곡 저장…’을 누르면 원본은 그대로 두고 새 파일이 만들어져요."),
             _ => throw new ArgumentOutOfRangeException()
@@ -157,7 +157,8 @@ public sealed partial class MainWindow
         body.LineHeight = 21;
         _tourCard = Column(12, header, Label(Ui.Keys(T(hint.Title)), 18, true), body, Across(10, (dots, -1), (back, 0), (next, 0)));
         var card = StudioCard(_tourCard, 20);
-        card.BorderBrush = Ui.Brush("AfterTakeEdgeBrush");
+        card.Background = Ui.Brush("AfterTakeCardBgBrush");
+        card.BorderBrush = Ui.Brush("AfterTakeCardEdgeBrush");
         var layer = new Canvas { Background = Ui.Brush("AfterTakeClearBrush"), TabFocusNavigation = KeyboardNavigationMode.Cycle };
         var shade = Ui.Color("AfterTakeHudColor");
         shade.A = 163;
@@ -198,7 +199,13 @@ public sealed partial class MainWindow
             double ch = card.DesiredSize.Height;
             double left = (x + right - card.Width) / 2;
             double top = bottom + 14;
-            if (top + ch > h - 12)
+            bool leftRailTarget = target == _railHost || target == _detailButton || target == _stemsButton;
+            if (leftRailTarget && right <= 80 && right + card.Width + 28 < w)
+            {
+                left = right + 16;
+                top = y;
+            }
+            else if (top + ch > h - 12)
             {
                 if (x > card.Width + 28) { left = x - card.Width - 16; top = (y + bottom - ch) / 2; }
                 else if (right + card.Width + 28 < w) { left = right + 16; top = y; }

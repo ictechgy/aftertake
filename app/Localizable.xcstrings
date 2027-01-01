@@ -2977,6 +2977,28 @@
         }
       }
     },
+    "4. 레일 · 크기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4. Rail & Sizing"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4. レール・サイズ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4. 侧栏与缩放"
+          }
+        }
+      }
+    },
     "4. 사용자 책임 및 상업 발매 안내": {
       "localizations": {
         "en": {
@@ -2995,28 +3017,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "4. 用户责任与商业发行指引"
-          }
-        }
-      }
-    },
-    "4. 정밀 · 스템": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "4. Detail & Stems"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "4. 詳細・ステム"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "4. 详细与分轨"
           }
         }
       }
@@ -8661,28 +8661,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "通过“导入歌曲文件…”打开 .mp3、.wav、ZIP 或歌曲文件夹，或直接拖到窗口中。原文件不会被改动，所有操作都在副本上进行；也可以制作新伴奏（节拍）来生成歌曲。"
-          }
-        }
-      }
-    },
-    "‘정밀 보기(⌘0)’로 확대 파형·비교 줄·스펙트로그램을 열어요. 다시 누르면 접히고 작업은 그대로 남아요. 옆 ‘스템 분리’로 보컬·악기를 나눠요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "‘Detail (⌘0)’ opens the zoomed waveform, comparison lanes and spectrogram. Press it again to fold them away; your work stays. ‘Split stems’ next to it separates vocals and instruments."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "「詳細（⌘0）」で拡大波形・比較の行・スペクトログラムを開きます。もう一度押すとたたまれ、作業はそのまま残ります。隣の「ステム分離」でボーカルと楽器を分けます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "用“精细视图（⌘0）”打开放大波形、对比行和频谱图。再按一次即可收起，操作内容会保留。旁边的“分轨分离”可分开人声和乐器。"
           }
         }
       }
@@ -21880,24 +21858,24 @@
         }
       }
     },
-    "마커·수정본·스템 작업은 사라지지 않고 그대로 유지돼요. 왼쪽 위 ‘정밀 보기’ 버튼이나 ⌘0을 다시 누르면 바로 되돌아와요.": {
+    "마커·수정본·스템 작업은 사라지지 않고 그대로 유지돼요. 왼쪽 레일의 ‘정밀’ 버튼이나 ⌘0을 다시 누르면 바로 되돌아와요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your markers, fixes and stems stay untouched. Click 'Detail view' at top left or press ⌘0 anytime to bring everything right back."
+            "value": "Your markers, fixes and stems stay untouched. Click ‘Detail’ on the left rail or press ⌘0 anytime to bring everything right back."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "マーカー・修正版・ステムの作業は消えずにそのまま残ります。左上の「詳細ビュー」ボタンか ⌘0 を押せばすぐ戻れます。"
+            "value": "マーカー・修正版・ステムの作業は消えずにそのまま残ります。左レールの「詳細」ボタンか ⌘0 を押せばすぐ戻れます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "标记、修复版和分轨工作都不会丢失。随时点击左上角“详细视图”按钮或按 ⌘0 即可立即恢复。"
+            "value": "标记、修复版和分轨工作都不会丢失。随时点击左侧栏“详细”按钮或按 ⌘0 即可立即恢复。"
           }
         }
       }
@@ -34355,24 +34333,24 @@
         }
       }
     },
-    "아래에서 확대 파형·수정본 비교 줄·스펙트로그램·스템을 다뤄요. ‘정밀 보기(⌘0)’를 다시 누르면 작업은 유지한 채 곡 전체 화면으로 접혀요.": {
+    "아래에서 확대 파형·수정본 비교 줄·스펙트로그램·스템을 다뤄요. 왼쪽 레일의 ‘정밀(⌘0)’을 다시 누르면 작업은 유지한 채 곡 전체 화면으로 접혀요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Work with the zoomed waveform, fix comparison lanes, spectrogram and stems below. Press ‘Detail (⌘0)’ again to fold back to the whole song; your work stays."
+            "value": "Work with the zoomed waveform, fix comparison lanes, spectrogram and stems below. Press ‘Detail (⌘0)’ on the left rail again to fold back to the whole song; your work stays."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "下で拡大波形・修正版の比較・スペクトログラム・ステムを扱います。「詳細（⌘0）」をもう一度押すと、作業を残したまま曲全体の画面に戻ります。"
+            "value": "下で拡大波形・修正版の比較・スペクトログラム・ステムを扱います。左レールの「詳細 (⌘0)」をもう一度押すと、作業を残したまま曲全体の画面に戻ります。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在下方处理放大波形、修复版对比行、频谱图和分轨。再按一次“精细视图（⌘0）”，即可保留操作并收回到整首歌的画面。"
+            "value": "在下方处理放大波形、修复版对比行、频谱图和分轨。再按一次左侧栏的“详细 (⌘0)”，即可保留操作并收回到整首歌的画面。"
           }
         }
       }
@@ -39460,24 +39438,112 @@
         }
       }
     },
-    "왼쪽 스템 줄에서 솔로(S)로 한 악기만 듣거나 뮤트(M)로 끌 수 있어요. 음표(♪)로 음정·박자를 다듬고, ‘스템’ 메뉴에서 다른 모델로 다시 나눌 수도 있어요.": {
+    "왼쪽 레일 위쪽에서 정밀(⌘0)·스펙트럼(⌘2)·스템·가사 레인을 바로 켜고 끄고, 아래쪽에서 AI 연결·문의·설정을 열어요. 각 레인 경계선을 끌면 너비와 높이를 조절하고, 더블클릭하면 원래 크기로 돌아와요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use Solo (S) on a stem lane to isolate an instrument, or Mute (M) to silence it. Edit pitch and timing with Notes (♪), or re-split with another model from the 'Stems' menu."
+            "value": "Toggle Detail (⌘0), Spectrum (⌘2), Stems and Lyrics at the top of the left rail, and open AI setup, Feedback or Settings at the bottom. Drag any lane border to resize width or height, and double-click to reset."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "左のステム行でソロ (S) なら1つの楽器だけ試聴、ミュート (M) で消音できます。音符 (♪) で音程・リズムを整え、「ステム」メニューから別モデルで再分離できます。"
+            "value": "左レール上部で詳細 (⌘0)・スペクトラム (⌘2)・ステム・歌詞レーンを切り替え、下部で AI 接続・問合せ・設定を開きます。各境界線をドラッグして幅や高さを調整でき、ダブルクリックで元に戻ります。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在左侧分轨行用独奏 (S) 单独试听某件乐器，或用静音 (M) 关闭它。点击音符 (♪) 调整音高节奏，也可从“分轨”菜单切换模型重新分离。"
+            "value": "在左侧栏顶部切换详细 (⌘0)、频谱 (⌘2)、分轨和歌词轨道，在底部打开 AI 连接、反馈与设置。拖动各轨道边框即可调整宽高，双击恢复默认尺寸。"
+          }
+        }
+      }
+    },
+    "왼쪽 레일과 크기 조절": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left rail and resizable lanes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左レールとサイズ調整"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左侧工具栏与尺寸调节"
+          }
+        }
+      }
+    },
+    "왼쪽 레일에서 정밀(⌘0)·스펙트럼(⌘2)·스템·가사를 켜고 끄고, 각 레인 경계선을 끌어 너비와 높이를 조절해요. 더블클릭하면 원래 크기로 돌아와요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Detail (⌘0), Spectrum (⌘2), Stems and Lyrics from the left rail, and drag any divider to resize lanes. Double-click a divider to reset."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左レールで詳細 (⌘0)・スペクトラム (⌘2)・ステム・歌詞を切り替え、各境界線をドラッグして幅や高さを調整できます。ダブルクリックで元のサイズに戻ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在左侧栏切换详细 (⌘0)、频谱 (⌘2)、分轨与歌词，拖动各分隔线即可调整宽高，双击可恢复默认尺寸。"
+          }
+        }
+      }
+    },
+    "왼쪽 레일에서 화면 구성과 도구를 켜고 꺼요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle lanes and tools from the left rail"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左レールで表示とツールを切替"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在左侧栏切换视图与工具"
+          }
+        }
+      }
+    },
+    "왼쪽 스템 줄에서 솔로(S)로 한 악기만 듣거나 뮤트(M)로 끌 수 있어요. 음표(♪)로 음정·박자를 다듬고, 왼쪽 레일 ‘스템’ 메뉴에서 다른 모델로 다시 나눌 수도 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Solo (S) on a stem lane to isolate an instrument, or Mute (M) to silence it. Edit pitch and timing with Notes (♪), or re-split with another model from the ‘Stems’ menu on the left rail."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左のステム行でソロ (S) なら1つの楽器だけ試聴、ミュート (M) で消音できます。音符 (♪) で音程・リズムを整え、左レールの「ステム」メニューから別モデルで再分離できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在左侧分轨行用独奏 (S) 单独试听某件乐器，或用静音 (M) 关闭它。点击音符 (♪) 调整音高节奏，也可从左侧栏“分轨”菜单切换模型重新分离。"
           }
         }
       }
@@ -40337,24 +40403,24 @@
         }
       }
     },
-    "위 탭으로 마커·곡 점검·완성본을 바로 전환해요. 각 탭이나 버튼을 처음 누르면 그 화면에 맞는 짧은 안내도 한 번씩 보여 드려요.": {
+    "위 탭으로 마커·곡 점검·완성본을 바로 전환하고, 왼쪽 경계선을 끌어 패널 너비를 조절할 수 있어요. 각 탭이나 버튼을 처음 누르면 그 화면에 맞는 짧은 안내도 한 번씩 보여 드려요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use the top tabs to switch between Markers, Checkup and Master. The first time you open a tab or button, a short guide appears for that view."
+            "value": "Use the top tabs to switch between Markers, Checkup and Master, and drag the left border to resize the panel. The first time you open a tab or button, a short guide appears for that view."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "上のタブでマーカー・曲チェック・完成版をすぐに切り替えられます。各タブやボタンを初めて開いたとき、短い案内も一度だけ表示します。"
+            "value": "上のタブでマーカー・曲チェック・完成版を切り替え、左の境界線をドラッグしてパネル幅を調整できます。各タブやボタンを初めて開いたとき、短い案内も一度だけ表示します。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用顶部标签即可切换标记、歌曲检查和成品。首次点击各标签或按钮时，也会显示一次对应的简短指引。"
+            "value": "使用顶部标签切换标记、歌曲检查与成品，拖动左边框即可调整面板宽度。首次点击各标签或按钮时，也会显示一次简短指引。"
           }
         }
       }
@@ -46437,28 +46503,6 @@
         }
       }
     },
-    "정밀 보기 · 닫기와 스템 분리는 왼쪽 위에서": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Detail view and stems at top left"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "詳細ビューの開閉とステム分離は左上で"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在左上角切换详细视图与分离分轨"
-          }
-        }
-      }
-    },
     "정밀 보기 안내": {
       "localizations": {
         "en": {
@@ -46635,24 +46679,24 @@
         }
       }
     },
-    "정밀 보기를 접었어요 · 왼쪽 위 ‘정밀 보기(⌘0)’로 언제든 다시 열어요": {
+    "정밀 보기를 접었어요 · 왼쪽 레일 ‘정밀(⌘0)’로 언제든 다시 열어요": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Folded detail view · Click 'Detail view (⌘0)' at top left anytime to reopen"
+            "value": "Folded detail view · Click ‘Detail (⌘0)’ on the left rail anytime to reopen"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "詳細ビューを閉じました · 左上の「詳細ビュー (⌘0)」でいつでも開き直せます"
+            "value": "詳細ビューを閉じました · 左レールの「詳細 (⌘0)」でいつでも開き直せます"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已收起详细视图 · 随时点击左上角“详细视图 (⌘0)”重新展开"
+            "value": "已收起详细视图 · 随时点击左侧栏“详细 (⌘0)”重新展开"
           }
         }
       }
@@ -46675,28 +46719,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "在详细视图中同时显示频谱图。(⌘2)"
-          }
-        }
-      }
-    },
-    "정밀 보기와 스템 분리": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Detail view and stems"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "詳細ビューとステム分離"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "详细视图与分轨分离"
           }
         }
       }
@@ -49096,24 +49118,24 @@
         }
       }
     },
-    "처음 분리할 때 AI 모델(약 13~480 MB)을 한 번 내려받고, 다음부터는 저장된 모델로 바로 나눠요. 모델과 품질은 ‘스템 설정’에서 바꾸고, 외부 WAV는 ‘스템 분리’의 ‘스템 가져오기…’로 가져와요.": {
+    "처음 분리할 때 AI 모델(약 13~480 MB)을 한 번 내려받고, 다음부터는 저장된 모델로 바로 나눠요. 모델과 품질은 ‘스템 설정’에서 바꾸고, 외부 WAV는 왼쪽 레일 ‘스템’의 ‘스템 가져오기…’로 가져와요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The first split downloads an AI model (about 13–480 MB) once; after that it splits with the saved model right away. Change the model and quality in ‘Stem settings’. To bring in outside WAVs, use ‘Import Stems…’ under ‘Split stems’."
+            "value": "The first split downloads an AI model (about 13–480 MB) once; after that it splits with the saved model right away. Change the model and quality in ‘Stem settings’. To bring in outside WAVs, use ‘Import Stems…’ under ‘Stems’ on the left rail."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "最初の分離時にAIモデル（約13〜480 MB）を一度ダウンロードし、次回からは保存済みのモデルですぐに分離します。モデルと品質は「ステム設定」で変更し、外部 WAV は「ステム分離」の「ステムを取り込む…」から取り込みます。"
+            "value": "最初の分離時にAIモデル（約13〜480 MB）を一度ダウンロードし、次回からは保存済みのモデルですぐに分離します。モデルと品質は「ステム設定」で変更し、外部 WAV は左レール「ステム」の「ステムを取り込む…」から取り込みます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "首次分离时会下载一次 AI 模型（约 13–480 MB），之后直接使用已保存的模型分离。在“分轨设置”中更改模型和质量；外部 WAV 可通过“分轨分离”中的“导入分轨…”导入。"
+            "value": "首次分离时会下载一次 AI 模型（约 13–480 MB），之后直接使用已保存的模型分离。在“分轨设置”中更改模型和质量；外部 WAV 可通过左侧栏“分轨”中的“导入分轨…”导入。"
           }
         }
       }
@@ -52699,28 +52721,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "缺失文件的位置保留原音并保存"
-          }
-        }
-      }
-    },
-    "파형 왼쪽 위 ‘정밀 보기(⌘0)’로 확대 파형·비교 줄·스펙트로그램(⌘2)을 열고, ‘스템 분리’로 보컬·악기를 나눠 다듬어요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open 'Detail view (⌘0)' at the top left of the waveform for zoom, comparison lanes and spectrogram (⌘2), or use 'Split stems' to edit vocals and instruments separately."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "波形左上の「詳細ビュー (⌘0)」で拡大波形・比較レーン・スペクトログラム (⌘2) を開き、「ステム分離」でボーカルと楽器を分けて整えます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "点击波形左上角“详细视图 (⌘0)”展开放大波形、对比轨和频谱图 (⌘2)，或用“分离分轨”分别处理人声和乐器。"
           }
         }
       }

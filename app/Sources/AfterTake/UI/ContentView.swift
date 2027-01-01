@@ -445,7 +445,7 @@ struct ContentView: View {
                     activeGuide = isOpen ? .detailOpened : .detailClosed
                 }
             } else if !isOpen && Date() >= suppressGuideUntil && model.root != nil && model.beat == nil {
-                model.status = String(localized: "정밀 보기를 접었어요 · 왼쪽 위 ‘정밀 보기(⌘0)’로 언제든 다시 열어요")
+                model.status = String(localized: "정밀 보기를 접었어요 · 왼쪽 레일 ‘정밀(⌘0)’로 언제든 다시 열어요")
             }
         }
         .onChange(of: model.activePanePage) { _, page in

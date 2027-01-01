@@ -208,4 +208,42 @@ final class WorkbenchV3RegressionTests: XCTestCase {
         view.mouseUp(with: try event(.leftMouseUp, x: 460, clicks: 2))
         XCTAssertEqual(model.rightPanelWidth, TimelineLayout.inspectorDefault)
     }
+
+    func testSungPlateRectClipsToNextPhraseAndWindowBounds() {
+        // Adjacent phrase forces plate right edge to stop at nextStartX - 6.
+        let clipped = PlayheadOverlay.sungPlateRect(
+            lineStartX: 220,
+            lineEndX: 340,
+            nextStartX: 300,
+            gutter: 196,
+            boundsWidth: 600,
+            top: 8,
+            height: 22
+        )
+        XCTAssertEqual(clipped, CGRect(x: 220, y: 8, width: 74, height: 22))
+
+        // No next phrase still clamps cleanly to boundsWidth - 4.
+        let trailing = PlayheadOverlay.sungPlateRect(
+            lineStartX: 500,
+            lineEndX: 650,
+            nextStartX: nil,
+            gutter: 196,
+            boundsWidth: 600,
+            top: 8,
+            height: 22
+        )
+        XCTAssertEqual(trailing, CGRect(x: 500, y: 8, width: 96, height: 22))
+
+        // Collapsed/off-gutter span returns nil so nothing draws over the gutter or next chip.
+        let hidden = PlayheadOverlay.sungPlateRect(
+            lineStartX: 120,
+            lineEndX: 197,
+            nextStartX: 200,
+            gutter: 196,
+            boundsWidth: 600,
+            top: 8,
+            height: 22
+        )
+        XCTAssertNil(hidden)
+    }
 }

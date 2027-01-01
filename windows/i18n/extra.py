@@ -275,26 +275,26 @@ T: "dict[str, tuple[str, str, str]]" = {
     "지금 스템": ("Current stems", "今のステム", "当前分轨"),
     "되돌릴 스템": ("Stems to restore", "元に戻すステム", "要还原的分轨"),
     # The guides: what the Windows screen has where the Mac has stem lanes.
-    "아래에서 확대 파형·비교 줄·스펙트로그램을 다뤄요. 같은 자리 ‘정밀 닫기(⌘0)’를 누르면 작업은 유지한 채 곡 전체 화면으로 접혀요.": (
-        "Work with the zoomed waveform, the comparison lane and the spectrogram below. Click ‘Hide detail (⌘0)’ in the same spot to fold back while keeping all work.",
-        "下で拡大波形・比較レーン・スペクトログラムを扱えます。同じ場所の「詳細を閉じる (⌘0)」を押すと、作業を残したまま曲全体に戻ります。",
-        "在下方操作放大波形、对比轨和频谱图。点击同一位置的“收起详细 (⌘0)”即可在保留工作的情况下回到整首视图。",
+    "아래에서 확대 파형·비교 줄·스펙트로그램을 다뤄요. 왼쪽 레일의 ‘정밀(⌘0)’을 다시 누르면 작업은 유지한 채 곡 전체 화면으로 접혀요.": (
+        "Work with the zoomed waveform, comparison lane and spectrogram below. Click ‘Detail (⌘0)’ on the left rail again to fold back while keeping all work.",
+        "下で拡大波形・比較レーン・スペクトログラムを扱えます。左レールの「詳細 (⌘0)」をもう一度押すと、作業を残したまま曲全体に戻ります。",
+        "在下方操作放大波形、对比轨和频谱图。再点击左侧栏的“详细 (⌘0)”即可在保留工作的情况下回到整首视图。",
     ),
     "보컬과 악기를 나눠 두었어요": ("Vocals and instruments are split", "ボーカルと楽器を分けておきました", "人声和乐器已经分离"),
-    "나눈 스템은 마커의 ‘직접 수정’에서 음정을 고치거나 직접 다시 부를 때 쓰여요. ‘스템 분리’ 메뉴에서 다른 모델로 다시 나누거나 외부 스템을 가져올 수 있어요.": (
-        "The stems are used under a marker’s ‘Manual’, to correct a note or record your own vocals. In the ‘Split stems’ menu you can split again with another model or import external stems.",
-        "分けたステムは、マーカーの「手動で修正」で音程を直したり自分で歌い直したりするときに使います。「ステム分離」メニューから別のモデルで分け直したり、外部ステムを取り込んだりできます。",
-        "分好的分轨用于标记的“手动修复”，可校正音高或亲自重唱。在“分轨分离”菜单中可以换模型重新分离，或导入外部分轨。",
+    "나눈 스템은 마커의 ‘직접 수정’에서 음정을 고치거나 직접 다시 부를 때 쓰여요. 왼쪽 레일 ‘스템’ 메뉴에서 다른 모델로 다시 나누거나 외부 스템을 가져올 수 있어요.": (
+        "The stems are used under a marker’s ‘Manual’, to correct a note or record your own vocals. In the ‘Stems’ menu on the left rail you can split again with another model or import external stems.",
+        "分けたステムは、マーカーの「手動で修正」で音程を直したり自分で歌い直したりするときに使います。左レールの「ステム」メニューから別のモデルで分け直したり、外部ステムを取り込んだりできます。",
+        "分好的分轨用于标记的“手动修复”，可校正音高或亲自重唱。在左侧栏的“分轨”菜单中可以换模型重新分离，或导入外部分轨。",
     ),
     "처음 한 번만 모델을 받아 이 PC에서 나눠요": (
         "Downloads the model once, then splits on this PC",
         "最初に一度だけモデルを取得し、このPCで分離します",
         "仅首次下载模型，之后在这台电脑上分离",
     ),
-    "처음 분리할 때 AI 모델(약 13~480 MB)을 한 번 내려받고, 다음부터는 저장된 모델로 바로 나눠요. 진행 상황은 창 아래에 나오고, 끝나면 ‘스템 분리’ 옆에 어떤 스템인지 표시돼요.": (
-        "The first split downloads an AI model (about 13–480 MB) once; after that it splits with the saved model right away. Progress shows at the bottom of the window, and when it is done the kind of stems is shown next to ‘Split stems’.",
-        "最初の分離時にAIモデル（約13〜480 MB）を一度ダウンロードし、次回からは保存済みのモデルですぐに分離します。進み具合はウィンドウの下に表示され、完了すると「ステム分離」の横にどのステムかが表示されます。",
-        "首次分离时会下载一次 AI 模型（约 13–480 MB），之后直接使用已保存的模型分离。进度显示在窗口底部，完成后“分轨分离”旁会显示分轨类型。",
+    "처음 분리할 때 AI 모델(약 13~480 MB)을 한 번 내려받고, 다음부터는 저장된 모델로 바로 나눠요. 진행 상황은 창 아래에 나오고, 끝나면 왼쪽 레일 ‘스템’ 버튼에 개수가 표시돼요.": (
+        "The first split downloads an AI model (about 13–480 MB) once; after that it splits with the saved model right away. Progress shows at the bottom of the window, and when it is done the count appears on the ‘Stems’ button on the left rail.",
+        "最初の分離時にAIモデル（約13〜480 MB）を一度ダウンロードし、次回からは保存済みのモデルですぐに分離します。進み具合はウィンドウの下に表示され、完了すると左レールの「ステム」ボタンに件数が表示されます。",
+        "首次分离时会下载一次 AI 模型（约 13–480 MB），之后直接使用已保存的模型分离。进度显示在窗口底部，完成后左侧栏“分轨”按钮上会显示数量。",
     ),
     "가로로 끌면 시간 구간, 위아래로 네모 박스를 끌면 삐 소리·치찰음 같은 특정 주파수 대역만 콕 집어 마킹해요. 대역이 필요 없으면 위쪽 파형에서 끌어도 돼요.": (
         "Drag horizontally for a time range, or drag a box up and down to mark only a specific frequency band like a whistle or harsh sibilance. If you do not need a band, drag on the waveform above.",
@@ -399,11 +399,6 @@ T: "dict[str, tuple[str, str, str]]" = {
     # Retired from Mac Round 4 StageControlBar, StemsSection, and StemsQuickPopover while Windows WinUI still references them.
     "분리 옵션": ("Split options", "分離オプション", "分离选项"),
     "정밀 닫기": ("Hide detail", "詳細を閉じる", "收起详细"),
-    "‘정밀 보기(⌘0)’로 확대 파형·비교 줄·스펙트로그램을 열고, ‘정밀 닫기’를 눌러도 작업은 그대로 남으며 같은 버튼으로 언제든 되돌아와요. 옆 ‘스템 분리’로 보컬·악기를 나눠요.": (
-        "Open zoom, comparison lanes and spectrogram with 'Detail view (⌘0)'. Closing keeps all your work intact—click the same button anytime to bring it back. Use 'Split stems' beside it for vocals and instruments.",
-        "「詳細ビュー (⌘0)」で拡大波形・比較レーン・スペクトログラムを開けます。「詳細を閉じる」を押しても作業はそのまま残り、同じボタンでいつでも戻れます。隣の「ステム分離」でボーカルと楽器を分けられます。",
-        "用“详细视图 (⌘0)”展开放大波形、对比轨和频谱图。收起后所有操作都会保留，随时点同一个按钮即可恢复。旁的“分离分轨”用于拆分人声和乐器。",
-    ),
     "파일 가져오기…": ("Import files…", "ファイルを取り込む…", "导入文件…"),
     # Windows v0.2.0 UI parity: Windows-specific release notes, PC cache wording, and quick stems popover heading.
     "이 PC에서 나누기": ("Split on this PC", "このPCで分離", "在此电脑上分离"),

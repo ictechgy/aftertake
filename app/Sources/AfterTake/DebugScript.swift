@@ -270,6 +270,12 @@ enum DebugScript {
             let end = CGPoint(x: start.x + dx, y: start.y + dy)
             await drag(start, end, seconds: 0.35)
             log("dragid \(id) \(Int(start.x)),\(Int(start.y)) -> \(Int(end.x)),\(Int(end.y))")
+        case "helpsheet":
+            model.showHelpSheet = rest != "off"
+            log("helpsheet \(model.showHelpSheet)")
+        case "onboarding":
+            model.replayOnboarding()
+            log("onboarding")
         case "log":
             log(rest)
         case "quit":
@@ -515,6 +521,10 @@ enum DebugScript {
             "show_lyrics": model.showLyrics,
             "right_panel_width": Double(model.rightPanelWidth),
             "timeline_gutter_width": Double(model.timelineGutterWidth),
+            "overview_height": model.overviewHeightOverride.map(Double.init) ?? NSNull(),
+            "wave_height": model.waveHeightOverride.map(Double.init) ?? NSNull(),
+            "spectro_height": model.spectroHeightOverride.map(Double.init) ?? NSNull(),
+            "stem_row_height": model.stemRowHeightOverride.map(Double.init) ?? NSNull(),
             "has_custom_layout": model.hasCustomWorkbenchLayout,
             "checked": model.checkup != nil && !model.checkingUp,
             "findings": model.shownFindings.map { ["check": $0.check, "start": $0.start ?? -1, "fixable": AppModel.easyFixable($0)] as [String: Any] },
