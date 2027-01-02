@@ -478,6 +478,8 @@ enum LottieRenderer {
         "@sub": Theme.sub, "@faint": Theme.faint, "@wave": Theme.wave, "@waveNow": Theme.waveNow,
         "@waveFill": Theme.waveFill, "@waveEdge": Theme.waveEdge, "@markTone": Theme.markTone,
         "@markInk": Theme.markInk, "@dim": Theme.dim, "@hud": Theme.hud, "@hudInk": Theme.hudInk,
+        "@specLabel": Theme.specLabel, "@specBg": Theme.specBg,
+        "@specLow": Theme.specLow, "@specMid": Theme.specMid, "@specHot": Theme.specHot,
     ]
 
     private static let lightColors = palette(dark: false)

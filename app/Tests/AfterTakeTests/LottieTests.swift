@@ -266,6 +266,9 @@ final class LottieTests: XCTestCase {
             ("@markTone", 0xD45249, 0xFF7C72), ("@markInk", 0xFFFFFF, 0x17181C),
             ("@dim", 0x8A919E, 0x8A919E), ("@hud", 0x1C1C1E, 0x3A3A3C),
             ("@hudInk", 0xF4F5F8, 0xF4F5F8),
+            ("@specLabel", 0x4A3F66, 0xE9E4F5), ("@specBg", 0xF4F1FA, 0x1B1730),
+            ("@specLow", 0xC7B2E6, 0x48246B), ("@specMid", 0xC2609C, 0xB5446A),
+            ("@specHot", 0xE9A93A, 0xF7C56B),
         ]
         for (token, light, dark) in colors {
             for isDark in [false, true] {

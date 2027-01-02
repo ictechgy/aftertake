@@ -146,6 +146,11 @@ enum Theme {
     static let lyricNow = dyn(0x171A21, 0xF1F3F7)    // the word / line being sung
     /// A label over a spectrogram (frequencies): on its own plate, so it reads over any colour.
     static let specLabel = dyn(0x4A3F66, 0xE9E4F5)
+    /// Spectrogram ramp stops (`Spectrogram.defaultStops`) for miniature previews and guides: floor, low, mid, peak.
+    static let specBg = dyn(0xF4F1FA, 0x1B1730)
+    static let specLow = dyn(0xC7B2E6, 0x48246B)
+    static let specMid = dyn(0xC2609C, 0xB5446A)
+    static let specHot = dyn(0xE9A93A, 0xF7C56B)
 
     /// Red: record, clip, a critical warning (a stem fix that misses, a changed melody), something that deletes.
     static let accent = dyn(0xD45249, 0xFF6B60)

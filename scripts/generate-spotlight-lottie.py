@@ -31,8 +31,8 @@ Where things are (the app places the overlays by these numbers, so the check bel
                                   play at (32, 130), make a fix at (94, 130)
   guide-master         300 x 160  the whole song y 10...58; three faders x 12...170 and a stereo meter
                                   x 178...288, both y 66...150; done at (262, 112)
-  guide-spectrogram    300 x 164  a spectrogram x 12...288, y 10...154; drag (104, 40) -> (220, 62) around
-                                  the whistle in its upper band; marker at (162, 24)
+  guide-spectrogram    300 x 164  a spectrogram window x 10...290, y 10...154; drag (96, 40) -> (220, 66)
+                                  around the whistle in its upper band; tag at (118, 30.5)
 
 Colours: every fill and stroke carries AfterTake's light colour in `c` and the name of its Theme token in
 `nm` ("@waveNow", "@markTone", ...). The app reads the name and draws the light or the dark colour.
@@ -200,12 +200,13 @@ SPECS = {
     "guide-spectrogram": {
         "w": 300, "h": 164, "hero": 115, "tight": {},
         "anchors": [
-            ("spectrogram", "card", 115, "box", (12, 10, 288, 154)),
-            ("box", "box line", 115, "box", (104, 40, 220, 62)),
-            ("pointer", "pointer", 30, "box", (104, 40, None, None)),
-            ("pointer", "pointer", 80, "box", (220, 62, None, None)),
-            ("press ripple", "ripple", 36, "centre", (104, 40)),
-            ("marker", "pill", 115, "centre", (162, 24)),
+            ("spectrogram", "card", 115, "box", (10, 10, 290, 154)),
+            ("spectrogram", "spec well", 115, "box", (18, 18, 282, 146)),
+            ("box", "box line", 115, "box", (96, 40, 220, 66)),
+            ("pointer", "pointer", 30, "box", (96, 40, None, None)),
+            ("pointer", "pointer", 80, "box", (220, 66, None, None)),
+            ("press ripple", "ripple", 36, "centre", (96, 40)),
+            ("marker", "pill", 115, "centre", (118, 30.5)),
         ],
     },
     "guide-ai-connect": {
@@ -259,6 +260,9 @@ TOKENS = {
     "@waveFill": ("E9EFFD", "232B40"), "@waveEdge": ("A7BCE9", "405891"), "@markTone": ("D45249", "FF7C72"),
     "@markInk": ("FFFFFF", "17181C"), "@dim": ("8A919E", "8A919E"), "@hud": ("1C1C1E", "3A3A3C"),
     "@hudInk": ("F4F5F8", "F4F5F8"),
+    "@specLabel": ("4A3F66", "E9E4F5"), "@specBg": ("F4F1FA", "1B1730"),
+    "@specLow": ("C7B2E6", "48246B"), "@specMid": ("C2609C", "B5446A"),
+    "@specHot": ("E9A93A", "F7C56B"),
 }
 EDGE = "@canvas"                              # the edge colour under everything coloured
 ON_BADGE = {"@primaryInk", "@markInk"}        # glyphs drawn on a badge; they need no edge of their own
@@ -1417,79 +1421,156 @@ def scene_master():
 #     high above the voice. What sounds below it is left alone.
 
 def scene_spectrogram():
-    bx0, by0, bx1, by1 = 104.0, 40.0, 220.0, 62.0        # the box: across is time, down is pitch
+    bx0, by0, bx1, by1 = 96.0, 40.0, 220.0, 66.0         # the box: across is time, down is pitch
     arrive, press, drag0, drag1, release = 26, 30, 36, 78, 82
     out0, out1 = 152, 168
-    mid = (bx0 + bx1) / 2.0
 
-    # Three sung notes, each a fundamental with its harmonics above it, thinner and fainter as they rise.
-    notes = ((34.0, 96.0, 138.0, 13.0), (104.0, 178.0, 133.0, 12.0), (186.0, 270.0, 140.0, 14.0))
+    # Three musical phrases across the spectrogram width (x = 26..244).
+    phrases = ((26.0, 90.0), (98.0, 172.0), (180.0, 244.0))
 
-    def harmonics(token):
-        out = []
-        for h, (w, o) in enumerate(((5.0, 100), (4.0, 88), (3.0, 70), (2.0, 50))):
-            out.append(stroked("harmonic %d" % (h + 1), [
-                smooth_path([(a, y - h * d + 1.2), ((a + b) / 2.0, y - h * d - 0.6), (b, y - h * d - 1.2)])
-                for a, b, y, d in notes], token, w, o=o))
-        return out
+    def phrase_env(x):
+        for a, b in phrases:
+            if a <= x <= b:
+                u = (x - a) / (b - a)
+                return 0.62 + 0.38 * math.sin(math.pi * u)
+        return 0.22
 
-    whistle = smooth_path(wave_pts(110, 214, 51, (0.8, -0.8, 0.6, -1.0, 0.9, -0.6, 0.8, -0.9, 0.5)))
-    echo = smooth_path(wave_pts(120, 204, 46.5, (0.5, -0.6, 0.6, -0.5, 0.4, -0.6, 0.5)))
-    picture = layer("spectrogram", card([box_rc((12, 10, 288, 154), 10)], lane=92) + [
-        stroked("pitch lines", [sh([(22, y), (278, y)]) for y in (72, 104, 136)], "@edge", 1.0, o=62),
-        filled("pitch labels", [rc((22 + w / 2.0, y - 5), (w, 3), 1.5) for y, w in ((72, 9), (104, 12), (136, 7))],
-               "@faint"),
-        # Each note starts with a breath of noise above its harmonics. It stays under the whistle's band.
-        filled("breaths", [rc((a + dx, 92 - h / 2.0), (w, h), w / 2.0) for a, _, _, _ in notes
-                           for dx, w, h in ((3, 3.0, 26), (8, 2.5, 17), (12.5, 2.0, 10))], "@wave", o=30),
-    ] + harmonics("@wave") + [
-        filled("hiss", [box_rc((106, 44.5, 218, 57.5), 6.5)], "@markTone", o=10),
-        stroked("whistle echo", [echo], "@markTone", 1.0, o=38),
-        stroked("whistle", [whistle], "@markTone", 1.75),
+    # 28 ambient violet vertical spectral columns rising from the floor (y = 140).
+    col_count = 28
+    col_x0, col_x1, col_bottom = 26.0, 244.0, 140.0
+    col_step = (col_x1 - col_x0) / float(col_count)
+    col_vals = levels(col_count, 20261240, 0.35, 1.0)
+    ambient_cols = []
+    for k, v in enumerate(col_vals):
+        cx = col_x0 + col_step * (k + 0.5)
+        h = 10.0 + 38.0 * v * phrase_env(cx)
+        ambient_cols.append(rc((cx, col_bottom - h / 2.0), (5.4, h), 2.7))
+
+    # Upper-mid soft violet clouds and warm magenta-rose formant bands across the three phrases.
+    cloud_caps = [
+        rc(((a + b) / 2.0, y), ((b - a) * w_frac, h), h / 2.0)
+        for (a, b), y, w_frac, h in (
+            (phrases[0], 98.0, 0.86, 15.0),
+            (phrases[1], 93.0, 0.90, 16.0),
+            (phrases[2], 99.0, 0.88, 15.0),
+        )
+    ]
+    mid_caps = [
+        rc(((a + b) / 2.0, 126.0), (b - a - 2.0, 20.0), 7.0)
+        for a, b in phrases
+    ]
+    primary_contours = [
+        smooth_path(wave_pts(a + 4.0, b - 4.0, y, amps))
+        for (a, b), y, amps in (
+            (phrases[0], 107.0, (0.8, -0.9, 0.7, -1.1, 0.5)),
+            (phrases[1], 104.5, (-0.6, 1.0, -0.8, 0.9, -0.5)),
+            (phrases[2], 108.0, (0.7, -0.8, 1.0, -0.7, 0.6)),
+        )
+    ]
+    upper_contours = [
+        smooth_path(wave_pts(a + 8.0, b - 8.0, y, amps))
+        for (a, b), y, amps in (
+            (phrases[0], 94.0, (-0.5, 0.8, -0.6, 0.7)),
+            (phrases[1], 91.5, (0.6, -0.7, 0.8, -0.5)),
+            (phrases[2], 95.0, (-0.6, 0.7, -0.5, 0.6)),
+        )
+    ]
+
+    # Luminous golden-amber fundamental core and soft bloom across the bottom band.
+    hot_blooms = [
+        rc(((a + b) / 2.0, 129.5), (b - a - 3.0, 13.0), 6.5)
+        for a, b in phrases
+    ]
+    hot_cores = [
+        rc(((a + b) / 2.0, y), (b - a - pad, h), h / 2.0)
+        for (a, b), y, pad, h in (
+            (phrases[0], 130.0, 8.0, 6.4),
+            (phrases[1], 129.5, 6.0, 7.2),
+            (phrases[2], 130.2, 8.0, 6.2),
+        )
+    ]
+    peak_glints = [
+        rc((58.0, 105.5), (14.0, 3.2), 1.6),
+        rc((135.0, 103.5), (20.0, 3.6), 1.8),
+        rc((212.0, 106.5), (16.0, 3.2), 1.6),
+    ]
+
+    # Frequency plates along the right edge, matching the real spectrogram lane's 5 kHz / 1 kHz / 100 Hz labels.
+    freq_ys = (50.0, 88.0, 124.0)
+    freq_widths = (12.0, 10.0, 13.0)
+    whistle = smooth_path(wave_pts(108, 208, 53.0, (0.7, -0.7, 0.6, -0.8, 0.8, -0.6, 0.7, -0.7, 0.5)))
+    echo = smooth_path(wave_pts(118, 198, 47.0, (0.4, -0.5, 0.5, -0.4, 0.4, -0.5, 0.3)))
+
+    picture = layer("spectrogram", card([box_rc((10, 10, 290, 154), 11)], lane=94) + [
+        filled("spec well", [box_rc((18, 18, 282, 146), 7.5)], "@specBg", o=100),
+        stroked("spec edge", [box_rc((18, 18, 282, 146), 7.5)], "@specLow", 0.75, o=35),
+        stroked("pitch lines", [sh([(22, y), (248, y)]) for y in freq_ys], "@specLow", 0.75, o=22),
+        filled("ambient cols", ambient_cols, "@specLow", o=34),
+        filled("upper clouds", cloud_caps, "@specLow", o=26),
+        filled("mid bands", mid_caps, "@specMid", o=52),
+        stroked("harmonic primary", primary_contours, "@specMid", 4.2, o=48),
+        stroked("harmonic upper", upper_contours, "@specMid", 2.4, o=30),
+        filled("hot bloom", hot_blooms, "@specHot", o=28),
+        filled("hot core", hot_cores, "@specHot", o=84),
+        filled("peak glints", peak_glints, "@specHot", o=50),
+        filled("freq plates", [rc((265, y), (22, 9), 3) for y in freq_ys], "@lane", o=82),
+        stroked("freq plate edges", [rc((265, y), (22, 9), 3) for y in freq_ys], "@specLow", 0.75, o=28),
+        filled("freq labels", [rc((265, y), (w, 2.2), 1.1) for y, w in zip(freq_ys, freq_widths)],
+               "@specLabel", o=80),
+        filled("whistle bloom", [box_rc((102, 46, 214, 60), 7)], "@specHot", o=22),
+        filled("whistle glow", [box_rc((106, 48.5, 210, 57.5), 4.5)], "@specMid", o=38),
+        stroked("whistle echo", [echo], "@specMid", 1.0, o=42),
+        stroked("whistle", [whistle], "@specHot", 2.4, o=96),
     ], o=show(4, 12, out0, out1))
-    # Once the box is there, what lies under it in pitch is plainly still the song.
-    kept = layer("kept", harmonics("@waveNow"), o=show(release + 6, release + 22, out0, out1))
+
+    # Once the whistle is boxed, the warm song below subtly glows untouched.
+    kept = layer("kept", [filled("kept core", hot_cores, "@specHot", o=24)],
+                 o=show(release + 6, release + 20, out0, out1 - 2))
 
     def box_at(x, y):
         return ((bx0 + x) / 2.0, (by0 + y) / 2.0), (x - bx0, y - by0)
 
     (c0, s0), (c1, s1) = box_at(bx0 + 2, by0 + 2), box_at(bx1, by1)
-    shape = [rc(back((drag0, c0, "inout"), (drag1, c1)), back((drag0, s0, "inout"), (drag1, s1)), 4)]
-    box = layer("box", [filled("box tint", shape, "@markTone", o=18), stroked("box line", shape, "@markTone", 1.5)],
+    shape = [rc(back((drag0, c0, "inout"), (drag1, c1)), back((drag0, s0, "inout"), (drag1, s1)), 5)]
+    box = layer("box", [filled("box tint", shape, "@markTone", o=16), stroked("box line", shape, "@markTone", 1.5)],
                 o=show(press + 4, press + 10, out0, out1))
 
-    # On the pitch axis: a bracket as tall as the box, and faint lines from it to the box's top and bottom.
-    fall = back((drag0, (0, by0 + 2 - by1), "inout"), (drag1, (0, 0)))
-    bracket = layer("pitch bracket", [
-        stroked("guide top", [sh([(32, by0), (bx0 - 4, by0)])], "@markTone", 1.0, o=38, dash=(2, 3)),
-        stroked("guide bottom", [sh([(32, by1), (bx0 - 4, by1)])], "@markTone", 1.0, o=38, dash=(2, 3), p=fall),
-        stroked("span", [sh([(22, by0), (22, by1)])], "@markTone", 1.75,
-                trim=tm(e=back((drag0, 100 * 2 / (by1 - by0), "inout"), (drag1, 100)))),
-        stroked("tick top", [sh([(22, by0), (27.5, by0)])], "@markTone", 1.75),
-        stroked("tick bottom", [sh([(22, by1), (27.5, by1)])], "@markTone", 1.75, p=fall),
-    ], o=show(press + 4, press + 10, out0, out1))
+    corners = [(bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)]
+    handles = layer("handles", [
+        filled("handle fills", [el(pt, (4.4, 4.4)) for pt in corners], "@lane", o=100),
+        stroked("handle rings", [el(pt, (4.4, 4.4)) for pt in corners], "@markTone", 1.25, o=100),
+    ], o=show(release + 2, release + 10, out0, out1 - 2))
 
-    stem = layer("marker stem", [stroked("stem", [sh([(mid, by0 - 0.75), (mid, 33)])], "@markTone", 1.75,
-                                         trim=tm(e=back((release + 2, 0, "out"), (release + 10, 100))))],
-                 o=show(release + 2, release + 4, out0, out1))
+    # Right-side frequency axis indicator beside the frequency plates.
+    bracket = layer("pitch bracket", [
+        stroked("span", [sh([(251, by0), (251, by1)])], "@markTone", 2.5,
+                trim=tm(e=back((drag0, 100 * 2 / (by1 - by0), "inout"), (drag1, 100)))),
+    ], o=show(press + 4, press + 10, out0, out1))
+    guides = layer("pitch guides", [
+        stroked("guide top", [sh([(bx1 + 3, by0), (249, by0)])], "@markTone", 0.9, o=48, dash=(2, 3)),
+        stroked("guide bottom", [sh([(bx1 + 3, by1), (249, by1)])], "@markTone", 0.9, o=48, dash=(2, 3)),
+    ], o=show(release - 4, release + 6, out0, out1 - 2))
+
+    # Sleek coral frequency-band chip above the marquee's top-left corner.
     marker = layer("marker", [
-        filled("pill", [rc((mid, 24), (34, 18), 9)], "@markTone"),
-        filled("pill dot", [el((mid - 8, 24), (4.5, 4.5))], "@markInk"),
-        filled("pill bar", [rc((mid + 3.5, 24), (12, 3), 1.5)], "@markInk"),
-    ], p=(mid, 33), a=(mid, 33), s=popped(release + 6, out0, out1),
-       o=show(release + 6, release + 12, out0, out1 - 2))
+        filled("pill", [rc((118, 30.5), (44, 12.5), 6.25)], "@markTone"),
+        filled("pill left", [rc((108.5, 30.5), (10, 2.2), 1.1)], "@markInk"),
+        filled("pill dot", [el((116.5, 30.5), (2.2, 2.2))], "@markInk"),
+        filled("pill right", [rc((125.5, 30.5), (12, 2.2), 1.1)], "@markInk"),
+    ], p=(118, 30.5), a=(118, 30.5), s=popped(release + 4, out0, out1),
+       o=show(release + 4, release + 10, out0, out1 - 2))
 
     hand = pointer(
-        p=back((6, (72, 86), "out"), (arrive, (bx0, by0), "lin"), (drag0, (bx0, by0), "inout"),
-               (drag1, (bx1, by1), "lin"), (release + 6, (bx1, by1), "soft"), (release + 20, (236, 76))),
+        p=back((6, (68, 92), "out"), (arrive, (bx0, by0), "lin"), (drag0, (bx0, by0), "inout"),
+               (drag1, (bx1, by1), "lin"), (release + 6, (bx1, by1), "soft"), (release + 20, (234, 86))),
         s=Anim((press, (100, 100), "soft"), (press + 5, (84, 84), "lin"), (release, (84, 84), "out"),
                (release + 8, (100, 100))),
         o=show(6, 16, out0, out1))
 
     return comp("guide-spectrogram", [
-        picture, kept, bracket, box,
-        ripple("press ripple", (bx0, by0), press, "@markTone", d0=10, d1=30, last=20),
-        stem, marker, hand,
+        picture, kept, guides, bracket, box, handles,
+        ripple("press ripple", (bx0, by0), press, "@markTone", d0=8, d1=26, last=20),
+        marker, hand,
     ])
 
 
