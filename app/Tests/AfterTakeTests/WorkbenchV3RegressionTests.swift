@@ -122,6 +122,76 @@ final class WorkbenchV3RegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testSavedSpectrogramHeightKeepsATallDragOverAReload() throws {
+        let suite = "aftertake-workbench-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertNil(AppModel.savedSpectroHeight(in: defaults))
+        for (saved, loaded) in [(500.0, 500.0), (5000, 4096), (4096, 4096), (20, 90)] {
+            defaults.set(saved, forKey: "workbench.spectroHeight")
+            XCTAssertEqual(AppModel.savedSpectroHeight(in: defaults), CGFloat(loaded), "saved \(saved)")
+        }
+        for broken in [-1, -500, Double.nan, .infinity, -.infinity] {
+            defaults.set(broken, forKey: "workbench.spectroHeight")
+            XCTAssertNil(AppModel.savedSpectroHeight(in: defaults), "saved \(broken)")
+        }
+        // The window still has the last word on what was loaded.
+        let low = TimelineLayout(bounds: CGRect(x: 0, y: 0, width: 1200, height: 500), showSpectrum: true, spectroOverride: 4096)
+        XCTAssertEqual(low.spectro.height, low.spectroDragMaxBound)
+    }
+
+    @MainActor
+    func testWaveDividerAndTourRectWithTakesOpen() {
+        let model = AppModel()
+        model.showDetailStage = true
+        let view = TimelineContentView(model: model)
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        view.frame = bounds
+        var L = TimelineLayout(bounds: bounds, showSpectrum: true, stemCount: 2, takeCount: 2)
+        func hit(_ y: CGFloat, x: CGFloat = 40) -> TimelineContentView.AxisResizeKind? {
+            view.hitResizeAxis(CGPoint(x: x, y: y), L)?.kind
+        }
+
+        // At rest the fixed versions' header starts right at the waveform's bottom edge.
+        XCTAssertEqual(L.takeHeaderRect.minY, L.wave.maxY)
+        for y in [L.wave.maxY - 4, L.wave.maxY - 2, L.wave.maxY, L.wave.maxY + 2] { XCTAssertEqual(hit(y), .wave, "y \(y)") }
+        XCTAssertNil(hit(L.wave.maxY, x: view.detailGutter + 40))
+        for y in [L.wave.maxY + 3, L.takeHeaderRect.midY, L.takeHeaderRect.maxY - 1] { XCTAssertNil(hit(y), "header y \(y)") }
+        XCTAssertEqual(L.visibleWaveRect, CGRect(x: L.gutter, y: L.wave.minY, width: 1000 - L.gutter, height: L.wave.height))
+
+        // Scrolled a little: the waveform is cut off by the pinned lanes, its divider still moves with it.
+        L.scrollY = 30
+        XCTAssertEqual(L.clampedScrollY, 30)
+        XCTAssertEqual(hit(L.wave.maxY), .wave)
+        XCTAssertGreaterThanOrEqual(L.visibleWaveRect.minY, L.pinnedHeight)
+        XCTAssertEqual(L.visibleWaveRect.maxY, L.takeHeaderRect.minY)
+
+        // Stuck under the pinned lanes, the header covers what scrolls by: nothing is taken through its body.
+        L = TimelineLayout(bounds: CGRect(x: 0, y: 0, width: 1000, height: 420), showSpectrum: true, stemCount: 12, takeCount: 2)
+        view.frame = L.bounds
+        var stuck = 0
+        for scroll in stride(from: CGFloat(0), through: L.maxScrollY, by: 3) {
+            L.scrollY = scroll
+            let header = L.takeHeaderRect
+            if L.isTakeHeaderStuck {
+                stuck += 1
+                XCTAssertEqual(L.visibleWaveRect, .zero)
+            }
+            for y in stride(from: max(L.pinnedHeight, header.minY) + 2.5, to: header.maxY, by: 1) where y <= 420 {
+                XCTAssertNil(hit(y), "scroll \(scroll), y \(y)")
+            }
+        }
+        XCTAssertGreaterThan(stuck, 50)
+        // The spectrogram's edge as it goes under the header: its upper half is the header's, its lower half a handle.
+        L.scrollY = 0
+        L.scrollY = L.spectro.maxY - L.pinnedHeight - TimelineLayout.takeHeader
+        XCTAssertEqual(L.takeHeaderRect.maxY, L.spectro.maxY, accuracy: 0.001)
+        XCTAssertNil(hit(L.spectro.maxY - 2))
+        XCTAssertEqual(hit(L.spectro.maxY + 2), .spectro)
+        XCTAssertEqual(hit(L.stemRect(0).maxY), .stemRow)
+    }
+
+    @MainActor
     func testSpotlightRailAnchorsPlaceCardBesideRail() {
         let size = CGSize(width: 1280, height: 800)
         let railDetail = CGRect(x: 6, y: 66, width: 52, height: 48)

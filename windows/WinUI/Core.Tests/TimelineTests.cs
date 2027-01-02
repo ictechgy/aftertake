@@ -26,6 +26,7 @@ internal static partial class Program
         SungLines();
         LaneWaveforms();
         AxisOverrides();
+        LaneDividers();
         LaneFilesThatAreWrong();
         ContractFixtures();
     }
@@ -332,6 +333,38 @@ internal static partial class Program
         var folded = new TimelineLayout(960, 540) { ShowSpectrum = false, StemsFolded = true, NotesFolded = true };
         Check(folded.StemsFoldLane.Height == TimelineLayout.GroupHeader && folded.NotesFoldLane.Height == TimelineLayout.GroupHeader,
             "folded stem and note lanes keep group header height");
+    }
+
+    private static void LaneDividers()
+    {
+        var open = new TimelineLayout(1000, 700) { ShowSpectrum = true, StemCount = 2, TakeCount = 2 };
+        AxisResizeKind? Hit(TimelineLayout at, double y) => at.HitLaneDivider(y)?.Kind;
+        double edge = open.Wave.Bottom;
+        Check(open.TakeHeaderRect.Y == edge && new[] { edge - 4, edge - 2, edge, edge + 2 }.All(y => Hit(open, y) == AxisResizeKind.Wave),
+            "with fixes open the waveform's divider is at the top edge of their header");
+        Check(new[] { edge + 3, open.TakeHeaderRect.Middle, open.TakeHeaderRect.Bottom - 1 }.All(y => Hit(open, y) is null), "and the header's body is no divider");
+        var nudged = open with { ScrollY = 30 };
+        Check(nudged.ClampedScrollY == 30 && Hit(nudged, nudged.Wave.Bottom) == AxisResizeKind.Wave && Hit(nudged, edge) is null, "the divider scrolls with the waveform");
+
+        var low = new TimelineLayout(1000, 420) { ShowSpectrum = true, StemCount = 12, TakeCount = 2 };
+        int stuck = 0;
+        bool covered = true;
+        for (double scroll = 0; scroll <= low.MaxScrollY; scroll += 3)
+        {
+            var at = low with { ScrollY = scroll };
+            if (at.IsTakeHeaderStuck) stuck++;
+            for (double y = Math.Max(at.PinnedHeight, at.TakeHeaderRect.Y) + 2.5; y < at.TakeHeaderRect.Bottom; y++) covered &= Hit(at, y) is null;
+        }
+        Check(stuck > 50 && covered, "nothing that scrolls under the stuck header is taken through it");
+        var under = low with { ScrollY = low.Spectro.Bottom - low.PinnedHeight - TimelineLayout.TakeHeader };
+        Check(Near(under.TakeHeaderRect.Bottom, under.Spectro.Bottom) && Hit(under, under.Spectro.Bottom - 2) is null && Hit(under, under.Spectro.Bottom + 2) == AxisResizeKind.Spectro,
+            "the spectrogram's divider is taken only below the header");
+        Check(under.HitLaneDivider(under.StemRect(0).Bottom) == (AxisResizeKind.StemRow, 1) && under.HitLaneDivider(under.StemRect(1).Bottom) == (AxisResizeKind.StemRow, 2),
+            "a stem row's divider says how many rows share the drag");
+
+        var plain = new TimelineLayout(1000, 700) { ShowSpectrum = true };
+        Check(Hit(plain, plain.Wave.Bottom) == AxisResizeKind.Wave && Hit(plain, plain.Wave.Bottom + 4) == AxisResizeKind.Wave && Hit(plain, plain.Spectro.Bottom) == AxisResizeKind.Spectro
+            && Hit(plain, plain.PinnedHeight - 1) is null && Hit(plain, 701) is null && Hit(plain with { DetailOpen = false }, 300) is null, "without fixes the dividers are as they were");
     }
 
     private static void LaneFilesThatAreWrong()

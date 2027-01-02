@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import shutil
 import socket
 import subprocess
@@ -122,6 +123,8 @@ def resolve_device(torch, requested: str) -> str:
         return bool(hasattr(torch.backends, "mps") and torch.backends.mps.is_available())
 
     if requested == "auto":
+        if os.environ.get("AFTERTAKE_RUNNER_DEVICE", "").strip().lower() == "cpu":
+            return "cpu"
         return "cuda" if torch.cuda.is_available() else "mps" if mps_ok() else "cpu"
     if requested == "cuda" and not torch.cuda.is_available():
         raise WrapperError("CUDA is not available on this computer")
@@ -142,10 +145,18 @@ def _read_wav(torch, sf, path: Path, channels: int, sample_rate: int):
         return None                                     # a format libsndfile does not know (M4A)
 
 
+def _find_ffmpeg() -> str | None:
+    """The ffmpeg AfterTake names (its file name may carry a version), else one on PATH."""
+    named = os.environ.get("AFTERTAKE_FFMPEG")
+    if named and Path(named).is_file() and os.access(named, os.X_OK):
+        return named
+    return shutil.which("ffmpeg")
+
+
 def _read_ffmpeg(torch, path: Path, channels: int, sample_rate: int):
     import numpy as np
 
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = _find_ffmpeg()
     if not ffmpeg:
         raise WrapperError("ffmpeg was not found, and this file needs it to be decoded")
     done = subprocess.run(
@@ -158,6 +169,8 @@ def _read_ffmpeg(torch, path: Path, channels: int, sample_rate: int):
         raise WrapperError(f"ffmpeg could not decode the input: {lines[-1] if lines else done.returncode}")
     if not done.stdout:
         raise WrapperError("the input has no audio")
+    if len(done.stdout) % (4 * channels):
+        raise WrapperError("ffmpeg's output was cut off in the middle of a frame")
     return torch.from_numpy(np.frombuffer(done.stdout, np.float32).reshape(-1, channels).T.copy())
 
 

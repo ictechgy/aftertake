@@ -495,7 +495,9 @@ struct ContentView: View {
             }
         }
         .onChange(of: model.selectedMarkID) { _, id in
-            guard canTriggerContextualGuide, id != nil, model.activePanePage == nil, !guideSeenMarkerDetail else { return }
+            guard canTriggerContextualGuide, id != nil, model.activePanePage == nil, !guideSeenMarkerDetail,
+                  let mark = model.selectedMark,
+                  SpotlightLayout.shouldTriggerMarkerDetailGuide(entryMode: MarkDetail.entryMode(model, mark)) else { return }
             withAnimation(.easeOut(duration: 0.2)) { activeGuide = .markerDetail }
         }
         .onChange(of: model.spectrumShown) { _, shown in

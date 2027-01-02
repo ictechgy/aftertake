@@ -862,7 +862,8 @@ _OS_ONLY_ATTRS = {
 }
 _OS_ONLY_MODULES = {"fcntl", "msvcrt", "winreg", "_winapi"}
 # A file that is installed alone into a runner's own environment cannot import `_os`: the one call it may make
-# itself, each with its Windows side written out (test_the_standalone_wrapper_...).
+# itself, each with its Windows side written out (test_the_standalone_wrapper_...). By its path under SRC: another
+# file of the same name in a subfolder is not let through.
 _STANDALONE = {"_stem_fission_wrapper.py": {"subprocess.run"}}
 
 
@@ -898,6 +899,19 @@ def _platform_code(source: str) -> list[str]:
     return found
 
 
+def _platform_code_under(root: Path) -> dict[str, list[str]]:
+    found = {}
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        if rel == "_os.py":
+            continue
+        allowed = _STANDALONE.get(rel, set())
+        hits = [h for h in _platform_code(path.read_text(encoding="utf-8")) if h.split(": ", 1)[1] not in allowed]
+        if hits:
+            found[rel] = hits
+    return found
+
+
 def test_the_checker_sees_what_it_is_for():
     bad = '''
 import fcntl
@@ -918,22 +932,26 @@ def test_platform_code_lives_only_in_os_py():
     """A lock, a process probe, a helper program, a rename onto a live file, a cache path, a system tool's
     path: each has a Windows side, written once in `_os.py`. Anything here is a line that works on a Mac and
     breaks (or does something else) on Windows; call the `_os` function instead."""
-    found = {}
-    for path in sorted(SRC.rglob("*.py")):
-        if path.name == "_os.py":
-            continue
-        allowed = _STANDALONE.get(path.name, set())
-        hits = [h for h in _platform_code(path.read_text(encoding="utf-8")) if h.split(": ", 1)[1] not in allowed]
-        if hits:
-            found[path.name] = hits
-    assert found == {}
+    assert _platform_code_under(SRC) == {}
+
+
+def test_only_the_standalone_wrapper_itself_is_let_through(tmp_path):
+    """A nested file of the same name is checked like any other, and the wrapper only gets its one call."""
+    wrapper = tmp_path / "_stem_fission_wrapper.py"
+    nested = tmp_path / "sub" / wrapper.name
+    nested.parent.mkdir()
+    for path in (wrapper, nested):
+        path.write_text("import subprocess\nsubprocess.run(['x'])\n", encoding="utf-8", newline="\n")
+    assert _platform_code_under(tmp_path) == {"sub/_stem_fission_wrapper.py": ["2: subprocess.run"]}
+    wrapper.write_text("import os\nos.replace('a', 'b')\n", encoding="utf-8", newline="\n")
+    assert _platform_code_under(tmp_path)["_stem_fission_wrapper.py"] == ["2: os.replace"]
 
 
 def test_the_standalone_wrapper_is_standalone_and_opens_no_console_window():
     """What `_STANDALONE` lets through: one ffmpeg call, by a file that really has no engine to call, which asks
     Windows for no console window as `_os.run` does."""
-    for name, allowed in _STANDALONE.items():
-        tree = ast.parse((SRC / name).read_text(encoding="utf-8"))
+    for rel, allowed in _STANDALONE.items():
+        tree = ast.parse((SRC / rel).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 assert node.level == 0 and not (node.module or "").startswith("aftertake_engine")

@@ -6,6 +6,7 @@ import base64
 import csv
 import hashlib
 import io
+import os
 import shutil
 import socket
 import subprocess
@@ -107,6 +108,13 @@ class FakeSoundFile:
     def read(self, path, always_2d, dtype):
         with np.load(path, allow_pickle=False) as doc:
             return doc["x"], int(doc["sr"])
+
+
+@pytest.fixture(autouse=True)
+def no_overrides(monkeypatch):
+    """What the developer's own shell sets does not decide a test."""
+    for name in ("AFTERTAKE_FFMPEG", "AFTERTAKE_RUNNER_DEVICE"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def _song(channels=2, seconds=0.25):
@@ -267,6 +275,17 @@ def test_auto_takes_cuda_then_mps_then_cpu(cuda, mps, expected):
     assert W.resolve_device(fake_torch(cuda, mps), "cpu") == "cpu"
 
 
+def test_the_environment_can_keep_auto_on_the_cpu(monkeypatch):
+    torch = fake_torch(cuda=True, mps=True)
+    for value in ("cpu", " CPU "):
+        monkeypatch.setenv("AFTERTAKE_RUNNER_DEVICE", value)
+        assert W.resolve_device(torch, "auto") == "cpu"
+        assert W.resolve_device(torch, "cuda") == "cuda" and W.resolve_device(torch, "mps") == "mps"
+    for value in ("", "cuda", "gpu"):
+        monkeypatch.setenv("AFTERTAKE_RUNNER_DEVICE", value)
+        assert W.resolve_device(torch, "auto") == "cuda"
+
+
 def test_a_named_device_that_is_not_there_is_an_error():
     with pytest.raises(W.WrapperError, match="CUDA"):
         W.resolve_device(fake_torch(mps=True), "cuda")
@@ -316,6 +335,52 @@ def test_a_real_compressed_file_decodes_as_the_engine_decodes_it(tmp_path, fakes
     got = W.load_audio(fakes.torch, fakes.sf, src, 2, SR)                   # libsndfile does not know it
     assert np.array_equal(got.a, decode(src, SR, 2).T)
     assert got.a.shape[1] >= len(_song())
+
+
+def test_the_ffmpeg_aftertake_names_is_used_whatever_its_file_is_called(tmp_path, fakes, monkeypatch):
+    """imageio-ffmpeg's binary carries its version in its name: a PATH lookup for `ffmpeg` never finds it."""
+    named = tmp_path / "tools" / f"ffmpeg-macos-aarch64-v9.0{'.exe' if os.name == 'nt' else ''}"
+    named.parent.mkdir()
+    shutil.copy2(shutil.which(ffmpeg()) or ffmpeg(), named)
+    wav, src = tmp_path / "s.wav", tmp_path / "s.flac"
+    encode(_song(), wav, SR)
+    subprocess.run([str(named), "-v", "error", "-i", str(wav), str(src)], check=True)
+    want = decode(src, SR, 2).T
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(W.WrapperError, match="ffmpeg was not found"):
+        W.load_audio(fakes.torch, fakes.sf, src, 2, SR)
+    monkeypatch.setenv("AFTERTAKE_FFMPEG", str(named))
+    assert np.array_equal(W.load_audio(fakes.torch, fakes.sf, src, 2, SR).a, want)
+    link = tmp_path / "ffmpeg-link"
+    symlink(link, named)                                                    # as Homebrew's is
+    monkeypatch.setenv("AFTERTAKE_FFMPEG", str(link))
+    assert W._find_ffmpeg() == str(link)
+
+
+def test_an_ffmpeg_named_wrongly_falls_back_to_the_one_on_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: "/opt/ffmpeg")
+    for value in ("", str(tmp_path / "gone"), str(tmp_path)):
+        monkeypatch.setenv("AFTERTAKE_FFMPEG", value)
+        assert W._find_ffmpeg() == "/opt/ffmpeg"
+    if os.name != "nt":                                                     # Windows has no executable bit
+        plain = tmp_path / "ffmpeg"
+        plain.write_bytes(b"x")
+        plain.chmod(0o644)
+        monkeypatch.setenv("AFTERTAKE_FFMPEG", str(plain))
+        assert W._find_ffmpeg() == "/opt/ffmpeg"
+
+
+@pytest.mark.parametrize("channels, size", [(1, 3), (2, 3), (2, 4), (2, 6), (2, 8 * 100 + 4)])
+def test_output_cut_off_inside_a_frame_is_refused(small_pins, tmp_path, fakes, monkeypatch, capsys, channels, size):
+    monkeypatch.setattr(shutil, "which", lambda name: "/opt/ffmpeg")
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *a, **k: SimpleNamespace(returncode=0, stdout=b"\x01" * size, stderr=b""))
+    src = tmp_path / "s.mp3"
+    src.write_bytes(b"compressed")
+    argv, out = _argv(tmp_path, small_pins, src, channels=channels)
+    assert W.main(argv) == 1
+    assert "cut off" in capsys.readouterr().err
+    assert fakes.calls.load is None and list(out.iterdir()) == []
 
 
 def test_ffmpeg_missing_or_failing_is_one_clear_line(tmp_path, fakes, monkeypatch):

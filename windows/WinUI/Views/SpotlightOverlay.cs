@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using AfterTake.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -36,7 +37,10 @@ public sealed partial class MainWindow
     {
         bool spectrum = _detailStage && _state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true;
         bool stems = _state?["folds"]?["has_stems"]?.GetValue<bool>() == true;
-        if (_selectedMark != null && _selectedMark != _previousMark) Guide(ContextualGuide.MarkerDetail);
+        if (_selectedMark != null && _selectedMark != _previousMark)
+        {
+            if (OnboardingLogic.CanShowMarkerDetailGuide(HasMarkerAskAnchors, IsSelectedMarkComparable())) Guide(ContextualGuide.MarkerDetail);
+        }
         else if (_previousDetail != null && _previousDetail != _detailStage)
             Guide(_detailStage ? ContextualGuide.DetailOpened : ContextualGuide.DetailClosed);
         else if (_previousSpectrum == false && spectrum) Guide(ContextualGuide.Spectrogram);
@@ -45,6 +49,16 @@ public sealed partial class MainWindow
         _previousMark = _selectedMark;
         _previousDetail = _detailStage;
         _previousSpectrum = spectrum;
+    }
+
+    private bool HasMarkerAskAnchors => _markerAiCard != null || _markerQuickFixSection != null;
+
+    /// <summary>As <see cref="ShouldHideDecisionBar"/> has it: a fix, shown or put away, or a choice made.</summary>
+    private bool IsSelectedMarkComparable()
+    {
+        int shown = Fixes().Count(), shelved = (_state?["open_mark"]?["archived"] as JsonArray)?.Count ?? 0;
+        string? chosen = Marks().FirstOrDefault(m => m["id"]?.GetValue<string>() == _selectedMark)?["chosen"]?.GetValue<string>();
+        return shown > 0 || shelved > 0 || chosen != null;
     }
 
     private void StartTour(bool library, bool replay = false)
@@ -58,7 +72,7 @@ public sealed partial class MainWindow
     {
         int steps = guide switch
         {
-            ContextualGuide.MarkerDetail => (_markerAiCard != null || _markerQuickFixSection != null) ? 2 : 1,
+            ContextualGuide.MarkerDetail => HasMarkerAskAnchors ? 2 : 1,
             ContextualGuide.MasterTab => 2,
             _ => 1,
         };

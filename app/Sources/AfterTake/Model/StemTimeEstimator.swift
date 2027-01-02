@@ -293,6 +293,7 @@ enum StemTimeEstimator {
         runnerArgs: [String] = [],
         isManagedRunner: Bool = true,
         cacheRoot: URL = modelCacheRoot(),
+        environment: [String: String] = ProcessInfo.processInfo.environment,
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     ) -> StemTimeEstimate {
         let usesRef = (songDuration == nil || (songDuration ?? 0) <= 0)
@@ -310,8 +311,13 @@ enum StemTimeEstimator {
                 ? (deformerOverrides.device == nil || deformerOverrides.device == "mps")
                 : (deformerOverrides.device == "mps")
         )
-        // the Stem Fission wrapper picks the GPU by itself (`--device auto`), registered by AfterTake or by hand
-        let stemFissionUsesMPS = isAppleSilicon && ["auto", "mps"].contains(deformerOverrides.device ?? "auto")
+        // the Stem Fission wrapper picks the GPU by itself (`--device auto`), registered by AfterTake or by hand,
+        // unless AFTERTAKE_RUNNER_DEVICE=cpu keeps it off
+        let stemFissionDevice = deformerOverrides.device ?? "auto"
+        let autoMeansCPU = environment["AFTERTAKE_RUNNER_DEVICE"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "cpu"
+        let stemFissionUsesMPS = isAppleSilicon
+            && (stemFissionDevice == "mps" || (stemFissionDevice == "auto" && !autoMeansCPU))
 
         let (lowRate, highRate, lowFixed, highFixed, appliesQuality): (Double, Double, Double, Double, Bool) = {
             switch target {

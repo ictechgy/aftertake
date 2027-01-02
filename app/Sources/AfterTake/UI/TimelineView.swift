@@ -328,11 +328,13 @@ struct TimelineLayout {
         return (clipped.isNull || clipped.height < 20) ? .zero : clipped
     }
 
-    /// The original's zoomed-in waveform without the lane's name, where the tour shows a drag.
+    /// The original's zoomed-in waveform without the lane's name, where the tour shows a drag. It lies above the
+    /// fixed versions' header, so it is cut off there and not under it as the lanes below are.
     var visibleWaveRect: CGRect {
         guard detailOpen else { return .zero }
+        let bottom = takeCount > 0 ? takeHeaderRect.minY : bounds.height
         let clipped = CGRect(x: gutter, y: wave.minY, width: max(0, wave.width - gutter), height: wave.height)
-            .intersection(visibleDetailViewport)
+            .intersection(CGRect(x: 0, y: pinnedHeight, width: bounds.width, height: max(0, bottom - pinnedHeight)))
         return (clipped.isNull || clipped.height < 20) ? .zero : clipped
     }
 
@@ -3356,11 +3358,15 @@ final class TimelineContentView: NSView {
         // Keep the gutter handle strictly on the header side so 0:00 marker trimming & seeking stay untouched.
         if p.x < detailGutter, detailGutter - p.x <= 6.0, trackButtonHit(p) == nil { return (.gutter, 1) }
         // Restrict lane-height resize handles to the gutter column so waveform/stem/spectrogram gestures never collide.
-        let topGuard = L.takeCount > 0 ? max(L.pinnedHeight, L.takeHeaderRect.maxY) : L.pinnedHeight
-        guard p.x < detailGutter, p.y >= topGuard, p.y <= bounds.height, trackButtonHit(p) == nil else { return nil }
-        if L.wave.height > 0, L.wave.maxY >= topGuard, L.wave.maxY <= bounds.height, abs(p.y - L.wave.maxY) <= 4.5 {
+        guard p.x < detailGutter, p.y >= L.pinnedHeight, p.y <= bounds.height, trackButtonHit(p) == nil else { return nil }
+        // The waveform ends where the fixed versions' header begins: its divider is taken before that header covers
+        // the lanes scrolled under it, and only at the header's top edge.
+        if L.wave.height > 0, L.wave.maxY >= L.pinnedHeight, L.wave.maxY <= bounds.height, abs(p.y - L.wave.maxY) <= 4.5,
+           L.takeCount == 0 || (L.wave.maxY >= L.takeHeaderRect.minY - 0.5 && p.y <= L.takeHeaderRect.minY + 2.0) {
             return (.wave, 1)
         }
+        let topGuard = L.takeCount > 0 ? max(L.pinnedHeight, L.takeHeaderRect.maxY) : L.pinnedHeight
+        guard p.y >= topGuard else { return nil }
         if L.spectro.height > 0, L.spectro.maxY >= topGuard, L.spectro.maxY <= bounds.height, abs(p.y - L.spectro.maxY) <= 4.5 {
             return (.spectro, 1)
         }

@@ -67,6 +67,10 @@ public sealed class OnboardingLogic(AppPreferences preferences, bool suppressed)
     private static string Key(ContextualGuide guide) =>
         guide is ContextualGuide.DetailClosed or ContextualGuide.DetailOpened ? "DetailToggle" : guide.ToString();
 
+    /// <summary>Whether the open marker shows what its guide explains: the request card or the sound buttons, or fixes
+    /// to choose from. One that only waits on AI does not, and the guide is left for a later marker.</summary>
+    public static bool CanShowMarkerDetailGuide(bool hasAskAnchors, bool isComparable) => hasAskAnchors || isComparable;
+
     /// <summary>A guide to what the user just opened. The song tour comes first: until it has been seen, a guide
     /// would only take its place.</summary>
     public bool Trigger(ContextualGuide guide, int stepCount = 1)

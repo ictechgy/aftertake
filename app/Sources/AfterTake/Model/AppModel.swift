@@ -962,12 +962,20 @@ final class AppModel: ObservableObject {
 
     // MARK: resizable workbench layout axes (Hybrid v3, 2027-01-01)
 
-    static func savedAxisValue(_ key: String, min lo: CGFloat, max hi: CGFloat) -> CGFloat? {
-        guard !debugRun, !underTest,
-              UserDefaults.standard.object(forKey: key) != nil else { return nil }
-        let v = CGFloat(UserDefaults.standard.double(forKey: key))
-        guard v.isFinite else { return nil }
+    /// `store` is for tests: without it a test or debug run reads nothing the user saved.
+    static func savedAxisValue(_ key: String, min lo: CGFloat, max hi: CGFloat, in store: UserDefaults? = nil) -> CGFloat? {
+        guard store != nil || (!debugRun && !underTest) else { return nil }
+        let defaults = store ?? .standard
+        guard defaults.object(forKey: key) != nil else { return nil }
+        let v = CGFloat(defaults.double(forKey: key))
+        guard v.isFinite, v >= 0 else { return nil }
         return min(hi, max(lo, v))
+    }
+
+    /// A tall window lets the spectrogram be dragged past `spectroDragMax`, so what was saved is only held to a sane
+    /// ceiling here (the same as the Windows app's); `TimelineLayout` fits it to the window.
+    static func savedSpectroHeight(in store: UserDefaults? = nil) -> CGFloat? {
+        savedAxisValue("workbench.spectroHeight", min: TimelineLayout.spectroDragMin, max: 4096, in: store)
     }
 
     private static func storeAxisValue(_ value: CGFloat?, key: String) {
@@ -1021,9 +1029,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    @Published var spectroHeightOverride: CGFloat? = AppModel.savedAxisValue(
-        "workbench.spectroHeight", min: TimelineLayout.spectroDragMin, max: TimelineLayout.spectroDragMax
-    ) {
+    @Published var spectroHeightOverride: CGFloat? = AppModel.savedSpectroHeight() {
         didSet {
             guard spectroHeightOverride != oldValue else { return }
             Self.storeAxisValue(spectroHeightOverride, key: "workbench.spectroHeight")

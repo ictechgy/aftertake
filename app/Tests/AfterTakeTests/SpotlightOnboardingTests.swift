@@ -47,6 +47,16 @@ final class SpotlightOnboardingTests: XCTestCase {
         }
     }
 
+    /// A marker that only waits on AI, opens to 직접 수정 or needs Suno has none of what the guide points at.
+    func testMarkerGuideWaitsForAMarkerToAskAboutOrCompare() {
+        for mode in [MarkDetail.MarkEntryMode.working, .directEdit, .outside(.lyrics), .outside(.melody)] {
+            XCTAssertFalse(SpotlightLayout.shouldTriggerMarkerDetailGuide(entryMode: mode), "\(mode)")
+        }
+        for mode in [MarkDetail.MarkEntryMode.ask, .compare] {
+            XCTAssertTrue(SpotlightLayout.shouldTriggerMarkerDetailGuide(entryMode: mode), "\(mode)")
+        }
+    }
+
     func testCaptionsClearEveryCutoutAndGestureWithAndWithoutAnchors() {
         for size in windows {
             let window = CGRect(origin: .zero, size: size)

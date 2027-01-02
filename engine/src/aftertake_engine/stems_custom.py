@@ -1044,7 +1044,10 @@ def run_custom_stem_runner(
         # sit next to a runner (Homebrew's GPL one in /opt/homebrew/bin) never decodes or writes the stems
         prepend_dirs: list[str] = []
         try:
-            prepend_dirs.append(str(Path(ffmpeg()).absolute().parent))
+            ffmpeg_exe = Path(ffmpeg()).absolute()
+            prepend_dirs.append(str(ffmpeg_exe.parent))
+            # by its path too: imageio-ffmpeg's is named `ffmpeg-macos-aarch64-v7.1`, which no PATH lookup finds
+            env["AFTERTAKE_FFMPEG"] = str(ffmpeg_exe)
         except Exception:
             pass
         prepend_dirs.append(str(exe.parent))

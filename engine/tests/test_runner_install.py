@@ -3612,6 +3612,40 @@ def test_stem_fission_keeps_a_checkpoint_an_installed_sibling_also_needs(
     assert not weights.exists()
 
 
+@pytest.mark.parametrize("sibling", ["dangling link", "unreadable"])
+def test_stem_fission_uninstall_survives_a_sibling_receipt_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling: str
+) -> None:
+    """The sibling may still need what the two share, and its receipt is met after this runner's own registration
+    and receipt are gone: it is kept for, never followed, and never stops the uninstall half-way."""
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_stem_fission(tmp_path, monkeypatch)
+    specs = installer._RUNNERS_BY_ID
+    shared = ("shared.pt", *specs[SF_SMALL]["checkpoints"][0][1:])
+    own = specs[SF_SMALL]["checkpoints"]
+    installer.install_managed_runner(SF_SMALL, accept_terms=True)
+    weights = runner_root / "checkpoints" / "stem-fission"
+    (weights / shared[0]).write_bytes(b"shared")
+    both = {**specs, SF_SMALL: {**specs[SF_SMALL], "checkpoints": (*own, shared)},
+            SF_LARGE: {**specs[SF_LARGE], "checkpoints": (*specs[SF_LARGE]["checkpoints"], shared)}}
+    monkeypatch.setattr(installer, "_RUNNERS_BY_ID", both)
+    monkeypatch.setattr(installer, "MANAGED_RUNNERS", tuple(both.values()))
+    receipts = runner_root / "receipts"
+    linked = receipts / f"{SF_LARGE}.json"
+    if sibling == "dangling link":
+        symlink(linked, tmp_path / "nowhere.json")
+    else:
+        linked.write_text("{not json", encoding="utf-8")
+
+    out = installer.uninstall_managed_runner(SF_SMALL)
+    assert out["removed_checkpoint"] and out["removed_registration"] and not out["removed_venv"]
+    assert out["kept_venv_unreadable_receipt"] is True
+    assert not (receipts / f"{SF_SMALL}.json").exists() and stems_custom.load_runners() == []
+    assert (runner_root / "_venvs" / "stem-fission").is_dir()
+    assert {p.name for p in weights.iterdir()} == {shared[0], "LICENSE", "LICENSE_PupuM2D"}
+    assert installer._os.probe_path(linked) == ("link" if sibling == "dangling link" else "file")
+
+
 def test_stem_fission_partial_installs_are_listed_repaired_and_cleaned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -272,9 +272,23 @@ public static class StemTimeEstimator
         return false;
     }
 
-    public static bool ExplicitCpuDeviceArg(IReadOnlyList<string>? args)
+    public static bool ExplicitCpuDeviceArg(IReadOnlyList<string>? args) =>
+        DeviceArgs(args).Any(v => string.Equals(v, "cpu", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Whether the runner is kept off the GPU: by its own `--device cpu`, or by AFTERTAKE_RUNNER_DEVICE=cpu
+    /// where it picks the device itself (no `--device`, or `auto`). A device named there is used as named.</summary>
+    public static bool RunsOnCpu(IReadOnlyList<string>? args, Func<string, string?>? getEnv = null)
     {
-        if (args is null || args.Count == 0) return false;
+        if (ExplicitCpuDeviceArg(args)) return true;
+        getEnv ??= Environment.GetEnvironmentVariable;
+        return string.Equals(getEnv("AFTERTAKE_RUNNER_DEVICE")?.Trim(), "cpu", StringComparison.OrdinalIgnoreCase)
+            && DeviceArgs(args).All(v => string.Equals(v, "auto", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Every value `--device` (or an abbreviation of it) is given, in order.</summary>
+    private static IEnumerable<string> DeviceArgs(IReadOnlyList<string>? args)
+    {
+        if (args is null) yield break;
         for (int i = 0; i < args.Count; i++)
         {
             string tok = args[i].Trim();
@@ -286,14 +300,12 @@ public static class StemTimeEstimator
                 if ("--device".StartsWith(name, StringComparison.OrdinalIgnoreCase) && name.Length >= 5)
                 {
                     string? val = eq >= 0 ? tok[(eq + 1)..].Trim() : (i + 1 < args.Count ? args[i + 1].Trim() : null);
-                    if (string.Equals(val, "cpu", StringComparison.OrdinalIgnoreCase))
-                        return true;
+                    if (!string.IsNullOrEmpty(val)) yield return val;
                 }
                 if (eq < 0 && i + 1 < args.Count && !"--help".StartsWith(name, StringComparison.OrdinalIgnoreCase))
                     i++;
             }
         }
-        return false;
     }
 
     public static bool EffectiveCudaGpu(
@@ -302,7 +314,7 @@ public static class StemTimeEstimator
         IReadOnlyList<ManagedStemRunnerStatus>? runners = null,
         Func<string, string?>? getEnv = null)
     {
-        if (ExplicitCpuDeviceArg(runnerArgs)) return false;
+        if (RunsOnCpu(runnerArgs, getEnv)) return false;
         return IsCudaManagedRunner(executable, runners, getEnv);
     }
 

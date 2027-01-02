@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import socket
 import sys
 import threading
@@ -299,6 +300,35 @@ def test_custom_runner_strict_validation_and_slug65_parity(tmp_path, monkeypatch
         write_json(cfg, {"schema_version": bad_sv, "runners": []})
         with pytest.raises(ProjectError):
             stems_custom.load_runners()
+
+
+def test_custom_runner_is_told_which_ffmpeg_to_use(tmp_path, monkeypatch):
+    """By its full path, since a source build's ffmpeg has a versioned file name; over one set outside."""
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(tmp_path / "cfg" / "stem_runners.json"))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    p = _song(tmp_path, "ffmpeg-song")
+    named = tmp_path / "tools" / "ffmpeg-macos-aarch64-v9.0"
+    monkeypatch.setattr(stems_custom, "ffmpeg", lambda: str(named))
+    monkeypatch.setenv("AFTERTAKE_FFMPEG", "/somewhere/else/ffmpeg")
+    seen = tmp_path / "env.json"
+    script = tmp_path / "show_env.py"
+    script.write_text(
+        "import json, os, shutil, sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(seen)!r}).write_text(json.dumps([os.environ['AFTERTAKE_FFMPEG'], os.environ['PATH']]), encoding='utf-8')\n"
+        f"shutil.copyfile({str(p.root / 'truth_vocals.wav')!r}, Path(sys.argv[2]) / 'vocals.wav')\n"
+        f"shutil.copyfile({str(p.root / 'truth_inst.wav')!r}, Path(sys.argv[2]) / 'instrumental.wav')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.upsert_runner({
+        "id": "env-runner", "name": "Env Runner", "executable": sys.executable,
+        "args": [str(script), "{input}", "{output_dir}"],
+    })
+    stems_custom.run_custom_stem_runner(p, "env-runner", log=lambda *_: None)
+    ffmpeg_env, path_env = json.loads(seen.read_text(encoding="utf-8"))
+    assert ffmpeg_env == str(named)
+    assert path_env.split(os.pathsep)[0] == str(named.parent)
 
 
 def test_custom_runner_input_isolation_and_expected_sha256(tmp_path, monkeypatch):

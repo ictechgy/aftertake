@@ -81,7 +81,6 @@ internal sealed class TimelineCanvas
         };
 
     private enum DragZone { None, Overview, OverviewPan, Ruler, Detail, Mark, ResizeAxis }
-    private enum AxisResizeKind { Gutter, Overview, Wave, Spectro, StemRow }
 
     private sealed class Palette
     {
@@ -1641,36 +1640,13 @@ internal sealed class TimelineCanvas
     private (AxisResizeKind Kind, int StemDivisor)? HitResizeAxis(Point at, float w, Lanes lanes)
     {
         if (!_host.IsDetailStage || _canvas is null) return null;
-        double h = _canvas.ActualHeight;
         float g = Gutter(w);
         // Overview horizontal divider spans the full width.
         if (Math.Abs(at.Y - lanes.Layout.OverviewLane.Bottom) <= 4.0) return (AxisResizeKind.Overview, 1);
         // Keep the gutter handle strictly on the header side so 0:00 marker trimming & seeking stay untouched.
         if (at.X < g && g - at.X <= 6.0 && !HitsStemButton(at, w, lanes)) return (AxisResizeKind.Gutter, 1);
         // Restrict lane-height resize handles to the gutter column so waveform/stem/spectrogram gestures never collide.
-        double topGuard = lanes.Layout.TakeCount > 0 ? Math.Max(lanes.Pinned, lanes.Layout.TakeHeaderRect.Bottom) : lanes.Pinned;
-        if (at.X >= g || at.Y < topGuard || at.Y > h || HitsStemButton(at, w, lanes)) return null;
-        if (lanes.Wave.Shown && lanes.Wave.Bottom >= topGuard && lanes.Wave.Bottom <= h && Math.Abs(at.Y - lanes.Wave.Bottom) <= 4.5)
-            return (AxisResizeKind.Wave, 1);
-        if (lanes.Spectrum.Shown && lanes.Spectrum.Bottom >= topGuard && lanes.Spectrum.Bottom <= h && Math.Abs(at.Y - lanes.Spectrum.Bottom) <= 4.5)
-            return (AxisResizeKind.Spectro, 1);
-        if (lanes.Layout.StemCount > 0)
-        {
-            double best = 3.0;
-            int? bestIdx = null;
-            for (int i = 0; i < lanes.Layout.StemCount; i++)
-            {
-                double y = lanes.Layout.StemRect(i).Bottom;
-                double d = Math.Abs(at.Y - y);
-                if (y >= topGuard && y <= h && d <= best)
-                {
-                    best = d;
-                    bestIdx = i + 1;
-                }
-            }
-            if (bestIdx is { } idx) return (AxisResizeKind.StemRow, idx);
-        }
-        return null;
+        return at.X >= g || HitsStemButton(at, w, lanes) ? null : lanes.Layout.HitLaneDivider(at.Y);
     }
 
     private static double AxisValue(AxisResizeKind kind, float w, Lanes lanes) => kind switch

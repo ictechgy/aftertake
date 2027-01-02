@@ -791,7 +791,7 @@ internal sealed class StemsDialog
                     ? true
                     : StemTimeEstimator.IsManagedRunnerExecutable(reg["executable"]?.GetValue<string>());
                 bool availCuda = string.Equals(runner.AvailableAccelerator, "cuda", StringComparison.OrdinalIgnoreCase);
-                bool useCuda = !StemTimeEstimator.ExplicitCpuDeviceArg(estArgs)
+                bool useCuda = !StemTimeEstimator.RunsOnCpu(estArgs)
                     && (runner.UsesCuda || (!runner.Installed && availCuda));
                 var estimate = StemTimeEstimator.Estimate(
                     StemEstimateTarget.FromCustomRunner(runner.Id, runner.Name, runner.Executable ?? runner.Entrypoint, estArgs),

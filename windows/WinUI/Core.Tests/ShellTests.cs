@@ -47,6 +47,9 @@ internal static partial class Program
             Check(multiTour.IsOpen && multiTour.Index == 1, "Multi-step guide advances to step 1");
             multiTour.Previous();
             Check(multiTour.IsOpen && multiTour.Index == 0, "Multi-step guide steps back to 0");
+            Check(!OnboardingLogic.CanShowMarkerDetailGuide(hasAskAnchors: false, isComparable: false), "Marker guide waits while a marker only waits on AI");
+            Check(OnboardingLogic.CanShowMarkerDetailGuide(true, false) && OnboardingLogic.CanShowMarkerDetailGuide(false, true)
+                && OnboardingLogic.CanShowMarkerDetailGuide(true, true), "Marker guide shows on a marker to ask about or compare");
             multiTour.Next();
             multiTour.Next();
             Check(!multiTour.IsOpen && !multiTour.Trigger(ContextualGuide.MarkerDetail, 2), "Multi-step guide closes and marks seen");
@@ -603,6 +606,17 @@ internal static partial class Program
             Check(StemTimeEstimator.IsCudaManagedRunner(managedDeformerExe, null, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "IsCudaManagedRunner reads receipt fallback past corrupt sibling");
             Check(!StemTimeEstimator.EffectiveCudaGpu(managedDeformerExe, ["--device", "cpu", "{input}", "-o", "{output_dir}"], null, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "EffectiveCudaGpu disables CUDA ETA when --device cpu is set");
             Check(StemTimeEstimator.EffectiveCudaGpu(managedDeformerExe, ["-o", "{output_dir}", "{input}"], null, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "EffectiveCudaGpu enables CUDA ETA by default for CUDA receipt");
+            foreach (string cpu in new[] { "cpu", " CPU " })
+            {
+                Func<string, string?> cpuEnv = k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : k == "AFTERTAKE_RUNNER_DEVICE" ? cpu : null;
+                Check(!StemTimeEstimator.EffectiveCudaGpu(managedDeformerExe, ["--device", "auto", "{input}"], null, cpuEnv)
+                    && !StemTimeEstimator.EffectiveCudaGpu(managedDeformerExe, ["--device=AUTO", "{input}"], null, cpuEnv)
+                    && !StemTimeEstimator.EffectiveCudaGpu(managedDeformerExe, ["{input}"], null, cpuEnv)
+                    && !StemTimeEstimator.EffectiveCudaGpu(managedDeformerExe, null, null, cpuEnv), $"AFTERTAKE_RUNNER_DEVICE='{cpu}' disables CUDA ETA where the runner picks the device");
+                Check(StemTimeEstimator.EffectiveCudaGpu(managedDeformerExe, ["--device", "cuda", "{input}"], null, cpuEnv), $"AFTERTAKE_RUNNER_DEVICE='{cpu}' leaves an explicit --device cuda alone");
+            }
+            Check(StemTimeEstimator.EffectiveCudaGpu(managedDeformerExe, ["--device", "auto"], null, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : k == "AFTERTAKE_RUNNER_DEVICE" ? "cuda" : null),
+                "AFTERTAKE_RUNNER_DEVICE=cuda keeps the CUDA ETA");
             Check(StemTimeEstimator.Estimate(StemEstimateTarget.DeformerM, 180.0, "fast", isManagedRunner: true, useCudaGpu: true).MaxSeconds
                 < StemTimeEstimator.Estimate(StemEstimateTarget.DeformerM, 180.0, "fast", isManagedRunner: true, useCudaGpu: false).MinSeconds,
                 "DeFormer-M CUDA estimate is faster than CPU");

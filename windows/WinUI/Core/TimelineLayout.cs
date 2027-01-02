@@ -24,6 +24,9 @@ public readonly record struct LaneRect(double X, double Y, double Width, double 
     public bool Meets(double top, double bottom) => Shown && Y < bottom && Bottom > top;
 }
 
+/// <summary>What a drag on a divider of the timeline resizes.</summary>
+public enum AxisResizeKind { Gutter, Overview, Wave, Spectro, StemRow }
+
 /// <summary>The timeline's lanes, top to bottom: the whole song, then (with the detail stage open) the pinned ruler
 /// and markers, and under them, scrolling, the sections, the lyrics, the original's waveform, the open marker's
 /// fixes with their difference, the spectrogram and the notes.
@@ -268,6 +271,33 @@ public sealed record TimelineLayout(double Width, double Height)
     public LaneRect NotesHeader => Header(ShowNotes ? NotesLane : NotesFoldLane);
     /// <summary>The stems' header strip (or folded row) in the header column.</summary>
     public LaneRect StemsHeader => Header(StemCount > 0 ? StemsHeaderRect : StemsFoldLane);
+
+    /// <summary>The lane whose bottom edge is under a height in the header column, for dragging it taller (with the
+    /// stem rows above that edge, which share the drag). The waveform ends where the fixes' header begins: its divider
+    /// is taken first, and only at that header's top edge; the lanes that scroll under the header are not.</summary>
+    public (AxisResizeKind Kind, int StemDivisor)? HitLaneDivider(double y)
+    {
+        if (!DetailOpen || y < PinnedHeight || y > Height) return null;
+        if (Wave.Shown && Wave.Bottom >= PinnedHeight && Wave.Bottom <= Height && Math.Abs(y - Wave.Bottom) <= 4.5
+            && (TakeCount == 0 || Wave.Bottom >= TakeHeaderRect.Y - 0.5 && y <= TakeHeaderRect.Y + 2.0))
+            return (AxisResizeKind.Wave, 1);
+        double topGuard = TakeCount > 0 ? Math.Max(PinnedHeight, TakeHeaderRect.Bottom) : PinnedHeight;
+        if (y < topGuard) return null;
+        if (Spectro.Shown && Spectro.Bottom >= topGuard && Spectro.Bottom <= Height && Math.Abs(y - Spectro.Bottom) <= 4.5)
+            return (AxisResizeKind.Spectro, 1);
+        double best = 3.0;
+        int divisor = 0;
+        for (int i = 0; i < StemCount; i++)
+        {
+            double bottom = StemRect(i).Bottom, d = Math.Abs(y - bottom);
+            if (bottom >= topGuard && bottom <= Height && d <= best)
+            {
+                best = d;
+                divisor = i + 1;
+            }
+        }
+        return divisor > 0 ? (AxisResizeKind.StemRow, divisor) : null;
+    }
 
     private LaneRect Header(LaneRect lane) => lane.Shown ? new LaneRect(0, lane.Y, Gutter, GroupHeader) : LaneRect.None;
 }

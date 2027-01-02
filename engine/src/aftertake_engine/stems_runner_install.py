@@ -2684,6 +2684,7 @@ def uninstall_managed_runner(runner_id: str, *, log: Callable[[str], None] = pri
     with file_lock(lock_path):
         if _recover_interrupted_switch_locked(spec["venv_group"]) == "blocked":
             raise ProjectError(tr(_SWITCH_BLOCKED_MSG, group=spec["venv_group"]))
+        rdir = _receipts_dir()
         receipt = _read_receipt(rid)
         receipt_p = _receipt_path(rid)
         venv_group = spec["venv_group"]
@@ -2714,9 +2715,11 @@ def uninstall_managed_runner(runner_id: str, *, log: Callable[[str], None] = pri
         removed_tmp = 0
         # keep the shared venv while another runner's receipt uses it, or one that cannot be read might
         still_used, unsure = _group_owners(venv_group, exclude=rid)
+        # likewise the weights a sibling shares: a linked or unreadable receipt counts, and is never followed or refused
+        # here, where this runner's own receipt and registration are already gone
         sibling_ckpts = {
             p for sib in _MANAGED_RUNNER_IDS_BY_GROUP[venv_group] - {rid}
-            if _receipt_path(sib).exists() for p, _, _ in _pinned_checkpoints(_RUNNERS_BY_ID[sib])
+            if _os.probe_path(rdir / f"{sib}.json") != "missing" for p, _, _ in _pinned_checkpoints(_RUNNERS_BY_ID[sib])
         }
         for ckpt_p, _, _ in _pinned_checkpoints(spec):
             if ckpt_p in sibling_ckpts:

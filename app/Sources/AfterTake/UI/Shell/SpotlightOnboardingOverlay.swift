@@ -436,6 +436,12 @@ enum SpotlightLayout {
     private static let sideGap: CGFloat = 16
     private static let bottomMargin: CGFloat = 24
 
+    /// The marker guide explains asking, the sound buttons and the decision: a marker that shows none of them yet
+    /// (waiting on AI, 직접 수정, only Suno can fix it) leaves the guide for a later one.
+    static func shouldTriggerMarkerDetailGuide(entryMode: MarkDetail.MarkEntryMode) -> Bool {
+        entryMode == .ask || entryMode == .compare
+    }
+
     static func form(for step: SpotlightStep) -> SpotlightCardForm { step.showcase.map { .stacked($0) } ?? .words }
 
     static func guideForm(for guide: ContextualGuide, downloadInBanner: Bool = false) -> SpotlightCardForm {

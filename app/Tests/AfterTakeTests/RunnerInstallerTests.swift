@@ -289,11 +289,14 @@ final class RunnerInstallerTests: XCTestCase {
         XCTAssertEqual(custom("r", args: ["{input}"]), .stemFissionSmall)
 
         func estimate(
-            _ target: StemEstimateTarget, device: String = "auto", appleSilicon: Bool = true, quality: String = "fast"
+            _ target: StemEstimateTarget, device: String? = "auto", appleSilicon: Bool = true, quality: String = "fast",
+            environment: [String: String] = [:]
         ) -> StemTimeEstimate {
             StemTimeEstimator.estimate(
                 target: target, songDuration: 200, quality: quality, isAppleSilicon: appleSilicon,
-                runnerArgs: ["--model", "x", "--quality", "medium", "--device", device, "{input}", "--output-dir", "{output_dir}"]
+                runnerArgs: ["--model", "x", "--quality", "medium"] + (device.map { ["--device", $0] } ?? [])
+                    + ["{input}", "--output-dir", "{output_dir}"],
+                environment: environment
             )
         }
         let small = estimate(.stemFissionSmall), large = estimate(.stemFissionLargeVocals)
@@ -305,6 +308,15 @@ final class RunnerInstallerTests: XCTestCase {
         XCTAssertEqual([smallCPU.minSeconds, smallCPU.maxSeconds], [240, 360])   // rounded to whole minutes
         XCTAssertEqual([largeCPU.minSeconds, largeCPU.maxSeconds], [1200, 2040])
         XCTAssertEqual(estimate(.stemFissionLargeVocals, appleSilicon: false), largeCPU)
+        // AFTERTAKE_RUNNER_DEVICE=cpu decides where the runner picks by itself, not over a device named in its arguments
+        for value in ["cpu", " CPU "] {
+            let env = ["AFTERTAKE_RUNNER_DEVICE": value]
+            XCTAssertEqual(estimate(.stemFissionSmall, environment: env), smallCPU)
+            XCTAssertEqual(estimate(.stemFissionSmall, device: nil, environment: env), smallCPU)
+            XCTAssertEqual(estimate(.stemFissionLargeVocals, environment: env), largeCPU)
+            XCTAssertEqual(estimate(.stemFissionSmall, device: "mps", environment: env), small)
+        }
+        XCTAssertEqual(estimate(.stemFissionSmall, environment: ["AFTERTAKE_RUNNER_DEVICE": "cuda"]), small)
         XCTAssertNil(largeCPU.exceedsTimeoutWarning(timeoutSeconds: 7200))
         XCTAssertTrue(small.weightsCached)
 
