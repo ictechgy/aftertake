@@ -252,13 +252,19 @@ struct TopBar: View {
 
     private static func formatMeta(_ model: AppModel) -> String? {
         guard model.root != nil else { return nil }
+        return formatMeta(sampleRate: model.meta?.sample_rate, duration: model.duration, bpm: model.tempo?.bpm)
+    }
+
+    static func formatMeta(sampleRate: Int?, duration: Double, bpm: Double?) -> String? {
         var parts: [String] = []
-        if let sr = model.meta?.sample_rate, sr > 0 {
+        if let sr = sampleRate, sr > 0 {
             let khz = sr % 1000 == 0 ? "\(sr / 1000) kHz" : String(format: "%.1f kHz", Double(sr) / 1000.0)
             parts.append(khz)
         }
-        if model.duration > 0 { parts.append(Fmt.clock(model.duration)) }
-        if let bpm = model.tempo?.bpm, bpm > 0 { parts.append("\(Int(bpm.rounded())) BPM") }
+        if duration.isFinite, duration > 0 { parts.append(Fmt.clock(duration)) }
+        if let bpm, bpm.isFinite, bpm > 0, let rounded = Int(exactly: bpm.rounded()), rounded > 0 {
+            parts.append("\(rounded) BPM")
+        }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 

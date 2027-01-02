@@ -1630,4 +1630,3 @@ Swift(`TimelineView.swift`), Rust(`windows/core/src/layout.rs`), C#(`windows/Win
 | 스템 행 높이 (`stemRow`) | `26–84` | `48` / `36` / `26` | 거터 내 스템 행 하단 경계선 드래그 · 더블클릭 초기화 |
 
 - Mac은 `UserDefaults`(테스트/디버그 실행 제외), Windows는 `preferences.json`(`AppPreferences.cs`)에 저장한다. `⋯ → 레이아웃 크기 초기화`로 6개 축을 일괄 복원한다.
-

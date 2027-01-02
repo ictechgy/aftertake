@@ -176,6 +176,35 @@ final class WorkbenchV3RegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testTopBarFormatMetaHandlesValidAndOutOfRangeBpm() throws {
+        XCTAssertEqual(TopBar.formatMeta(sampleRate: 48_000, duration: 185, bpm: 120.2), "48 kHz · 3:05 · 120 BPM")
+        XCTAssertEqual(TopBar.formatMeta(sampleRate: 44_100, duration: 60, bpm: 128.6), "44.1 kHz · 1:00 · 129 BPM")
+
+        // A BPM that is not a positive, Int-representable number is left out instead of trapping.
+        for bpm in [1e20, Double(Int.max), .infinity, -.infinity, .nan, -120, 0, 0.2] {
+            XCTAssertEqual(TopBar.formatMeta(sampleRate: 48_000, duration: 185, bpm: bpm), "48 kHz · 3:05", "bpm \(bpm)")
+            XCTAssertNil(TopBar.formatMeta(sampleRate: nil, duration: 0, bpm: bpm), "bpm \(bpm)")
+        }
+
+        for duration in [Double.infinity, .nan] {
+            XCTAssertEqual(TopBar.formatMeta(sampleRate: 48_000, duration: duration, bpm: 120), "48 kHz · 120 BPM")
+            XCTAssertNil(TopBar.formatMeta(sampleRate: nil, duration: duration, bpm: nil))
+        }
+
+        // The live bar lays out with a tempo.json value no Int can hold.
+        let model = AppModel()
+        model.root = URL(fileURLWithPath: "/tmp/synthetic-bpm-test")
+        model.meta = ProjectMeta(title: "Synthetic", slug: "synthetic-bpm-test", audio: "audio.wav",
+                                 sample_rate: 48_000, channels: 2, duration: 185)
+        XCTAssertEqual(model.duration, 185)
+        model.tempo = try JSONDecoder().decode(TempoFile.self, from: Data(#"{"bpm":1e20}"#.utf8))
+        let hosting = NSHostingView(rootView: TopBar(model: model))
+        hosting.frame = CGRect(x: 0, y: 0, width: 960, height: 56)
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(hosting.frame.width, 960)
+    }
+
+    @MainActor
     func testInspectorSplitterMouseViewSlopDragAndDoubleClickReset() throws {
         let model = AppModel()
         model.rightPanelWidth = TimelineLayout.inspectorDefault
