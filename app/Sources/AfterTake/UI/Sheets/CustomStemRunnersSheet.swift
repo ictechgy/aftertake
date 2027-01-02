@@ -402,6 +402,26 @@ struct CustomStemRunnersSheet: View {
                 headline: String(localized: "PyTorch 기반 공식 Demucs CLI로 4스템·6스템 분리를 실행해요."),
                 footnote: String(localized: "코드는 MIT이나 기본 가중치(#327, MUSDB18)는 연구·비상업 전용 · 상업 발매 불가")
             )
+        case "stem-fission-small":
+            return RunnerCardPresentation(
+                title: "Stem Fission v1-Small",
+                variantTag: String(localized: "4스템"),
+                capabilityBadge: String(localized: "샘플 일치 필수"),
+                licenseBadge: "MIT",
+                isRestricted: false,
+                headline: String(localized: "보컬·드럼·베이스·그 밖 4개로 나눠요. 합이 원곡과 샘플 단위로 맞을 때만 가져와요."),
+                footnote: String(localized: "코드·가중치 MIT(Meta, PupuM2D 고지 포함) · 학습 음원 미확인 · Meta 공식 제품 아님")
+            )
+        case "stem-fission-large-vocals":
+            return RunnerCardPresentation(
+                title: "Stem Fission v1-Large",
+                variantTag: String(localized: "2스템 · 보컬 전용"),
+                capabilityBadge: String(localized: "샘플 일치 필수"),
+                licenseBadge: "MIT",
+                isRestricted: false,
+                headline: String(localized: "큰 모델로 보컬만 뽑고, 원곡에서 보컬을 뺀 나머지를 반주로 만들어요. CPU에서는 오래 걸려요."),
+                footnote: String(localized: "코드·가중치 MIT(Meta, PupuM2D 고지 포함) · 학습 음원 미확인 · Meta 공식 제품 아님")
+            )
         default:
             let license: String = {
                 if runner.code_license.uppercased().contains("NC") {
@@ -432,7 +452,7 @@ struct CustomStemRunnersSheet: View {
         let estimate = model.stemTimeEstimate(
             for: .fromManagedRunner(id: runner.id),
             runnerArgs: registered?.args ?? runner.default_args,
-            isManagedRunner: registered.map { StemTimeEstimator.isManagedDeFormerExecutable($0.executable) } ?? true
+            isManagedRunner: registered.map { StemTimeEstimator.isManagedRunnerExecutable($0.executable) } ?? true
         )
         return EasyGroup {
             VStack(alignment: .leading, spacing: 8) {
@@ -782,7 +802,7 @@ struct CustomStemRunnersSheet: View {
                     let draftEst = model.stemTimeEstimate(
                         for: .fromCustomRunner(draftRunner),
                         runnerArgs: draftArgs,
-                        isManagedRunner: StemTimeEstimator.isManagedDeFormerExecutable(executable)
+                        isManagedRunner: StemTimeEstimator.isManagedRunnerExecutable(executable)
                     )
                     fieldBlock("실행 제한 시간") {
                         Picker("", selection: $timeoutSeconds) {

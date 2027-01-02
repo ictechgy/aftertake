@@ -299,6 +299,14 @@ internal sealed class StemsDialog
             "Demucs CLI", T("4·6스템 (htdemucs)"), T("4 · 6스템"), T("연구 전용 #327"), true,
             T("PyTorch 기반 공식 Demucs CLI로 4스템·6스템 분리를 실행해요."),
             T("코드는 MIT이나 기본 가중치(#327, MUSDB18)는 연구·비상업 전용 · 상업 발매 불가")),
+        "stem-fission-small" => new(
+            "Stem Fission v1-Small", T("4스템"), T("샘플 일치 필수"), "MIT", false,
+            T("보컬·드럼·베이스·그 밖 4개로 나눠요. 합이 원곡과 샘플 단위로 맞을 때만 가져와요."),
+            T("코드·가중치 MIT(Meta, PupuM2D 고지 포함) · 학습 음원 미확인 · Meta 공식 제품 아님")),
+        "stem-fission-large-vocals" => new(
+            "Stem Fission v1-Large", T("2스템 · 보컬 전용"), T("샘플 일치 필수"), "MIT", false,
+            T("큰 모델로 보컬만 뽑고, 원곡에서 보컬을 뺀 나머지를 반주로 만들어요. CPU에서는 오래 걸려요."),
+            T("코드·가중치 MIT(Meta, PupuM2D 고지 포함) · 학습 음원 미확인 · Meta 공식 제품 아님")),
         _ => new(
             runner.Name,
             null,
@@ -781,7 +789,7 @@ internal sealed class StemsDialog
                     : runner.DefaultArgs.ToArray();
                 bool isManaged = reg is null
                     ? true
-                    : StemTimeEstimator.IsManagedDeFormerExecutable(reg["executable"]?.GetValue<string>());
+                    : StemTimeEstimator.IsManagedRunnerExecutable(reg["executable"]?.GetValue<string>());
                 bool availCuda = string.Equals(runner.AvailableAccelerator, "cuda", StringComparison.OrdinalIgnoreCase);
                 bool useCuda = !StemTimeEstimator.ExplicitCpuDeviceArg(estArgs)
                     && (runner.UsesCuda || (!runner.Installed && availCuda));
@@ -1396,7 +1404,7 @@ internal sealed class StemsDialog
         await _host.Safe(async () =>
         {
             var target = StemEstimateTarget.FromCustomRunner(runId, runName, runExe, runArgs);
-            bool isManaged = StemTimeEstimator.IsManagedDeFormerExecutable(runExe);
+            bool isManaged = StemTimeEstimator.IsManagedRunnerExecutable(runExe);
             bool useCudaGpu = StemTimeEstimator.EffectiveCudaGpu(runExe, runArgs, controller.Runners);
             JsonObject job = _core.RunCustomStemRunner(runId);
             if (EngineJobs.JobOf(job) is not long jobId) return;

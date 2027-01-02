@@ -5,7 +5,8 @@ folder (`~/Library/Application Support/AfterTake/runners/` on macOS, or `AFTERTA
 Nothing here is bundled in the DMG or exposed through MCP. Each runner requires explicit consent
 to its license terms; runners whose code or weights are non-commercial / research-only (DeFormer
 `CC-BY-NC-4.0`, the Demucs CLI's research weights) additionally require `accept_noncommercial=True` and are
-hidden/refused when `AFTERTAKE_DISABLE_NC_RUNNER_INSTALL=1`.
+hidden/refused when `AFTERTAKE_DISABLE_NC_RUNNER_INSTALL=1`. Meta Stem Fission (MIT code and weights, training
+audio undisclosed: `unverified`) is two runners sharing one environment and one folder of checkpoints.
 
 Installs are reproducible: the pinned `uv` (SHA-256), CPython `RUNNER_PYTHON`, exact PyPI versions and
 `--exclude-newer PYPI_EXCLUDE_NEWER` for every `uv pip install`; the receipt records what was resolved.
@@ -14,6 +15,7 @@ install that would collide takes `managed-<id>` instead, and uninstall removes o
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import errno
 import hashlib
@@ -70,6 +72,8 @@ _CUDA_APPROX_SIZE_MB: dict[str, int] = {
     "deformer-s": 3650,
     "audio-separator": 4400,
     "demucs-cli": 4300,
+    "stem-fission-small": 5600,
+    "stem-fission-large-vocals": 7500,
 }
 # Checked with `uv pip compile --python-version 3.12 --python-platform aarch64-apple-darwin` (macOS 15) under
 # the cutoff: demucs 4.1.0 installs from wheels only (4.0.1 is an sdist on the old torchaudio I/O);
@@ -84,6 +88,23 @@ DEFORMER_HF_REPO = "facebook/DeFormer"
 DEFORMER_HF_REV = "5e8783ca563f997dc697bc10c0241a1e42d63ee7"
 DEFORMER_M_SHA256 = "71e7349625f591af13ecfb2a6dee3411f80609be7066bb278826ef0952d6f7ae"
 DEFORMER_S_SHA256 = "b29e871046261030f0d8a589d7d5f6db57b5779897cd9c0c4ede0c9f18dd2718"
+
+STEM_FISSION_COMMIT = "5f4ab8b5a12427bba01634497e80f1692f2d6693"
+STEM_FISSION_ARCHIVE_URL = f"https://github.com/facebookresearch/stem-fission/archive/{STEM_FISSION_COMMIT}.tar.gz"
+STEM_FISSION_ARCHIVE_SHA256 = "ec4326c80c79a13fe0f0f42c395b2378ca3c6278ad38b9d0641999c5706ebb8c"
+STEM_FISSION_LICENSE_SHA256 = "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+STEM_FISSION_PUPUM2D_LICENSE_SHA256 = "70572f35d4aefaf0132cbb0e3a697cfa54498a955a0b1583657e61b034ba3c0d"
+STEM_FISSION_HF_REPO = "facebook/stem-fission"
+STEM_FISSION_HF_REV = "42d524af9997186360cc6a5dcc227c6100ac178a"
+# Both notices stay beside the weights for as long as either runner is installed.
+_STEM_FISSION_LICENSES: tuple[tuple[str, str], ...] = (
+    ("LICENSE", STEM_FISSION_LICENSE_SHA256),
+    ("LICENSE_PupuM2D", STEM_FISSION_PUPUM2D_LICENSE_SHA256),
+)
+# Installed in place of the package's own dependency list, which also asks for torchcodec>=1.0: no Windows cu128
+# wheel, no macOS 13 arm64 wheel, and StemSeparator never imports it (our wrapper decodes with soundfile / ffmpeg).
+_STEM_FISSION_REQUIREMENTS: tuple[str, ...] = ("torch>=2.11", "torchaudio>=2.11", "soundfile", "numpy")
+_STEM_FISSION_WRAPPER_VERSION = "1.0.0"
 
 # Korean is the key; list_managed_runners() hands the app the text in its language (messages.TABLE).
 # DeFormer: 12 separated sounds come in as at most 10 lanes (stems.py folds electric + acoustic guitar into
@@ -165,6 +186,62 @@ MANAGED_RUNNERS: tuple[dict[str, Any], ...] = (
         "source_url": "https://github.com/adefossez/demucs",
         "summary": "PyTorch 기반 Demucs CLI예요. 코드는 MIT지만 htdemucs 등 공개 가중치는 연구·비상업 목적 전용(#327, MUSDB18)이라 상업 발매곡에는 쓸 수 없어요.",
     },
+    # Stem Fission: models.classify_license reads name, weights_license, terms_url and runner ID for words such as
+    # "research", so terms_url is the Hugging Face card, not the GitHub organisation's address.
+    {
+        "id": "stem-fission-small",
+        "name": "Stem Fission v1-Small 4스템 (MIT)",
+        "stems_label": "4스템 · 보컬/드럼/베이스/그 밖",
+        "code_license": "MIT",
+        "weights_license": "MIT (Meta / PupuM2D 고지 포함 · 학습 음원 미확인)",
+        "license_tier": "unverified",
+        "non_commercial_only": False,
+        "approx_size_mb": 2900,
+        "venv_group": "stem-fission",
+        "entrypoint": "aftertake-stem-fission",
+        "kind": "stem-fission",
+        "sf_model": "v1-Small",
+        "sf_mode": "four",
+        "sf_quality": "medium",
+        "sample_locked": "require",
+        "checkpoints": (
+            ("stem-fission-v1-Small-encoder-da2aaa09.pt", 1612655987,
+             "da2aaa09c546e89a4cb7329797e0dc8c7430befb42652e62fe184f6b71b3ceee"),
+            ("stem-fission-v1-Small-separator-967e9642.pt", 161745483,
+             "967e9642af28005e741453542be00846cccb0dbd58bff67c0164514f60ebcef3"),
+        ),
+        "default_timeout_seconds": 3600,
+        "terms_url": "https://huggingface.co/facebook/stem-fission",
+        "source_url": "https://github.com/facebookresearch/stem-fission",
+        "summary": "Meta가 MIT로 공개한 Stem Fission의 작은 모델로 보컬·드럼·베이스·그 밖 4개로 나눠요. 합이 원곡과 샘플 단위로 맞는지 확인한 뒤에만 가져와요. 학습에 쓴 음원은 공개되지 않아 확인되지 않았고, Meta의 공식 제품이 아니에요.",
+    },
+    {
+        "id": "stem-fission-large-vocals",
+        "name": "Stem Fission v1-Large 보컬 전용 2스템 (MIT)",
+        "stems_label": "2스템 · 보컬/반주",
+        "code_license": "MIT",
+        "weights_license": "MIT (Meta / PupuM2D 고지 포함 · 학습 음원 미확인)",
+        "license_tier": "unverified",
+        "non_commercial_only": False,
+        "approx_size_mb": 4800,
+        "venv_group": "stem-fission",
+        "entrypoint": "aftertake-stem-fission",
+        "kind": "stem-fission",
+        "sf_model": "v1-Large",
+        "sf_mode": "pair",
+        "sf_quality": "medium",
+        "sample_locked": "require",
+        "checkpoints": (
+            ("stem-fission-v1-Large-encoder-8045edcd.pt", 3358700595,
+             "8045edcdb23bb2c459b9a8ffc6d4654a3938d0bc255d7e64f1b551ba56318269"),
+            ("stem-fission-v1-Large-vocals-9b7b98a7.pt", 259305076,
+             "9b7b98a72ad7f755ece33f4487fbeaedb1675a5706ea5548097a0d4332ce6331"),
+        ),
+        "default_timeout_seconds": stems_custom.MAX_TIMEOUT,
+        "terms_url": "https://huggingface.co/facebook/stem-fission",
+        "source_url": "https://github.com/facebookresearch/stem-fission",
+        "summary": "Stem Fission의 큰 모델로 보컬만 뽑고, 원곡에서 보컬을 뺀 나머지를 반주로 만들어요. 작은 모델과 가상환경을 함께 쓰고, CPU에서는 오래 걸려요. 학습에 쓴 음원은 공개되지 않아 확인되지 않았고, Meta의 공식 제품이 아니에요.",
+    },
 )
 
 _RUNNERS_BY_ID: dict[str, dict[str, Any]] = {entry["id"]: entry for entry in MANAGED_RUNNERS}
@@ -193,6 +270,7 @@ def blocked_all_switch_statuses() -> dict[str, str]:
 _CHUNK_BYTES = 262_144
 _MAX_UV_BYTES = 80 * 1024 * 1024
 _MAX_DEFORMER_SRC_BYTES = 100 * 1024 * 1024
+_MAX_STEM_FISSION_SRC_BYTES = 10 * 1024 * 1024
 _UV_META = "uv.json"
 _DOWNLOAD_TIMEOUT_S = 120.0
 _DOWNLOAD_MAX_STALLED_ATTEMPTS = 4
@@ -275,10 +353,39 @@ def _spec(runner_id: str) -> dict[str, Any]:
     return _RUNNERS_BY_ID[rid]
 
 
+def _pinned_checkpoints(spec: dict[str, Any]) -> list[tuple[Path, int | None, str]]:
+    """(path, published size when pinned, SHA-256) of every weights file this runner needs."""
+    if spec["kind"] == "deformer":
+        name, sha = spec["checkpoint"]
+        return [(_checkpoints_dir() / name, None, sha)]
+    if spec["kind"] == "stem-fission":
+        return [(_checkpoints_dir() / spec["venv_group"] / name, size, sha) for name, size, sha in spec["checkpoints"]]
+    return []
+
+
+def _checkpoint_arg(spec: dict[str, Any]) -> Path | None:
+    """What the runner's command line names: DeFormer's one file, or the folder holding Stem Fission's files."""
+    files = _pinned_checkpoints(spec)
+    if not files:
+        return None
+    return files[0][0].parent if spec["kind"] == "stem-fission" else files[0][0]
+
+
+def _checkpoint_file_ok(path: Path, size: int | None) -> bool:
+    if _os.is_link(path.parent) or _os.is_link(path) or not path.is_file():
+        return False
+    return size is None or path.stat().st_size == size
+
+
 def _default_args(spec: dict[str, Any], checkpoint_path: Path | None) -> list[str]:
     if spec["kind"] == "deformer":
         assert checkpoint_path is not None
         return ["--ckpt", str(checkpoint_path), "--format", "wav", "{input}", "-o", "{output_dir}"]
+    if spec["kind"] == "stem-fission":
+        assert checkpoint_path is not None
+        return ["--weights-dir", str(checkpoint_path), "--model", spec["sf_model"], "--mode", spec["sf_mode"],
+                "--quality", spec["sf_quality"], "--channels", "{channels}", "--sample-rate", "{sample_rate}",
+                "--device", "auto", "{input}", "--output-dir", "{output_dir}"]
     if spec["id"] == "audio-separator":
         return ["--output_format", "WAV", "--output_dir", "{output_dir}", "{input}"]
     if spec["id"] == "demucs-cli":
@@ -1573,12 +1680,10 @@ def _recover_interrupted_switch_locked(group: str) -> str:
                 return "blocked"
             if reg_expected["id"] not in _candidate_registered_ids(primary_rid, prior_rec):
                 return "blocked"
-            want_ckpt: Path | None = None
-            if primary_spec["kind"] == "deformer":
-                try:
-                    want_ckpt = _checkpoints_dir() / primary_spec["checkpoint"][0]
-                except (OSError, ProjectError):
-                    return "blocked"
+            try:
+                want_ckpt = _checkpoint_arg(primary_spec)
+            except (OSError, ProjectError):
+                return "blocked"
             allowed_names = {primary_spec["name"], *_messages.TABLE.get(primary_spec["name"], {}).values()}
             if (
                 reg_expected.get("name") not in allowed_names
@@ -1965,14 +2070,11 @@ def _group_owners(group: str, *, exclude: str | None = None) -> tuple[bool, bool
     return used, unsure
 
 
-def _checkpoint_leftovers(ckpt_name: str) -> bool:
-    try:
-        cdir = _checkpoints_dir()
-    except ProjectError:
+def _checkpoint_leftovers(ckpt_path: Path) -> bool:
+    cdir = ckpt_path.parent
+    if _os.is_link(cdir) or not cdir.is_dir():
         return False
-    if not cdir.is_dir():
-        return False
-    prefix = f".{ckpt_name}."
+    prefix = f".{ckpt_path.name}."
     return any(p.name.startswith(prefix) and p.name.endswith(".tmp") for p in cdir.iterdir())
 
 
@@ -2000,16 +2102,11 @@ def list_managed_runners() -> list[dict[str, Any]]:
         venv_dir = _venvs_dir() / spec["venv_group"]
         exe_path = _venv_entrypoint(venv_dir, spec["entrypoint"])
         exe_ok = not _os.is_link(venv_dir) and not _os.is_link(exe_path) and exe_path.is_file()
-        ckpt_path: Path | None = None
-        ckpt_ok = True
-        ckpt_present = False
-        tmp_left = False
-        if spec["kind"] == "deformer":
-            ckpt_name, _ = spec["checkpoint"]
-            ckpt_path = _checkpoints_dir() / ckpt_name
-            ckpt_present = ckpt_path.exists() or _os.is_link(ckpt_path)
-            ckpt_ok = not _os.is_link(ckpt_path) and ckpt_path.is_file()
-            tmp_left = _checkpoint_leftovers(ckpt_name)
+        ckpt_path = _checkpoint_arg(spec)
+        ckpts = _pinned_checkpoints(spec)
+        ckpt_ok = all(_checkpoint_file_ok(p, size) for p, size, _ in ckpts)
+        ckpt_present = any(p.exists() or _os.is_link(p) for p, _, _ in ckpts)
+        tmp_left = any(_checkpoint_leftovers(p) for p, _, _ in ckpts)
         installed = receipt is not None and exe_ok and ckpt_ok
         partial = False
         if switch_statuses.get(spec["venv_group"]) == "blocked":
@@ -2021,9 +2118,7 @@ def list_managed_runners() -> list[dict[str, Any]]:
             partial = receipt_present or ckpt_present or tmp_left or venv_left
         installed_bytes = 0
         if installed:
-            installed_bytes += _dir_size(venv_dir)
-            if ckpt_path is not None:
-                installed_bytes += _dir_size(ckpt_path)
+            installed_bytes += _dir_size(venv_dir) + sum(_dir_size(p) for p, _, _ in ckpts)
         registered_id: str | None = None
         if receipt is not None:
             reg_id = str(receipt.get("registered_id") or rid)
@@ -2065,6 +2160,7 @@ def list_managed_runners() -> list[dict[str, Any]]:
             "registered_id": registered_id,
             "executable": str(exe_path) if installed else None,
             "checkpoint_path": str(ckpt_path) if (installed and ckpt_path is not None) else None,
+            "checkpoints": [str(p) for p, _, _ in ckpts] if installed else [],
             "default_args": _default_args(spec, ckpt_path),
             "installed_bytes": installed_bytes,
             "installed_at": receipt.get("installed_at") if (installed and receipt) else None,
@@ -2074,6 +2170,137 @@ def list_managed_runners() -> list[dict[str, Any]]:
             "gpu_name": gpu_name,
         })
     return out
+
+
+def build_stem_fission_wrapper_wheel(dest_dir: Path) -> Path:
+    """Pack `_stem_fission_wrapper.py` as the one-module wheel `aftertake_stem_fission` (PEP 427).
+
+    Written here by hand, so installing it needs no build backend and no network, on macOS and Windows alike.
+    """
+    dist = f"aftertake_stem_fission-{_STEM_FISSION_WRAPPER_VERSION}"
+    info = f"{dist}.dist-info"
+    files: list[tuple[str, bytes]] = [
+        ("aftertake_stem_fission.py", Path(__file__).with_name("_stem_fission_wrapper.py").read_bytes()),
+        (f"{info}/METADATA", (
+            "Metadata-Version: 2.1\n"
+            "Name: aftertake-stem-fission\n"
+            f"Version: {_STEM_FISSION_WRAPPER_VERSION}\n"
+            "Summary: AfterTake's offline command line around Stem Fission\n"
+            "License: MIT\n"
+            "Requires-Python: >=3.12\n"
+        ).encode("utf-8")),
+        (f"{info}/WHEEL", (
+            "Wheel-Version: 1.0\nGenerator: aftertake\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        ).encode("utf-8")),
+        (f"{info}/entry_points.txt", b"[console_scripts]\naftertake-stem-fission = aftertake_stem_fission:main\n"),
+    ]
+    record = "".join(
+        f"{name},sha256={base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode('ascii')},{len(data)}\n"
+        for name, data in files
+    )
+    files.append((f"{info}/RECORD", f"{record}{info}/RECORD,,\n".encode("utf-8")))
+    wheel = dest_dir / f"{dist}-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in files:
+            entry = zipfile.ZipInfo(name)                # its fixed 1980 date keeps the wheel the same every time
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            entry.external_attr = (stat.S_IFREG | 0o644) << 16
+            zf.writestr(entry, data)
+    return wheel
+
+
+def _install_stem_fission(
+    spec: dict[str, Any],
+    *,
+    uv: Path,
+    venv_py: Path,
+    uv_flags: list[str],
+    env: dict[str, str],
+    log: Callable[[str], None],
+    cancel_check: Callable[[], bool] | None,
+) -> Path:
+    """Install Stem Fission, our wrapper, the two licence notices and this runner's checkpoints; the weights folder.
+
+    The packages are installed again even when the sibling runner already put them there: that repairs a damaged
+    environment and brings both runners to this version's wrapper (uv keeps the PyTorch that already fits).
+    """
+    pip_install = [str(uv), "pip", "install", "--python", str(venv_py)]
+    weights_dir = _checkpoints_dir() / spec["venv_group"]
+    _ensure_no_symlink(weights_dir)
+    weights_dir.mkdir(parents=True, exist_ok=True)
+
+    def run(args: list[str]) -> None:
+        _run_streaming([*pip_install, *args], env=env, log=log, cancel_check=cancel_check)
+
+    log(tr("Stem Fission 실행에 필요한 패키지 설치 중… (PyTorch 포함으로 몇 분 걸릴 수 있어요)"))
+    run([*uv_flags, *_STEM_FISSION_REQUIREMENTS])
+    with tempfile.TemporaryDirectory(prefix="aftertake-stem-fission-", ignore_cleanup_errors=True) as tmp_s:
+        tmp_dir = Path(tmp_s)
+        log(tr("Stem Fission 공식 소스 내려받는 중…"))
+        archive = tmp_dir / "stem-fission.tar.gz"
+        _download_verified(
+            STEM_FISSION_ARCHIVE_URL,
+            archive,
+            expected_sha256=STEM_FISSION_ARCHIVE_SHA256,
+            max_bytes=_MAX_STEM_FISSION_SRC_BYTES,
+            log=log,
+            cancel_check=cancel_check,
+        )
+        roots = [p for p in _safe_extract_tar(archive, tmp_dir / "src").iterdir() if p.is_dir()]
+        if len(roots) != 1 or not (roots[0] / "pyproject.toml").is_file():
+            raise ProjectError(tr("Stem Fission 소스 압축 구조가 예상과 달라요."))
+        for name, sha in _STEM_FISSION_LICENSES:
+            notice = roots[0] / name
+            if not notice.is_file() or _sha256_file(notice) != sha:
+                raise ProjectError(tr("Stem Fission 라이선스 고지 파일이 예상과 달라요: {name}", name=name))
+            _copy_notice(notice, weights_dir / name)
+        # --exclude-newer also holds the build backend (setuptools) to the cutoff
+        run(["--exclude-newer", PYPI_EXCLUDE_NEWER, "--no-deps", str(roots[0])])
+        run(["--exclude-newer", PYPI_EXCLUDE_NEWER, "--no-deps", str(build_stem_fission_wrapper_wheel(tmp_dir))])
+
+    for path, size, sha in _pinned_checkpoints(spec):
+        _ensure_no_symlink(path)
+        if path.is_file() and (not _checkpoint_file_ok(path, size) or _sha256_file(path, cancel_check) != sha):
+            log(tr("체크포인트 무결성이 맞지 않아 다시 내려받아요: {name}", name=path.name))
+            _remove_file(path)
+        if not path.is_file():
+            log(tr("Stem Fission 체크포인트 내려받는 중… ({name})", name=path.name))
+            _download_verified(
+                f"https://huggingface.co/{STEM_FISSION_HF_REPO}/resolve/{STEM_FISSION_HF_REV}/{path.name}",
+                path,
+                expected_sha256=sha,
+                max_bytes=size,
+                log=log,
+                cancel_check=cancel_check,
+            )
+            if not _checkpoint_file_ok(path, size):
+                raise ProjectError(tr("내려받은 체크포인트의 크기가 예상과 달라요: {name}", name=path.name))
+    return weights_dir
+
+
+def _copy_notice(src: Path, dest: Path) -> None:
+    _ensure_no_symlink(dest)
+    _sweep_stale_tmps(dest.parent, f".{dest.name}.")
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+    try:
+        shutil.copyfile(src, tmp)
+        _os.replace(tmp, dest)
+    except BaseException:
+        _os.unlink(tmp)
+        raise
+
+
+def _remove_stem_fission_licenses(weights_dir: Path) -> None:
+    """The last Stem Fission runner is gone: its notices go too, and the folder if nothing else is in it."""
+    if _os.is_link(weights_dir) or not weights_dir.is_dir():
+        return
+    for name, _ in _STEM_FISSION_LICENSES:
+        path = weights_dir / name
+        if _os.is_link(path) or path.is_file():
+            _remove_file(path)
+        _sweep_stale_tmps(weights_dir, f".{name}.")
+    with contextlib.suppress(OSError):
+        weights_dir.rmdir()
 
 
 def install_managed_runner(
@@ -2192,8 +2419,18 @@ def install_managed_runner(
 
             ckpt_path: Path | None = None
             ckpt_sha: str | None = None
-            package_spec = _runner_pypi_spec(spec, accel) if spec["kind"] != "deformer" else f"DeFormer@{DEFORMER_COMMIT}"
-            if spec["kind"] == "deformer":
+            source_commit: str | None = None
+            hf_revision: str | None = None
+            if spec["kind"] == "stem-fission":
+                package_spec = f"stem-fission@{STEM_FISSION_COMMIT}"
+                source_commit, hf_revision = STEM_FISSION_COMMIT, STEM_FISSION_HF_REV
+                ckpt_path = _install_stem_fission(
+                    spec, uv=uv, venv_py=venv_py, uv_flags=[*exclude, *torch_flags], env=env,
+                    log=log, cancel_check=cancel_check,
+                )
+            elif spec["kind"] == "deformer":
+                package_spec = f"DeFormer@{DEFORMER_COMMIT}"
+                source_commit, hf_revision = DEFORMER_COMMIT, DEFORMER_HF_REV
                 if not exe_path.is_file():
                     log(tr("DeFormer 공식 소스 내려받는 중…"))
                     with tempfile.TemporaryDirectory(prefix="aftertake-deformer-", ignore_cleanup_errors=True) as tmp_s:
@@ -2244,6 +2481,7 @@ def install_managed_runner(
                     except (urllib.error.URLError, OSError, ProjectError):
                         pass
             else:
+                package_spec = _runner_pypi_spec(spec, accel)
                 log(tr("{name} 설치 중… (몇 분 걸릴 수 있어요)", name=shown_name))
                 _run_streaming(
                     [str(uv), "pip", "install", "--python", str(venv_py), *exclude, *torch_flags, package_spec],
@@ -2369,8 +2607,8 @@ def install_managed_runner(
                     "executable": str(exe_path),
                     "checkpoint_path": str(ckpt_path) if ckpt_path is not None else None,
                     "checkpoint_sha256": ckpt_sha,
-                    "source_commit": DEFORMER_COMMIT if spec["kind"] == "deformer" else None,
-                    "hf_revision": DEFORMER_HF_REV if spec["kind"] == "deformer" else None,
+                    "source_commit": source_commit,
+                    "hf_revision": hf_revision,
                     "package_spec": package_spec,
                     "accelerator": accel["accelerator"],
                     "cuda_tag": accel["cuda_tag"],
@@ -2383,6 +2621,10 @@ def install_managed_runner(
                     "accepted_noncommercial": bool(accept_noncommercial) if spec["non_commercial_only"] else False,
                     "installed_at": now_iso(),
                 }
+                if spec["kind"] == "stem-fission":
+                    receipt["checkpoints"] = [
+                        {"filename": name, "bytes": size, "sha256": sha} for name, size, sha in spec["checkpoints"]
+                    ]
                 write_json(receipt_p, receipt)
                 for sib, _pre_sib in sibling_plan:
                     sib_data = read_json(sib)
@@ -2447,6 +2689,8 @@ def uninstall_managed_runner(runner_id: str, *, log: Callable[[str], None] = pri
         venv_group = spec["venv_group"]
         venv_dir = _venvs_dir() / venv_group
         _ensure_no_symlink(venv_dir)
+        for ckpt_p, _, _ in _pinned_checkpoints(spec):
+            _ensure_no_symlink(ckpt_p.parent)
 
         # the registry first, re-checking exact ID and executable inside the registry lock;
         # without a readable receipt, only leftover files are cleaned (never a manual registration)
@@ -2468,19 +2712,24 @@ def uninstall_managed_runner(runner_id: str, *, log: Callable[[str], None] = pri
             _remove_file(receipt_p)
         removed_ckpt = False
         removed_tmp = 0
-        if spec["kind"] == "deformer":
-            ckpt_name, _ = spec["checkpoint"]
-            ckpt_dir = _checkpoints_dir()
-            ckpt_p = ckpt_dir / ckpt_name
+        # keep the shared venv while another runner's receipt uses it, or one that cannot be read might
+        still_used, unsure = _group_owners(venv_group, exclude=rid)
+        sibling_ckpts = {
+            p for sib in _MANAGED_RUNNER_IDS_BY_GROUP[venv_group] - {rid}
+            if _receipt_path(sib).exists() for p, _, _ in _pinned_checkpoints(_RUNNERS_BY_ID[sib])
+        }
+        for ckpt_p, _, _ in _pinned_checkpoints(spec):
+            if ckpt_p in sibling_ckpts:
+                continue
             if _os.is_link(ckpt_p):
                 _remove_file(ckpt_p)
             elif ckpt_p.is_file():
                 _remove_file(ckpt_p)
                 removed_ckpt = True
-            removed_tmp += _sweep_stale_tmps(ckpt_dir, f".{ckpt_name}.")
+            removed_tmp += _sweep_stale_tmps(ckpt_p.parent, f".{ckpt_p.name}.")
+        if spec["kind"] == "stem-fission" and not still_used and not unsure:
+            _remove_stem_fission_licenses(_checkpoints_dir() / venv_group)
 
-        # keep the shared venv while another runner's receipt uses it, or one that cannot be read might
-        still_used, unsure = _group_owners(venv_group, exclude=rid)
         removed_venv = False
         if not still_used and not unsure:
             if venv_dir.is_dir():

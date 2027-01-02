@@ -9,6 +9,8 @@ enum StemEstimateTarget: Equatable {
     case deformerS
     case demucsCLI
     case audioSeparator
+    case stemFissionSmall
+    case stemFissionLargeVocals
     case customGeneric
 
     static func fromPendingAction(_ action: AppModel.PendingStemAction, fourStemModel: String) -> StemEstimateTarget? {
@@ -43,6 +45,12 @@ enum StemEstimateTarget: Equatable {
         if norm == "deformer-s" || norm == "managed-deformer-s" || norm.hasPrefix("managed-deformer-s-") {
             return .deformerS
         }
+        for (runnerID, target) in [
+            ("stem-fission-small", StemEstimateTarget.stemFissionSmall),
+            ("stem-fission-large-vocals", .stemFissionLargeVocals),
+        ] where norm == runnerID || norm == "managed-\(runnerID)" || norm.hasPrefix("managed-\(runnerID)-") {
+            return target
+        }
         switch norm {
         case "demucs-cli":
             return .demucsCLI
@@ -71,6 +79,13 @@ enum StemEstimateTarget: Equatable {
         if matchesRegex(idAndName, mPattern) { return .deformerM }
 
         let all = "\(runner.id) \(runner.name) \(runner.executable) \(argsText)".lowercased()
+        if all.contains("stem-fission") || all.contains("stem_fission") || all.contains("stem fission") {
+            // `--model` decides; a runner without it goes by its id and name
+            let args = argsText.lowercased()
+            if args.contains("v1-large") { return .stemFissionLargeVocals }
+            if args.contains("v1-small") { return .stemFissionSmall }
+            return idAndName.lowercased().contains("large") ? .stemFissionLargeVocals : .stemFissionSmall
+        }
         if all.contains("deformer") { return .deformerM }
         if all.contains("demucs") { return .demucsCLI }
         if all.contains("audio-separator") || all.contains("audio_separator") { return .audioSeparator }
@@ -157,7 +172,7 @@ enum StemTimeEstimator {
             }
         case .localSix:
             return ["htdemucs_6s/htdemucs_6s.safetensors", "htdemucs_6s/htdemucs_6s_config.json"]
-        case .deformerM, .deformerS, .demucsCLI, .audioSeparator, .customGeneric:
+        case .deformerM, .deformerS, .demucsCLI, .audioSeparator, .stemFissionSmall, .stemFissionLargeVocals, .customGeneric:
             return []
         }
     }
@@ -187,14 +202,39 @@ enum StemTimeEstimator {
         _ executable: String?,
         runnersRoot: URL = managedRunnersRoot()
     ) -> Bool {
+        isManagedExecutable(executable, named: "deformer-separate", venvGroup: "deformer", runnersRoot: runnersRoot)
+    }
+
+    static func isManagedStemFissionExecutable(
+        _ executable: String?,
+        runnersRoot: URL = managedRunnersRoot()
+    ) -> Bool {
+        isManagedExecutable(executable, named: "aftertake-stem-fission", venvGroup: "stem-fission", runnersRoot: runnersRoot)
+    }
+
+    /// A managed install whose arguments and device AfterTake knows (DeFormer, Stem Fission).
+    static func isManagedRunnerExecutable(
+        _ executable: String?,
+        runnersRoot: URL = managedRunnersRoot()
+    ) -> Bool {
+        isManagedDeFormerExecutable(executable, runnersRoot: runnersRoot)
+            || isManagedStemFissionExecutable(executable, runnersRoot: runnersRoot)
+    }
+
+    private static func isManagedExecutable(
+        _ executable: String?,
+        named entrypoint: String,
+        venvGroup: String,
+        runnersRoot: URL
+    ) -> Bool {
         guard let raw = executable?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return false
         }
         let exeURL = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL.resolvingSymlinksInPath()
         var stem = exeURL.lastPathComponent.lowercased()
         if stem.hasSuffix(".exe") { stem = String(stem.dropLast(4)) }
-        guard stem == "deformer-separate" else { return false }
-        let venvRoot = runnersRoot.appendingPathComponent("_venvs/deformer", isDirectory: true)
+        guard stem == entrypoint else { return false }
+        let venvRoot = runnersRoot.appendingPathComponent("_venvs/\(venvGroup)", isDirectory: true)
             .standardizedFileURL.resolvingSymlinksInPath().path
         let prefix = venvRoot.hasSuffix("/") ? venvRoot : venvRoot + "/"
         return exeURL.path.hasPrefix(prefix)
@@ -270,6 +310,8 @@ enum StemTimeEstimator {
                 ? (deformerOverrides.device == nil || deformerOverrides.device == "mps")
                 : (deformerOverrides.device == "mps")
         )
+        // the Stem Fission wrapper picks the GPU by itself (`--device auto`), registered by AfterTake or by hand
+        let stemFissionUsesMPS = isAppleSilicon && ["auto", "mps"].contains(deformerOverrides.device ?? "auto")
 
         let (lowRate, highRate, lowFixed, highFixed, appliesQuality): (Double, Double, Double, Double, Bool) = {
             switch target {
@@ -302,6 +344,10 @@ enum StemTimeEstimator {
                 return (0.40, 0.80, 5.0, 9.0, false)
             case .audioSeparator:
                 return (0.55, 1.30, 6.0, 10.0, false)
+            case .stemFissionSmall:
+                return stemFissionUsesMPS ? (0.27, 0.45, 8.0, 20.0, false) : (1.0, 1.8, 10.0, 25.0, false)
+            case .stemFissionLargeVocals:
+                return stemFissionUsesMPS ? (2.4, 4.0, 15.0, 35.0, false) : (6.0, 10.0, 20.0, 45.0, false)
             case .customGeneric:
                 return (0.45, 1.35, 5.0, 10.0, false)
             }

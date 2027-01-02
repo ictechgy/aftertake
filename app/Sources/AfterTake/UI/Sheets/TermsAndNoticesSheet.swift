@@ -111,6 +111,7 @@ struct TermsAndNoticesSheet: View {
                             Text("• HTDemucs / HTDemucs-6s (macOS 4·6스템 · 약 160 MB / 105 MB): 코드는 MIT이나 가중치는 연구·과학 목적 전용(#327, sigsep#87)이고, 6스템 모델은 Meta 내부 CC-BY-NC 데이터로도 학습됐습니다. 연구·시험용으로만 쓰고, 상업 음원에는 외부 무손실 WAV 스템을 쓰세요.")
                             Text("• DeFormer (12스템, 외부 러너): 코드·가중치가 CC-BY-NC-4.0(비상업·연구용)이라 설치 파일에 포함되지 않습니다. 무료 오픈소스 버전에서 비상업 조건에 직접 동의한 경우에만 공식 출처에서 사용자 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 설치할 수 있으며, 결과 스템은 항상 비상업 조건으로 표시됩니다. 12개 소리는 최대 10개 레인으로 들어오고 원곡과 샘플 단위로 합이 맞지 않아 리테이크·음정 수정에는 쓸 수 없으며, Apple Silicon에서는 MPS GPU 가속으로 실행되지만 12트랙 고연산 모델이라 시간이 걸립니다.")
                             Text("• 선택형 외부 러너 (audio-separator MIT · Demucs CLI 코드 MIT, htdemucs 가중치 연구·비상업 전용): 설치 파일에 포함되지 않으며, 동의 시 고정된 버전으로 격리 폴더에 별도 설치됩니다. Demucs CLI로 만든 스템은 항상 비상업·연구용으로 표시되고, audio-separator가 받는 개별 체크포인트 라이선스는 모델별로 직접 확인해야 합니다.")
+                            Text("• Meta Stem Fission v1-Small · v1-Large (4스템 · 보컬 2스템, 외부 러너): 코드·가중치는 MIT이고 함께 쓰인 PupuM2D도 MIT입니다. 설치 파일에는 포함되지 않으며, 동의 시 공식 출처에서 고정된 버전을 SHA-256으로 확인해 두 라이선스 고지와 함께 격리 폴더에 설치합니다. 학습에 쓴 음원은 공개되지 않아 결과 스템은 ‘상업 사용 미확인’으로 표시됩니다. Meta의 공식 제품이 아니며 Meta가 제휴·보증하지 않습니다.")
                             Text("• 기타 온디맨드 모델: RMVPE(MIT · 약 177 MB), Basic Pitch(Apache-2.0 · 약 0.23 MB), Beat This!(MIT · 약 182 MB), LAION CLAP(Apache-2.0 · 약 590 MB) — 해당 분석/검색 기능 실행 시 자동 다운로드됩니다.")
                         }
                         .font(.system(size: 11.5))
@@ -125,6 +126,11 @@ struct TermsAndNoticesSheet: View {
                             Link("SCNet #35", destination: URL(string: "https://github.com/starrytong/SCNet/issues/35")!)
                             Link("Demucs #327", destination: URL(string: "https://github.com/facebookresearch/demucs/issues/327")!)
                             Link("DeFormer", destination: URL(string: "https://github.com/facebookresearch/DeFormer")!)
+                        }
+                        .font(.system(size: 11.5))
+                        HStack(spacing: 12) {
+                            Link("Stem Fission 카드", destination: URL(string: "https://huggingface.co/facebook/stem-fission")!)
+                            Link("Stem Fission GitHub", destination: URL(string: "https://github.com/facebookresearch/stem-fission")!)
                         }
                         .font(.system(size: 11.5))
                     }

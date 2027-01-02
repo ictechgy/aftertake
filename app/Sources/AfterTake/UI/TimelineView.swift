@@ -1126,7 +1126,7 @@ struct StemsQuickPopover: View {
                 trailingText: model.stemTimeEstimate(
                     for: .fromCustomRunner(runner),
                     runnerArgs: runner.args,
-                    isManagedRunner: StemTimeEstimator.isManagedDeFormerExecutable(runner.executable)
+                    isManagedRunner: StemTimeEstimator.isManagedRunnerExecutable(runner.executable)
                 ).compactBadgeText,
                 truncationMode: .tail
             ) {

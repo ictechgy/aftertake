@@ -25,6 +25,15 @@ Words used throughout (Korean: DAW terms, noun labels, short 해요체 sentences
 """
 
 T: dict[str, tuple[str, str, str]] = {
+    '4스템': ('4 stems', '4ステム', '4 分轨'),
+    '샘플 일치 필수': ('Sample-locked only', 'サンプル一致が必須', '须逐采样一致'),
+    '2스템 · 보컬 전용': ('2 stems · vocals only', '2ステム・ボーカル専用', '2 分轨 · 仅人声'),
+    '보컬·드럼·베이스·그 밖 4개로 나눠요. 합이 원곡과 샘플 단위로 맞을 때만 가져와요.': ('Splits a song into vocals, drums, bass and other. The stems are imported only when they add up to the song sample for sample.', 'ボーカル・ドラム・ベース・その他の 4 つに分けます。合計が原曲とサンプル単位で一致したときだけ取り込みます。', '将歌曲分为人声、鼓、贝斯和其他 4 条分轨。只有相加后与原曲逐采样一致时才会导入。'),
+    '큰 모델로 보컬만 뽑고, 원곡에서 보컬을 뺀 나머지를 반주로 만들어요. CPU에서는 오래 걸려요.': ('Extracts only the vocals with the large model and makes the instrumental from the song minus those vocals. It takes long on a CPU.', '大きいモデルでボーカルだけを抜き出し、原曲からボーカルを引いた残りを伴奏にします。CPU では時間がかかります。', '使用大模型只提取人声，再用原曲减去人声得到伴奏。在 CPU 上耗时较长。'),
+    '코드·가중치 MIT(Meta, PupuM2D 고지 포함) · 학습 음원 미확인 · Meta 공식 제품 아님': ('Code and weights MIT (Meta, with the PupuM2D notice) · training audio unverified · not an official Meta product', 'コード・重みは MIT（Meta、PupuM2D の告知を含む）・学習音源は未確認・Meta の公式製品ではありません', '代码和权重为 MIT（Meta，含 PupuM2D 声明） · 训练音频未经核实 · 非 Meta 官方产品'),
+    '• Meta Stem Fission v1-Small · v1-Large (4스템 · 보컬 2스템, 외부 러너): 코드·가중치는 MIT이고 함께 쓰인 PupuM2D도 MIT입니다. 설치 파일에는 포함되지 않으며, 동의 시 공식 출처에서 고정된 버전을 SHA-256으로 확인해 두 라이선스 고지와 함께 격리 폴더에 설치합니다. 학습에 쓴 음원은 공개되지 않아 결과 스템은 ‘상업 사용 미확인’으로 표시됩니다. Meta의 공식 제품이 아니며 Meta가 제휴·보증하지 않습니다.': ('• Meta Stem Fission v1-Small · v1-Large (4 stems · vocals 2 stems, external runner): the code and weights are MIT, and so is PupuM2D, which it includes. They are not in the installer; after your consent, pinned versions are downloaded from the official sources, checked with SHA-256 and installed into an isolated folder with both licence notices. The training audio is undisclosed, so the stems are marked “Commercial use unconfirmed”. This is not an official Meta product, and Meta is not affiliated with it and does not endorse it.', '• Meta Stem Fission v1-Small・v1-Large（4ステム・ボーカル 2ステム、外部ランナー）：コードと重みは MIT で、含まれる PupuM2D も MIT です。インストーラには含まれず、同意後に公式の配布元から固定バージョンを取得し、SHA-256 で確認したうえで、両方のライセンス告知とともに隔離フォルダへインストールします。学習に使われた音源は非公開のため、ステムは「商用利用が未確認」と表示されます。Meta の公式製品ではなく、Meta による提携・保証もありません。', '• Meta Stem Fission v1-Small · v1-Large（4 分轨 · 人声 2 分轨，外部运行器）：代码和权重为 MIT，其中包含的 PupuM2D 也是 MIT。安装包中不包含；经您同意后，会从官方来源下载固定版本，用 SHA-256 校验，并连同两份许可证声明安装到隔离文件夹。训练所用音频未公开，因此分轨会标记为“未确认商用授权”。这不是 Meta 的官方产品，Meta 与其没有关联，也不为其背书。'),
+    'Stem Fission 카드': ('Stem Fission card', 'Stem Fission カード', 'Stem Fission 模型卡'),
+    'Stem Fission GitHub': ('Stem Fission GitHub', 'Stem Fission GitHub', 'Stem Fission GitHub'),
     '비트로 전부 보내기…': ('Send All to Beat…', 'すべてビートに送る…', '全部发送到节拍…'),
     '비트로 전부 보내기': ('Send All to Beat', 'すべてビートに送る', '全部发送到节拍'),
     '비트로 보내기': ('Send to Beat', 'ビートに送る', '发送到节拍'),

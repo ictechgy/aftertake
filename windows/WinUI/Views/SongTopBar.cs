@@ -412,7 +412,7 @@ public sealed partial class MainWindow
                     string rname = runner["name"]?.GetValue<string>() ?? rid;
                     string exe = runner["executable"]?.GetValue<string>() ?? "";
                     string[] args = (runner["args"] as JsonArray)?.Select(n => n?.GetValue<string>() ?? "").ToArray() ?? [];
-                    bool isManaged = StemTimeEstimator.IsManagedDeFormerExecutable(exe);
+                    bool isManaged = StemTimeEstimator.IsManagedRunnerExecutable(exe);
                     bool useCudaGpu = StemTimeEstimator.EffectiveCudaGpu(exe, args, _managedRunners.Runners);
                     string rEta = StemTimeEstimator.Estimate(StemEstimateTarget.FromCustomRunner(rid, rname, exe, args), duration, "fast", args, isManagedRunner: isManaged, useCudaGpu: useCudaGpu).CompactBadgeText;
                     string capturedId = rid;

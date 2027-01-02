@@ -2646,6 +2646,28 @@
         }
       }
     },
+    "2스템 · 보컬 전용": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2 stems · vocals only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2ステム・ボーカル専用"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2 分轨 · 仅人声"
+          }
+        }
+      }
+    },
     "2절": {
       "localizations": {
         "en": {
@@ -3083,6 +3105,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "4 小节"
+          }
+        }
+      }
+    },
+    "4스템": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4 stems"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4ステム"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4 分轨"
           }
         }
       }
@@ -7402,6 +7446,31 @@
         }
       }
     },
+    "Stem Fission GitHub": {
+      "shouldTranslate": false
+    },
+    "Stem Fission 카드": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stem Fission card"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stem Fission カード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stem Fission 模型卡"
+          }
+        }
+      }
+    },
     "SubRoformer 48k (고품질 · 207 MB)": {
       "localizations": {
         "en": {
@@ -8861,6 +8930,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "• Kim MelBand RoFormer（人声分离 · 约 435 MB MLX / 464 MB ONNX）：权重已于 2026-04-22 重新采用 MIT 许可（#18），但原作者说明训练数据包含 MUSDB18 与 MoisesDB（非商业/研究用）（#3）。首次运行前需用户确认。"
+          }
+        }
+      }
+    },
+    "• Meta Stem Fission v1-Small · v1-Large (4스템 · 보컬 2스템, 외부 러너): 코드·가중치는 MIT이고 함께 쓰인 PupuM2D도 MIT입니다. 설치 파일에는 포함되지 않으며, 동의 시 공식 출처에서 고정된 버전을 SHA-256으로 확인해 두 라이선스 고지와 함께 격리 폴더에 설치합니다. 학습에 쓴 음원은 공개되지 않아 결과 스템은 ‘상업 사용 미확인’으로 표시됩니다. Meta의 공식 제품이 아니며 Meta가 제휴·보증하지 않습니다.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• Meta Stem Fission v1-Small · v1-Large (4 stems · vocals 2 stems, external runner): the code and weights are MIT, and so is PupuM2D, which it includes. They are not in the installer; after your consent, pinned versions are downloaded from the official sources, checked with SHA-256 and installed into an isolated folder with both licence notices. The training audio is undisclosed, so the stems are marked “Commercial use unconfirmed”. This is not an official Meta product, and Meta is not affiliated with it and does not endorse it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• Meta Stem Fission v1-Small・v1-Large（4ステム・ボーカル 2ステム、外部ランナー）：コードと重みは MIT で、含まれる PupuM2D も MIT です。インストーラには含まれず、同意後に公式の配布元から固定バージョンを取得し、SHA-256 で確認したうえで、両方のライセンス告知とともに隔離フォルダへインストールします。学習に使われた音源は非公開のため、ステムは「商用利用が未確認」と表示されます。Meta の公式製品ではなく、Meta による提携・保証もありません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• Meta Stem Fission v1-Small · v1-Large（4 分轨 · 人声 2 分轨，外部运行器）：代码和权重为 MIT，其中包含的 PupuM2D 也是 MIT。安装包中不包含；经您同意后，会从官方来源下载固定版本，用 SHA-256 校验，并连同两份许可证声明安装到隔离文件夹。训练所用音频未公开，因此分轨会标记为“未确认商用授权”。这不是 Meta 的官方产品，Meta 与其没有关联，也不为其背书。"
           }
         }
       }
@@ -26897,6 +26988,28 @@
         }
       }
     },
+    "보컬·드럼·베이스·그 밖 4개로 나눠요. 합이 원곡과 샘플 단위로 맞을 때만 가져와요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Splits a song into vocals, drums, bass and other. The stems are imported only when they add up to the song sample for sample."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ボーカル・ドラム・ベース・その他の 4 つに分けます。合計が原曲とサンプル単位で一致したときだけ取り込みます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将歌曲分为人声、鼓、贝斯和其他 4 条分轨。只有相加后与原曲逐采样一致时才会导入。"
+          }
+        }
+      }
+    },
     "보컬·드럼·베이스·기타·건반·그 밖, 6개로 나눠요. HTDemucs-6s 가중치는 연구·과학 목적 전용(facebookresearch/demucs#327)이고, 기타·건반은 Meta 내부 CC-BY-NC(비상업) 데이터로도 학습됐어요. 연구·시험용으로만 쓰고, 상업 발매곡에는 DAW나 상용 도구에서 만든 외부 무손실 WAV 스템을 가져와 쓰세요. Apple Silicon Mac(MLX)에서만 돌아가며, 처음에 제3자 저장소(Hugging Face, 약 105 MB)에서 내려받아요.": {
       "localizations": {
         "en": {
@@ -29808,6 +29921,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在加载采样…"
+          }
+        }
+      }
+    },
+    "샘플 일치 필수": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sample-locked only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サンプル一致が必須"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "须逐采样一致"
           }
         }
       }
@@ -51738,6 +51873,28 @@
         }
       }
     },
+    "코드·가중치 MIT(Meta, PupuM2D 고지 포함) · 학습 음원 미확인 · Meta 공식 제품 아님": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code and weights MIT (Meta, with the PupuM2D notice) · training audio unverified · not an official Meta product"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コード・重みは MIT（Meta、PupuM2D の告知を含む）・学習音源は未確認・Meta の公式製品ではありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代码和权重为 MIT（Meta，含 PupuM2D 声明） · 训练音频未经核实 · 非 Meta 官方产品"
+          }
+        }
+      }
+    },
     "코드가 있는 마디에서 연주해요. 오른쪽 클릭으로 피아노 롤 편집 가능": {
       "localizations": {
         "en": {
@@ -51976,6 +52133,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "吊镲重音"
+          }
+        }
+      }
+    },
+    "큰 모델로 보컬만 뽑고, 원곡에서 보컬을 뺀 나머지를 반주로 만들어요. CPU에서는 오래 걸려요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extracts only the vocals with the large model and makes the instrumental from the song minus those vocals. It takes long on a CPU."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大きいモデルでボーカルだけを抜き出し、原曲からボーカルを引いた残りを伴奏にします。CPU では時間がかかります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用大模型只提取人声，再用原曲减去人声得到伴奏。在 CPU 上耗时较长。"
           }
         }
       }

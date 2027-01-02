@@ -689,7 +689,7 @@ extension AppModel {
         let estimate = stemTimeEstimate(
             for: .fromCustomRunner(runner),
             runnerArgs: runner.args,
-            isManagedRunner: StemTimeEstimator.isManagedDeFormerExecutable(runner.executable)
+            isManagedRunner: StemTimeEstimator.isManagedRunnerExecutable(runner.executable)
         )
         let sl = (sampleLockedOverride?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).flatMap {
             $0.isEmpty ? nil : $0

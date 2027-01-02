@@ -456,6 +456,75 @@ internal static partial class Program
             Check(StemTimeEstimator.IsManagedDeFormerExecutable(managedDeformerExe, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "IsManagedDeFormerExecutable matches managed venv");
             Check(!StemTimeEstimator.IsManagedDeFormerExecutable(customDeformerExe, k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null), "IsManagedDeFormerExecutable rejects external path");
 
+            // Meta Stem Fission: MIT, unverified training audio, strict sample lock, its own estimates.
+            string stemFissionJson = """
+                {
+                  "runners": [
+                    {
+                      "id": "stem-fission-small",
+                      "name": "Stem Fission v1-Small 4스템 (MIT)",
+                      "stems_label": "스템",
+                      "code_license": "MIT",
+                      "weights_license": "MIT (Meta / PupuM2D 고지 포함 · 학습 음원 미확인)",
+                      "license_tier": "unverified",
+                      "non_commercial_only": false,
+                      "approx_size_mb": 2900,
+                      "venv_group": "stem-fission",
+                      "entrypoint": "aftertake-stem-fission",
+                      "terms_url": "https://huggingface.co/facebook/stem-fission",
+                      "source_url": "https://github.com/facebookresearch/stem-fission",
+                      "summary": "요약",
+                      "sample_locked": "require",
+                      "installed": false,
+                      "checkpoints": [],
+                      "default_args": ["--weights-dir", "C:\\runners\\checkpoints\\stem-fission", "--model", "v1-Small", "--mode", "four", "--quality", "medium", "--device", "auto", "{input}", "--output-dir", "{output_dir}"]
+                    },
+                    {
+                      "id": "stem-fission-large-vocals",
+                      "name": "Stem Fission v1-Large 보컬 전용 2스템 (MIT)",
+                      "stems_label": "스템",
+                      "code_license": "MIT",
+                      "weights_license": "MIT (Meta / PupuM2D 고지 포함 · 학습 음원 미확인)",
+                      "license_tier": "unverified",
+                      "non_commercial_only": false,
+                      "approx_size_mb": 2900,
+                      "venv_group": "stem-fission",
+                      "entrypoint": "aftertake-stem-fission",
+                      "terms_url": "https://huggingface.co/facebook/stem-fission",
+                      "source_url": "https://github.com/facebookresearch/stem-fission",
+                      "summary": "요약",
+                      "sample_locked": "require",
+                      "installed": false,
+                      "checkpoints": [],
+                      "default_args": ["--weights-dir", "C:\\runners\\checkpoints\\stem-fission", "--model", "v1-Large", "--mode", "pair", "--quality", "medium", "--device", "auto", "{input}", "--output-dir", "{output_dir}"]
+                    }
+                  ]
+                }
+                """;
+            var stemFission = ManagedRunnerLogic.ParseRunnerList(stemFissionJson);
+            Check(stemFission.Count == 2
+                && stemFission.All(r => !r.IsRestricted && !r.KindIsDeFormer && r.SampleLocked == "require" && r.LicenseTier == "unverified"),
+                "Stem Fission runners parse as unrestricted, strict sample lock, not DeFormer");
+            Check(ManagedRunnerLogic.BuildInstallArgs(stemFission[0], acceptNonCommercial: false, _ => "1").SequenceEqual(["stems-runner-install", "stem-fission-small", "--accept-terms"]),
+                "Stem Fission install needs no noncommercial consent");
+            Check(StemEstimateTarget.FromCustomRunner(stemFission[0].Id, stemFission[0].Name, stemFission[0].Entrypoint, stemFission[0].DefaultArgs) == StemEstimateTarget.StemFissionSmall
+                && StemEstimateTarget.FromCustomRunner(stemFission[1].Id, stemFission[1].Name, stemFission[1].Entrypoint, stemFission[1].DefaultArgs) == StemEstimateTarget.StemFissionLargeVocals
+                && StemEstimateTarget.FromCustomRunner("large", "Mine", "aftertake-stem-fission.exe", ["--model", "v1-Small"]) == StemEstimateTarget.StemFissionSmall,
+                "FromCustomRunner tells the Stem Fission models apart by --model");
+            var sfSmallCpu = StemTimeEstimator.Estimate(StemEstimateTarget.StemFissionSmall, 200.0, "fast", isManagedRunner: true);
+            var sfLargeCpu = StemTimeEstimator.Estimate(StemEstimateTarget.StemFissionLargeVocals, 200.0, "fast", isManagedRunner: true);
+            Check((sfSmallCpu.MinSeconds, sfSmallCpu.MaxSeconds) == (240, 360) && (sfLargeCpu.MinSeconds, sfLargeCpu.MaxSeconds) == (1200, 2040), "Stem Fission CPU estimates match the Mac");
+            Check(StemTimeEstimator.Estimate(StemEstimateTarget.StemFissionSmall, 200.0, "precise", isManagedRunner: true) == sfSmallCpu, "Stem Fission estimate ignores the app's quality setting");
+            Check(StemTimeEstimator.Estimate(StemEstimateTarget.StemFissionSmall, 200.0, "fast", isManagedRunner: true, useCudaGpu: true).MaxSeconds < sfSmallCpu.MinSeconds
+                && StemTimeEstimator.Estimate(StemEstimateTarget.StemFissionLargeVocals, 200.0, "fast", isManagedRunner: true, useCudaGpu: true).MaxSeconds < sfLargeCpu.MinSeconds,
+                "Stem Fission CUDA estimates are faster than CPU");
+            string managedStemFissionExe = Path.Combine(customRunnersRoot, "_venvs", "stem-fission", "Scripts", "aftertake-stem-fission.exe");
+            Func<string, string?> runnersEnv = k => k == "AFTERTAKE_RUNNER_ROOT" ? customRunnersRoot : null;
+            Check(StemTimeEstimator.IsManagedStemFissionExecutable(managedStemFissionExe, runnersEnv) && StemTimeEstimator.IsManagedRunnerExecutable(managedStemFissionExe, runnersEnv)
+                && StemTimeEstimator.IsManagedRunnerExecutable(managedDeformerExe, runnersEnv) && !StemTimeEstimator.IsManagedDeFormerExecutable(managedStemFissionExe, runnersEnv)
+                && !StemTimeEstimator.IsManagedRunnerExecutable(customDeformerExe, runnersEnv),
+                "IsManagedRunnerExecutable covers the DeFormer and Stem Fission venvs only");
+
             // CUDA accelerator metadata, upgrade hint state, ETA speedup, and receipt fallback.
             string cudaCatalogJson = """
                 {

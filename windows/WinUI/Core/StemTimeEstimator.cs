@@ -21,6 +21,8 @@ public enum StemEstimateKind
     DeformerS,
     DemucsCli,
     AudioSeparator,
+    StemFissionSmall,
+    StemFissionLargeVocals,
     CustomGeneric,
 }
 
@@ -33,6 +35,8 @@ public sealed record StemEstimateTarget(StemEstimateKind Kind, string? Model = n
     public static readonly StemEstimateTarget DeformerS = new(StemEstimateKind.DeformerS);
     public static readonly StemEstimateTarget DemucsCli = new(StemEstimateKind.DemucsCli);
     public static readonly StemEstimateTarget AudioSeparator = new(StemEstimateKind.AudioSeparator);
+    public static readonly StemEstimateTarget StemFissionSmall = new(StemEstimateKind.StemFissionSmall);
+    public static readonly StemEstimateTarget StemFissionLargeVocals = new(StemEstimateKind.StemFissionLargeVocals);
     public static readonly StemEstimateTarget CustomGeneric = new(StemEstimateKind.CustomGeneric);
 
     private static readonly Regex DeformerSRegex = new(@"(?<![a-z0-9])deformer[_-]s(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -47,6 +51,14 @@ public sealed record StemEstimateTarget(StemEstimateKind Kind, string? Model = n
         if (DeformerSRegex.IsMatch(idAndName)) return DeformerS;
         if (DeformerMRegex.IsMatch(idAndName)) return DeformerM;
         string all = $"{id} {name} {executable} {argsText}".ToLowerInvariant();
+        if (all.Contains("stem-fission", StringComparison.Ordinal) || all.Contains("stem_fission", StringComparison.Ordinal)
+            || all.Contains("stem fission", StringComparison.Ordinal))
+        {
+            // `--model` decides; a runner without it goes by its id and name
+            if (argsText.Contains("v1-large", StringComparison.OrdinalIgnoreCase)) return StemFissionLargeVocals;
+            if (argsText.Contains("v1-small", StringComparison.OrdinalIgnoreCase)) return StemFissionSmall;
+            return idAndName.Contains("large", StringComparison.OrdinalIgnoreCase) ? StemFissionLargeVocals : StemFissionSmall;
+        }
         if (all.Contains("deformer", StringComparison.Ordinal)) return DeformerM;
         if (all.Contains("demucs", StringComparison.Ordinal)) return DemucsCli;
         if (all.Contains("audio-separator", StringComparison.Ordinal) || all.Contains("audio_separator", StringComparison.Ordinal))
@@ -114,14 +126,24 @@ public static class StemTimeEstimator
         return root.EndsWith('/') || root.EndsWith('\\') ? root : root + sep;
     }
 
-    public static bool IsManagedDeFormerExecutable(string? executable, Func<string, string?>? getEnv = null)
+    public static bool IsManagedDeFormerExecutable(string? executable, Func<string, string?>? getEnv = null) =>
+        IsInManagedVenv(executable, "deformer", getEnv);
+
+    public static bool IsManagedStemFissionExecutable(string? executable, Func<string, string?>? getEnv = null) =>
+        IsInManagedVenv(executable, "stem-fission", getEnv);
+
+    // A managed install whose arguments and device AfterTake knows (DeFormer, Stem Fission).
+    public static bool IsManagedRunnerExecutable(string? executable, Func<string, string?>? getEnv = null) =>
+        IsManagedDeFormerExecutable(executable, getEnv) || IsManagedStemFissionExecutable(executable, getEnv);
+
+    private static bool IsInManagedVenv(string? executable, string venvGroup, Func<string, string?>? getEnv)
     {
         if (string.IsNullOrWhiteSpace(executable)) return false;
         try
         {
-            string deformerDir = Path.GetFullPath(Path.Combine(ManagedRunnerLogic.RunnersRoot(getEnv), "_venvs", "deformer"));
+            string venvDir = Path.GetFullPath(Path.Combine(ManagedRunnerLogic.RunnersRoot(getEnv), "_venvs", venvGroup));
             string fullExe = Path.GetFullPath(executable.Trim());
-            string prefix = deformerDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            string prefix = venvDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
             return fullExe.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
         }
@@ -334,6 +356,13 @@ public static class StemTimeEstimator
             StemEstimateKind.AudioSeparator => useCudaGpu
                 ? (0.12, 0.30, 6.0, 11.0, false)
                 : (0.55, 1.30, 6.0, 10.0, false),
+            // the CUDA rates are estimates, not measured
+            StemEstimateKind.StemFissionSmall => useCudaGpu
+                ? (0.05, 0.12, 8.0, 20.0, false)
+                : (1.0, 1.8, 10.0, 25.0, false),
+            StemEstimateKind.StemFissionLargeVocals => useCudaGpu
+                ? (0.30, 0.70, 15.0, 35.0, false)
+                : (6.0, 10.0, 20.0, 45.0, false),
             _ => (0.45, 1.35, 5.0, 10.0, false),
         };
 

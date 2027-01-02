@@ -226,4 +226,96 @@ final class RunnerInstallerTests: XCTestCase {
         XCTAssertEqual(cleared.licenseTier, .cleared)
         XCTAssertFalse(StemsFile.isRestrictedRunnerID("managed-audio-separator"))
     }
+
+    // MARK: Meta Stem Fission
+
+    private func stemFissionRunner(_ id: String, name: String, model: String, mode: String) throws -> ManagedStemRunnerStatus {
+        let weights = "/tmp/runners/checkpoints/stem-fission"
+        let json: [String: Any] = [
+            "id": id, "name": name, "stems_label": "4스템", "code_license": "MIT",
+            "weights_license": "MIT (Meta / PupuM2D 고지 포함 · 학습 음원 미확인)", "license_tier": "unverified",
+            "non_commercial_only": false, "approx_size_mb": 2900, "venv_group": "stem-fission",
+            "entrypoint": "aftertake-stem-fission", "terms_url": "https://huggingface.co/facebook/stem-fission",
+            "source_url": "https://github.com/facebookresearch/stem-fission", "summary": "summary",
+            "installed": true, "registered": true, "sample_locked": "require",
+            "executable": "/tmp/runners/_venvs/stem-fission/bin/aftertake-stem-fission",
+            "checkpoint_path": weights, "checkpoints": ["\(weights)/encoder.pt", "\(weights)/separator.pt"],
+            "default_args": ["--weights-dir", weights, "--model", model, "--mode", mode, "--quality", "medium",
+                             "--channels", "{channels}", "--sample-rate", "{sample_rate}", "--device", "auto",
+                             "{input}", "--output-dir", "{output_dir}"],
+        ]
+        return try JSONDecoder().decode(ManagedStemRunnerStatus.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    func testStemFissionRunnerPresentationAndLicenseTier() throws {
+        let small = try stemFissionRunner("stem-fission-small", name: "Stem Fission v1-Small 4스템 (MIT)", model: "v1-Small", mode: "four")
+        let large = try stemFissionRunner(
+            "stem-fission-large-vocals", name: "Stem Fission v1-Large 보컬 전용 2스템 (MIT)", model: "v1-Large", mode: "pair"
+        )
+        for (runner, title) in [(small, "Stem Fission v1-Small"), (large, "Stem Fission v1-Large")] {
+            XCTAssertFalse(runner.isRestricted)
+            XCTAssertEqual(runner.sample_locked, "require")
+            let p = CustomStemRunnersSheet.presentation(for: runner)
+            XCTAssertEqual(p.title, title)
+            XCTAssertEqual(p.licenseBadge, "MIT")
+            XCTAssertFalse(p.isRestricted)
+            XCTAssertNotNil(p.variantTag)
+            XCTAssertNotEqual(p.headline, runner.summary)
+            let footnote = try XCTUnwrap(p.footnote)
+            XCTAssertTrue(footnote.contains("PupuM2D") && footnote.contains("Meta"))
+            // never research-only, and never cleared by itself
+            XCTAssertEqual(
+                StemsFile.classifyLicense(
+                    weightsLicense: runner.weights_license, provider: "external", tool: runner.name,
+                    runnerID: runner.id, termsURL: runner.terms_url
+                ),
+                .unverified
+            )
+        }
+    }
+
+    func testStemFissionRunnerTimeEstimates() throws {
+        XCTAssertEqual(StemEstimateTarget.fromManagedRunner(id: "stem-fission-small"), .stemFissionSmall)
+        XCTAssertEqual(StemEstimateTarget.fromManagedRunner(id: "managed-stem-fission-small-2"), .stemFissionSmall)
+        XCTAssertEqual(StemEstimateTarget.fromManagedRunner(id: "stem-fission-large-vocals"), .stemFissionLargeVocals)
+        XCTAssertEqual(StemEstimateTarget.fromManagedRunner(id: "managed-stem-fission-large-vocals"), .stemFissionLargeVocals)
+
+        func custom(_ id: String, args: [String]) -> StemEstimateTarget {
+            .fromCustomRunner(CustomStemRunner(id: id, name: "Mine", executable: "/opt/aftertake-stem-fission", args: args))
+        }
+        XCTAssertEqual(custom("r", args: ["--model", "v1-Large", "{input}"]), .stemFissionLargeVocals)
+        XCTAssertEqual(custom("large", args: ["--model", "v1-Small", "{input}"]), .stemFissionSmall)
+        XCTAssertEqual(custom("large", args: ["{input}"]), .stemFissionLargeVocals)
+        XCTAssertEqual(custom("r", args: ["{input}"]), .stemFissionSmall)
+
+        func estimate(
+            _ target: StemEstimateTarget, device: String = "auto", appleSilicon: Bool = true, quality: String = "fast"
+        ) -> StemTimeEstimate {
+            StemTimeEstimator.estimate(
+                target: target, songDuration: 200, quality: quality, isAppleSilicon: appleSilicon,
+                runnerArgs: ["--model", "x", "--quality", "medium", "--device", device, "{input}", "--output-dir", "{output_dir}"]
+            )
+        }
+        let small = estimate(.stemFissionSmall), large = estimate(.stemFissionLargeVocals)
+        XCTAssertEqual([small.minSeconds, small.maxSeconds], [60, 120])          // 200 s × 0.27–0.45 + 8–20 s
+        XCTAssertEqual([large.minSeconds, large.maxSeconds], [480, 840])         // 200 s × 2.4–4.0 + 15–35 s
+        XCTAssertEqual(estimate(.stemFissionSmall, device: "mps"), small)
+        XCTAssertEqual(estimate(.stemFissionSmall, quality: "precise"), small, "the runner keeps its own --quality")
+        let smallCPU = estimate(.stemFissionSmall, device: "cpu"), largeCPU = estimate(.stemFissionLargeVocals, device: "cpu")
+        XCTAssertEqual([smallCPU.minSeconds, smallCPU.maxSeconds], [240, 360])   // rounded to whole minutes
+        XCTAssertEqual([largeCPU.minSeconds, largeCPU.maxSeconds], [1200, 2040])
+        XCTAssertEqual(estimate(.stemFissionLargeVocals, appleSilicon: false), largeCPU)
+        XCTAssertNil(largeCPU.exceedsTimeoutWarning(timeoutSeconds: 7200))
+        XCTAssertTrue(small.weightsCached)
+
+        let root = URL(fileURLWithPath: "/tmp/aftertake-runners-sf", isDirectory: true)
+        let exe = root.appendingPathComponent("_venvs/stem-fission/bin/aftertake-stem-fission").path
+        XCTAssertTrue(StemTimeEstimator.isManagedStemFissionExecutable(exe, runnersRoot: root))
+        XCTAssertTrue(StemTimeEstimator.isManagedRunnerExecutable(exe, runnersRoot: root))
+        XCTAssertFalse(StemTimeEstimator.isManagedDeFormerExecutable(exe, runnersRoot: root))
+        XCTAssertFalse(StemTimeEstimator.isManagedRunnerExecutable("/opt/aftertake-stem-fission", runnersRoot: root))
+        let deformer = root.appendingPathComponent("_venvs/deformer/bin/deformer-separate").path
+        XCTAssertTrue(StemTimeEstimator.isManagedRunnerExecutable(deformer, runnersRoot: root))
+        XCTAssertFalse(StemTimeEstimator.isManagedStemFissionExecutable(deformer, runnersRoot: root))
+    }
 }

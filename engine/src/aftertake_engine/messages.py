@@ -1410,6 +1410,71 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "PyTorch ベースの Demucs CLI です。コードは MIT ですが、htdemucs などの公開重みは研究・非商用専用（#327、MUSDB18）のため、商用リリース曲には使えません。",
         "zh-Hans": "基于 PyTorch 的 Demucs CLI。代码为 MIT，但 htdemucs 等公开权重仅限研究和非商业用途（#327、MUSDB18），不能用于商业发行。",
     },
+    "Stem Fission 실행에 필요한 패키지 설치 중… (PyTorch 포함으로 몇 분 걸릴 수 있어요)": {
+        "en": "Installing the packages Stem Fission needs… (PyTorch included, this can take a few minutes)",
+        "ja": "Stem Fission に必要なパッケージをインストール中…（PyTorch を含むため数分かかることがあります）",
+        "zh-Hans": "正在安装 Stem Fission 所需的软件包…（包含 PyTorch，可能需要几分钟）",
+    },
+    "Stem Fission 공식 소스 내려받는 중…": {
+        "en": "Downloading the official Stem Fission source…",
+        "ja": "Stem Fission の公式ソースをダウンロード中…",
+        "zh-Hans": "正在下载 Stem Fission 官方源代码…",
+    },
+    "Stem Fission 소스 압축 구조가 예상과 달라요.": {
+        "en": "The Stem Fission source archive layout is not what was expected.",
+        "ja": "Stem Fission のソースアーカイブ構成が想定と異なります。",
+        "zh-Hans": "Stem Fission 源码压缩包结构与预期不符。",
+    },
+    "Stem Fission 라이선스 고지 파일이 예상과 달라요: {name}": {
+        "en": "A Stem Fission licence notice is not what was expected: {name}",
+        "ja": "Stem Fission のライセンス告知ファイルが想定と異なります：{name}",
+        "zh-Hans": "Stem Fission 许可证声明文件与预期不符：{name}",
+    },
+    "Stem Fission 체크포인트 내려받는 중… ({name})": {
+        "en": "Downloading the Stem Fission checkpoint… ({name})",
+        "ja": "Stem Fission のチェックポイントをダウンロード中…（{name}）",
+        "zh-Hans": "正在下载 Stem Fission 检查点…（{name}）",
+    },
+    "내려받은 체크포인트의 크기가 예상과 달라요: {name}": {
+        "en": "The downloaded checkpoint is not the expected size: {name}",
+        "ja": "ダウンロードしたチェックポイントのサイズが想定と異なります：{name}",
+        "zh-Hans": "下载的检查点大小与预期不符：{name}",
+    },
+    "Stem Fission v1-Small 4스템 (MIT)": {
+        "en": "Stem Fission v1-Small 4 stems (MIT)",
+        "ja": "Stem Fission v1-Small 4ステム（MIT）",
+        "zh-Hans": "Stem Fission v1-Small 4 分轨（MIT）",
+    },
+    "Stem Fission v1-Large 보컬 전용 2스템 (MIT)": {
+        "en": "Stem Fission v1-Large vocals-only 2 stems (MIT)",
+        "ja": "Stem Fission v1-Large ボーカル専用 2ステム（MIT）",
+        "zh-Hans": "Stem Fission v1-Large 人声专用 2 分轨（MIT）",
+    },
+    "4스템 · 보컬/드럼/베이스/그 밖": {
+        "en": "4 stems · vocals/drums/bass/other",
+        "ja": "4ステム・ボーカル/ドラム/ベース/その他",
+        "zh-Hans": "4 分轨 · 人声/鼓/贝斯/其他",
+    },
+    "2스템 · 보컬/반주": {
+        "en": "2 stems · vocals/instrumental",
+        "ja": "2ステム・ボーカル/伴奏",
+        "zh-Hans": "2 分轨 · 人声/伴奏",
+    },
+    "MIT (Meta / PupuM2D 고지 포함 · 학습 음원 미확인)": {
+        "en": "MIT (Meta / PupuM2D notices included · training audio unverified)",
+        "ja": "MIT（Meta / PupuM2D の告知を含む・学習音源は未確認）",
+        "zh-Hans": "MIT（含 Meta / PupuM2D 声明 · 训练音频未经核实）",
+    },
+    "Meta가 MIT로 공개한 Stem Fission의 작은 모델로 보컬·드럼·베이스·그 밖 4개로 나눠요. 합이 원곡과 샘플 단위로 맞는지 확인한 뒤에만 가져와요. 학습에 쓴 음원은 공개되지 않아 확인되지 않았고, Meta의 공식 제품이 아니에요.": {
+        "en": "Splits a song into vocals, drums, bass and other with the small model of Stem Fission, which Meta published under MIT. The stems are imported only after AfterTake checks that they add up to the song sample for sample. The training audio is undisclosed and unverified, and this is not an official Meta product.",
+        "ja": "Meta が MIT で公開した Stem Fission の小さいモデルで、ボーカル・ドラム・ベース・その他の 4 つに分けます。合計が原曲とサンプル単位で一致することを確認してから取り込みます。学習に使われた音源は非公開で未確認です。Meta の公式製品ではありません。",
+        "zh-Hans": "使用 Meta 以 MIT 许可证公开的 Stem Fission 小模型，将歌曲分为人声、鼓、贝斯和其他 4 条分轨。只有在确认各分轨相加与原曲逐采样一致后才会导入。训练所用音频未公开，未经核实；这不是 Meta 的官方产品。",
+    },
+    "Stem Fission의 큰 모델로 보컬만 뽑고, 원곡에서 보컬을 뺀 나머지를 반주로 만들어요. 작은 모델과 가상환경을 함께 쓰고, CPU에서는 오래 걸려요. 학습에 쓴 음원은 공개되지 않아 확인되지 않았고, Meta의 공식 제품이 아니에요.": {
+        "en": "Extracts only the vocals with the large model of Stem Fission and makes the instrumental from the song minus those vocals. It shares the small model's environment and takes long on a CPU. The training audio is undisclosed and unverified, and this is not an official Meta product.",
+        "ja": "Stem Fission の大きいモデルでボーカルだけを抜き出し、原曲からボーカルを引いた残りを伴奏にします。小さいモデルと仮想環境を共有し、CPU では時間がかかります。学習に使われた音源は非公開で未確認です。Meta の公式製品ではありません。",
+        "zh-Hans": "使用 Stem Fission 大模型只提取人声，再用原曲减去人声得到伴奏。与小模型共用同一虚拟环境，在 CPU 上耗时较长。训练所用音频未公开，未经核实；这不是 Meta 的官方产品。",
+    },
     "스템 오디오에 손상된 샘플(NaN/Inf)이 있어요: {name}": {
         "en": "Stem audio contains invalid samples (NaN/Inf): {name}",
         "ja": "ステム音声に破損したサンプル（NaN/Inf）が含まれています: {name}",

@@ -10,11 +10,13 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from aftertake_engine import mcp_server, project, stems, stems_custom, stems_runner_install as installer
+from aftertake_engine import mcp_server, messages, project, stems, stems_custom, stems_runner_install as installer
 from aftertake_engine.project import ProjectError
+from oshelp import symlink
 
 
 def _make_tar(path: Path, entries: list[tuple[str, bytes | str, str]]) -> Path:
@@ -53,7 +55,8 @@ def test_catalog_and_nc_feature_flag(tmp_path: Path, monkeypatch: pytest.MonkeyP
     _setup_isolated_env(tmp_path, monkeypatch)
     full = installer.list_managed_runners()
     ids = [r["id"] for r in full]
-    assert ids == ["deformer-m", "deformer-s", "audio-separator", "demucs-cli"]
+    assert ids == ["deformer-m", "deformer-s", "audio-separator", "demucs-cli",
+                   "stem-fission-small", "stem-fission-large-vocals"]
     dm = next(r for r in full if r["id"] == "deformer-m")
     assert dm["non_commercial_only"] is True
     assert dm["code_license"] == "CC-BY-NC-4.0"
@@ -62,7 +65,7 @@ def test_catalog_and_nc_feature_flag(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("AFTERTAKE_DISABLE_NC_RUNNER_INSTALL", "1")
     filtered = installer.list_managed_runners()
     # the Demucs CLI's public weights are research-only (#327): gated like DeFormer
-    assert [r["id"] for r in filtered] == ["audio-separator"]
+    assert [r["id"] for r in filtered] == ["audio-separator", "stem-fission-small", "stem-fission-large-vocals"]
     with pytest.raises(ProjectError):
         installer.install_managed_runner("deformer-m", accept_terms=True, accept_noncommercial=True)
     with pytest.raises(ProjectError):
@@ -3412,3 +3415,322 @@ def test_switch_journal_j1_receipt_probe_error_aborts_install_and_rolls_back_sib
     assert installer._read_receipt("deformer-m")["accelerator"] == "cpu"
     assert not installer._receipt_path("deformer-s").exists()
     assert not installer._switch_journal_path("deformer").exists()
+
+
+# -- Meta Stem Fission: two runners, one environment, one folder of checkpoints --------------------------
+SF_SMALL, SF_LARGE = "stem-fission-small", "stem-fission-large-vocals"
+
+
+def _fake_stem_fission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Fake uv and downloads, with the pins pointed at what the fakes hand out: (uv calls, downloads, file bytes)."""
+    calls: list[list[str]] = []
+    downloads: list[str] = []
+    notices = {"LICENSE": b"MIT (Meta)\n", "LICENSE_PupuM2D": b"MIT (PupuM2D)\n"}
+    blobs: dict[str, bytes] = {}
+    fake_uv = tmp_path / "bin" / "uv"
+    fake_uv.parent.mkdir(parents=True, exist_ok=True)
+    fake_uv.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_uv.chmod(0o755)
+    monkeypatch.setattr(installer, "ensure_uv", lambda **kw: fake_uv)
+    monkeypatch.setattr(installer, "runner_accelerator_info",
+                        lambda: {"accelerator": "cpu", "cuda_tag": None, "gpu_name": None})
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {"packages": {"torch": "2.16.0"}})
+
+    specs = []
+    for spec in installer.MANAGED_RUNNERS:
+        if spec["kind"] == "stem-fission":
+            rows = []
+            for name, _, _ in spec["checkpoints"]:
+                blobs[name] = b"weights of " + name.encode()
+                rows.append((name, len(blobs[name]), hashlib.sha256(blobs[name]).hexdigest()))
+            spec = {**spec, "checkpoints": tuple(rows)}
+        specs.append(spec)
+    monkeypatch.setattr(installer, "MANAGED_RUNNERS", tuple(specs))
+    monkeypatch.setattr(installer, "_RUNNERS_BY_ID", {s["id"]: s for s in specs})
+    monkeypatch.setattr(installer, "_STEM_FISSION_LICENSES", tuple(
+        (name, hashlib.sha256(data).hexdigest()) for name, data in notices.items()))
+
+    def _download(url: str, dest: Path, *, expected_sha256: str | None = None, **kw) -> Path:
+        downloads.append(url)
+        if dest.name.endswith(".tar.gz"):
+            assert url == installer.STEM_FISSION_ARCHIVE_URL
+            assert expected_sha256 == installer.STEM_FISSION_ARCHIVE_SHA256
+            _make_tar(dest, [("stem-fission-x/pyproject.toml", "[project]\nname='stem-fission'\n", "file"),
+                             *((f"stem-fission-x/{n}", d, "file") for n, d in notices.items())])
+        else:
+            assert hashlib.sha256(blobs[dest.name]).hexdigest() == expected_sha256
+            dest.write_bytes(blobs[dest.name])
+        return dest
+
+    def _run(argv: list[str], **kw) -> None:
+        calls.append(list(argv))
+        if argv[1] == "venv":
+            bin_dir = installer._venv_bin_dir(Path(argv[-1]))
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            installer._venv_python(Path(argv[-1])).write_text("python", encoding="utf-8")
+        elif argv[-1].endswith(".whl"):
+            assert Path(argv[-1]).is_file()
+            venv_py = Path(argv[argv.index("--python") + 1])
+            installer._venv_entrypoint(venv_py.parent.parent, "aftertake-stem-fission").write_text("x", encoding="utf-8")
+
+    monkeypatch.setattr(installer, "_download_verified", _download)
+    monkeypatch.setattr(installer, "_run_streaming", _run)
+    return SimpleNamespace(calls=calls, downloads=downloads, blobs=blobs, notices=notices)
+
+
+def _listed(rid: str) -> dict:
+    return next(r for r in installer.list_managed_runners() if r["id"] == rid)
+
+
+def test_stem_fission_specs_are_pinned_and_unverified() -> None:
+    from aftertake_engine import models
+
+    small, large = installer._RUNNERS_BY_ID[SF_SMALL], installer._RUNNERS_BY_ID[SF_LARGE]
+    assert small["checkpoints"] == (
+        ("stem-fission-v1-Small-encoder-da2aaa09.pt", 1612655987,
+         "da2aaa09c546e89a4cb7329797e0dc8c7430befb42652e62fe184f6b71b3ceee"),
+        ("stem-fission-v1-Small-separator-967e9642.pt", 161745483,
+         "967e9642af28005e741453542be00846cccb0dbd58bff67c0164514f60ebcef3"))
+    assert large["checkpoints"] == (
+        ("stem-fission-v1-Large-encoder-8045edcd.pt", 3358700595,
+         "8045edcdb23bb2c459b9a8ffc6d4654a3938d0bc255d7e64f1b551ba56318269"),
+        ("stem-fission-v1-Large-vocals-9b7b98a7.pt", 259305076,
+         "9b7b98a72ad7f755ece33f4487fbeaedb1675a5706ea5548097a0d4332ce6331"))
+    assert (small["default_timeout_seconds"], large["default_timeout_seconds"]) == (3600, 7200)
+    for spec in (small, large):
+        assert spec["sample_locked"] == "require" and spec["non_commercial_only"] is False
+        assert models.classify_license(spec) == "unverified"
+        # and by its words alone, in every language the app shows them in, without the tier written beside them
+        names = [spec["name"], *messages.TABLE[spec["name"]].values()]
+        weights = [spec["weights_license"], *messages.TABLE[spec["weights_license"]].values()]
+        for name, weights_license in zip(names, weights, strict=True):
+            bare = {"provider": "external", "tool": name, "weights_license": weights_license,
+                    "runner_id": spec["id"], "terms_url": spec["terms_url"]}
+            assert models.classify_license(bare) == "unverified"
+            assert models.classify_license({**bare, "runner_id": f"managed-{spec['id']}"}) == "unverified"
+            assert models.classify_license(name) == models.classify_license(weights_license) == "unverified"
+            assert stems._normalize_import_source(bare)["license_tier"] == "unverified"
+        for text in (spec["name"], spec["stems_label"], spec["summary"], spec["weights_license"]):
+            assert set(messages.TABLE[text]) == {"en", "ja", "zh-Hans"}
+
+
+def test_stem_fission_install_steps_receipt_and_registration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aftertake_engine import models
+
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    fake = _fake_stem_fission(tmp_path, monkeypatch)
+    res = installer.install_managed_runner(SF_SMALL, accept_terms=True)          # no non-commercial consent asked
+
+    pips = [c for c in fake.calls if c[1:3] == ["pip", "install"]]
+    assert len(pips) == 3
+    deps, source, wheel = pips
+    assert deps[-4:] == ["torch>=2.11", "torchaudio>=2.11", "soundfile", "numpy"] and "--no-deps" not in deps
+    assert "--no-deps" in source and Path(source[-1]).name == "stem-fission-x"
+    assert "--no-deps" in wheel and Path(wheel[-1]).name == "aftertake_stem_fission-1.0.0-py3-none-any.whl"
+    for call in pips:
+        assert call[call.index("--exclude-newer") + 1] == installer.PYPI_EXCLUDE_NEWER
+    assert not any("torchcodec" in arg for call in fake.calls for arg in call)
+    base = f"https://huggingface.co/facebook/stem-fission/resolve/{installer.STEM_FISSION_HF_REV}/"
+    names = [n for n, _, _ in installer._RUNNERS_BY_ID[SF_SMALL]["checkpoints"]]
+    assert fake.downloads == [installer.STEM_FISSION_ARCHIVE_URL, *(base + n for n in names)]
+
+    weights = runner_root / "checkpoints" / "stem-fission"
+    assert {p.name for p in weights.iterdir()} == {*names, "LICENSE", "LICENSE_PupuM2D"}
+    assert {n: (weights / n).read_bytes() for n in fake.notices} == fake.notices
+
+    receipt = res["receipt"]
+    assert receipt["source_commit"] == installer.STEM_FISSION_COMMIT
+    assert receipt["hf_revision"] == installer.STEM_FISSION_HF_REV
+    assert receipt["checkpoint_path"] == str(weights)
+    assert receipt["checkpoints"] == [
+        {"filename": n, "bytes": len(fake.blobs[n]), "sha256": hashlib.sha256(fake.blobs[n]).hexdigest()} for n in names]
+    saved = stems_custom.get_runner(SF_SMALL)
+    assert saved["args"] == [
+        "--weights-dir", str(weights), "--model", "v1-Small", "--mode", "four", "--quality", "medium",
+        "--channels", "{channels}", "--sample-rate", "{sample_rate}", "--device", "auto",
+        "{input}", "--output-dir", "{output_dir}"]
+    assert saved["sample_locked"] == "require" and saved["timeout_seconds"] == 3600
+    assert saved["commercial_cleared"] is False
+    assert models.classify_license({"provider": "external", "tool": saved["name"], "runner_id": saved["id"],
+                                    "terms_url": saved["terms_url"]}) == "unverified"
+    assert installer.managed_tier_for_executable(saved["executable"]) == "unverified"
+    assert stems_custom._inferred_restricted_tier(Path(saved["executable"]), saved["args"]) is None
+    row = _listed(SF_SMALL)
+    assert row["installed"] and row["registered"] and not row["partial"]
+    assert row["checkpoint_path"] == str(weights) and row["checkpoints"] == [str(weights / n) for n in names]
+    assert row["installed_bytes"] >= sum(len(fake.blobs[n]) for n in names)
+    assert row["default_args"] == saved["args"]
+
+
+def test_stem_fission_runners_share_the_environment_not_the_weights(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    fake = _fake_stem_fission(tmp_path, monkeypatch)
+    installer.install_managed_runner(SF_SMALL, accept_terms=True)
+    assert _listed(SF_LARGE)["installed"] is False and _listed(SF_LARGE)["partial"] is False
+    installer.install_managed_runner(SF_LARGE, accept_terms=True)
+    assert sum(c[1] == "venv" for c in fake.calls) == 1                          # one environment for both
+    large = stems_custom.get_runner(SF_LARGE)
+    assert large["timeout_seconds"] == 7200
+    assert large["args"][2:8] == ["--model", "v1-Large", "--mode", "pair", "--quality", "medium"]
+
+    venv = runner_root / "_venvs" / "stem-fission"
+    weights = runner_root / "checkpoints" / "stem-fission"
+    small_names = {n for n, _, _ in installer._RUNNERS_BY_ID[SF_SMALL]["checkpoints"]}
+    large_names = {n for n, _, _ in installer._RUNNERS_BY_ID[SF_LARGE]["checkpoints"]}
+    out = installer.uninstall_managed_runner(SF_SMALL)
+    assert out["removed_checkpoint"] and not out["removed_venv"] and out["removed_registration"]
+    assert {p.name for p in weights.iterdir()} == {*large_names, "LICENSE", "LICENSE_PupuM2D"}
+    assert venv.is_dir() and _listed(SF_LARGE)["installed"]
+    assert _listed(SF_SMALL)["partial"] is False
+    assert [r["id"] for r in stems_custom.load_runners()] == [SF_LARGE]
+
+    installer.install_managed_runner(SF_SMALL, accept_terms=True)
+    assert {p.name for p in weights.iterdir()} == {*small_names, *large_names, "LICENSE", "LICENSE_PupuM2D"}
+    installer.uninstall_managed_runner(SF_LARGE)
+    assert installer.uninstall_managed_runner(SF_SMALL)["removed_venv"] is True
+    assert not venv.exists() and not weights.exists() and stems_custom.load_runners() == []
+
+
+def test_stem_fission_keeps_a_checkpoint_an_installed_sibling_also_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_stem_fission(tmp_path, monkeypatch)
+    specs = installer._RUNNERS_BY_ID
+    shared = specs[SF_SMALL]["checkpoints"][0]
+    both = {**specs, SF_LARGE: {**specs[SF_LARGE], "checkpoints": (shared, specs[SF_LARGE]["checkpoints"][1])}}
+    monkeypatch.setattr(installer, "_RUNNERS_BY_ID", both)
+    monkeypatch.setattr(installer, "MANAGED_RUNNERS", tuple(both.values()))
+    installer.install_managed_runner(SF_SMALL, accept_terms=True)
+    installer.install_managed_runner(SF_LARGE, accept_terms=True)
+    weights = runner_root / "checkpoints" / "stem-fission"
+    installer.uninstall_managed_runner(SF_SMALL)
+    assert (weights / shared[0]).is_file() and _listed(SF_LARGE)["installed"]
+    installer.uninstall_managed_runner(SF_LARGE)
+    assert not weights.exists()
+
+
+def test_stem_fission_partial_installs_are_listed_repaired_and_cleaned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    fake = _fake_stem_fission(tmp_path, monkeypatch)
+    weights = runner_root / "checkpoints" / "stem-fission"
+    weights.mkdir(parents=True)
+    (first, _, _), (second, _, _) = installer._RUNNERS_BY_ID[SF_LARGE]["checkpoints"]
+    stale = weights / f".{second}.999999.tmp"                                    # a download that stopped half-way
+    stale.write_bytes(b"half")
+    assert _listed(SF_LARGE)["partial"] is True and _listed(SF_SMALL)["partial"] is False
+    out = installer.uninstall_managed_runner(SF_LARGE)
+    assert out["removed_tmp"] == 1 and not weights.exists() and _listed(SF_LARGE)["partial"] is False
+
+    installer.install_managed_runner(SF_LARGE, accept_terms=True)
+    (weights / second).unlink()                                                  # the second file went missing
+    row = _listed(SF_LARGE)
+    assert row["partial"] and not row["installed"] and row["checkpoints"] == [] and row["installed_bytes"] == 0
+    fake.downloads.clear()
+    installer.install_managed_runner(SF_LARGE, accept_terms=True)
+    assert [u.rsplit("/", 1)[1] for u in fake.downloads[1:]] == [second]         # the intact one is kept
+    assert _listed(SF_LARGE)["installed"]
+
+    (weights / second).write_bytes(b"short")                                     # cut off: seen without hashing
+    assert _listed(SF_LARGE)["partial"] is True
+    (weights / first).write_bytes(b"x" * len(fake.blobs[first]))                 # right size, wrong bytes
+    fake.downloads.clear()
+    installer.install_managed_runner(SF_LARGE, accept_terms=True)
+    assert [u.rsplit("/", 1)[1] for u in fake.downloads[1:]] == [first, second]
+    assert {n: (weights / n).read_bytes() for n in (first, second)} == {n: fake.blobs[n] for n in (first, second)}
+
+
+def test_stem_fission_refuses_changed_licence_notices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner_root, cfg = _setup_isolated_env(tmp_path, monkeypatch)
+    fake = _fake_stem_fission(tmp_path, monkeypatch)
+    for name in ("LICENSE", "LICENSE_PupuM2D"):
+        good = fake.notices[name]
+        fake.notices[name] = good + b"changed"
+        with pytest.raises(ProjectError, match=name):
+            installer.install_managed_runner(SF_SMALL, accept_terms=True)
+        fake.notices[name] = good
+    assert not cfg.exists() and _listed(SF_SMALL)["installed"] is False
+    assert not any(c[-1].endswith(".whl") for c in fake.calls)
+
+
+def test_stem_fission_refuses_a_linked_weights_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_stem_fission(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "mine"
+    elsewhere.mkdir()
+    names = [n for n, _, _ in installer._RUNNERS_BY_ID[SF_SMALL]["checkpoints"]]
+    for name in names:
+        (elsewhere / name).write_bytes(b"mine")
+    (runner_root / "checkpoints").mkdir(parents=True)
+    symlink(runner_root / "checkpoints" / "stem-fission", elsewhere)
+    with pytest.raises(ProjectError):
+        installer.install_managed_runner(SF_SMALL, accept_terms=True)
+    with pytest.raises(ProjectError):
+        installer.uninstall_managed_runner(SF_SMALL)
+    assert _listed(SF_SMALL)["installed"] is False
+    assert sorted(p.name for p in elsewhere.iterdir()) == sorted(names)          # nothing of the user's was touched
+
+
+@pytest.mark.parametrize("rid", [SF_SMALL, SF_LARGE])
+def test_stem_fission_switch_journal_insert_is_validated_and_rolled_back(
+    rid: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crash right after the receipt was written: the next start takes the registration and receipt back."""
+    _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_stem_fission(tmp_path, monkeypatch)
+    receipt_p = installer._receipt_path(rid)
+    real_write = installer.write_json
+
+    class Crash(BaseException):
+        pass
+
+    def _write(path, data):
+        real_write(path, data)
+        if Path(path) == receipt_p:
+            raise Crash
+
+    with monkeypatch.context() as crash:
+        crash.setattr(installer, "write_json", _write)
+        crash.setattr(installer, "_recover_interrupted_switch_locked", lambda group: "none")   # a dead process
+        with pytest.raises(Crash):
+            installer.install_managed_runner(rid, accept_terms=True)
+    journal = installer._switch_journal_path("stem-fission")
+    doc = json.loads(journal.read_text(encoding="utf-8"))
+    assert doc["registry_mode"] == "insert" and doc["registry"]["expected"]["id"] == rid
+    assert receipt_p.is_file() and [r["id"] for r in stems_custom.load_runners()] == [rid]
+
+    sibling = installer._RUNNERS_BY_ID[SF_LARGE if rid == SF_SMALL else SF_SMALL]
+    for change in ({"args": [a.replace("medium", "highest") for a in doc["registry"]["expected"]["args"]]},
+                   {"args": installer._default_args(sibling, installer._checkpoint_arg(sibling))},
+                   {"timeout_seconds": 1800}, {"sample_locked": "off"}, {"commercial_cleared": True}):
+        bad = json.loads(json.dumps(doc))
+        bad["registry"]["expected"].update(change)
+        journal.write_text(json.dumps(bad), encoding="utf-8")
+        assert installer.recover_interrupted_runner_switches()["stem-fission"] == "blocked", change
+        assert receipt_p.is_file() and len(stems_custom.load_runners()) == 1
+        assert _listed(rid)["partial"] is True
+
+    journal.write_text(json.dumps(doc), encoding="utf-8")
+    assert installer.recover_interrupted_runner_switches()["stem-fission"] == "recovered"
+    assert not journal.exists() and not receipt_p.exists() and stems_custom.load_runners() == []
+    installer.install_managed_runner(rid, accept_terms=True)
+    assert _listed(rid)["installed"] and not journal.exists()
+
+
+def test_stem_fission_cuda_flags_and_sizes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup_isolated_env(tmp_path, monkeypatch)
+    fake = _fake_stem_fission(tmp_path, monkeypatch)
+    assert (_listed(SF_SMALL)["approx_size_mb"], _listed(SF_LARGE)["approx_size_mb"]) == (2900, 4800)
+    monkeypatch.setattr(installer, "runner_accelerator_info",
+                        lambda: {"accelerator": "cuda", "cuda_tag": "cu128", "gpu_name": "RTX"})
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {"packages": {"torch": "2.11.0+cu128"}})
+    assert (_listed(SF_SMALL)["approx_size_mb"], _listed(SF_LARGE)["approx_size_mb"]) == (5600, 7500)
+    res = installer.install_managed_runner(SF_LARGE, accept_terms=True)
+    deps = next(c for c in fake.calls if c[1:3] == ["pip", "install"])
+    assert deps[deps.index("--torch-backend") + 1] == "cu128" and "torch=false" in deps
+    assert not any("torchcodec" in arg for call in fake.calls for arg in call)
+    assert res["receipt"]["accelerator"] == "cuda"

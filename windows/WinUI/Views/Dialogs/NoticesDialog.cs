@@ -63,11 +63,13 @@ internal static class NoticesDialog
                 Paragraph(T("• Kim MelBand RoFormer (보컬 분리 · 약 435 MB MLX / 464 MB ONNX): 가중치는 2026-04-22 MIT 재라이선스(#18)이나, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔습니다(#3). 최초 실행 전 동의가 필요합니다."));
                 Paragraph(T("• SubRoformer 48k (4스템 고품질 · 약 207 MB MLX / ONNX): 코드·가중치 MIT(arXiv:2611.08130)이나 MUSDB18-HQ 100곡과 내부 500곡 학습 데이터 조건 안내 동의가 필요합니다."));
                 Paragraph(T("• SCNet Base / SCNet-large (4스템 · 약 13 MB / 45 MB): 가중치는 MIT(#35)이나 MUSDB18-HQ(교육·비상업 데이터셋)로 학습되었습니다."));
+                Paragraph(T("• Meta Stem Fission v1-Small · v1-Large (4스템 · 보컬 2스템, 외부 러너): 코드·가중치는 MIT이고 함께 쓰인 PupuM2D도 MIT입니다. 설치 파일에는 포함되지 않으며, 동의 시 공식 출처에서 고정된 버전을 SHA-256으로 확인해 두 라이선스 고지와 함께 격리 폴더에 설치합니다. 학습에 쓴 음원은 공개되지 않아 결과 스템은 ‘상업 사용 미확인’으로 표시됩니다. Meta의 공식 제품이 아니며 Meta가 제휴·보증하지 않습니다."));
                 Paragraph(T("• 기타 온디맨드 모델: RMVPE(MIT · 약 177 MB), Basic Pitch(Apache-2.0 · 약 0.23 MB), Beat This!(MIT · 약 182 MB), LAION CLAP(Apache-2.0 · 약 590 MB) — 해당 분석/검색 기능 실행 시 자동 다운로드됩니다."));
                 foreach (var row in new (string Text, string Url)[][]
                 {
                     [("Kim 모델 카드", "https://huggingface.co/mlx-community/mel-roformer-kim-vocal-2-mlx"), ("Kim #3 데이터셋 공지", "https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3")],
                     [("SubRoformer 카드", "https://huggingface.co/archimickey/SubRoformer"), ("SCNet Base 카드", "https://huggingface.co/audiojs/scnet"), ("SCNet #35 라이선스", "https://github.com/starrytong/SCNet/issues/35")],
+                    [("Stem Fission 카드", "https://huggingface.co/facebook/stem-fission"), ("Stem Fission GitHub", "https://github.com/facebookresearch/stem-fission")],
                 })
                     body.Children.Add(Row(14, row.Select(link => new HyperlinkButton { Content = T(link.Text), NavigateUri = new Uri(link.Url), Padding = new Thickness(0) }).ToArray()));
                 Heading(T("3. 사용자 책임 및 상업 발매 안내"));

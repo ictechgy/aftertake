@@ -861,6 +861,9 @@ _OS_ONLY_ATTRS = {
     "subprocess": {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"},
 }
 _OS_ONLY_MODULES = {"fcntl", "msvcrt", "winreg", "_winapi"}
+# A file that is installed alone into a runner's own environment cannot import `_os`: the one call it may make
+# itself, each with its Windows side written out (test_the_standalone_wrapper_...).
+_STANDALONE = {"_stem_fission_wrapper.py": {"subprocess.run"}}
 
 
 def _docstrings(tree) -> set[int]:
@@ -917,9 +920,31 @@ def test_platform_code_lives_only_in_os_py():
     breaks (or does something else) on Windows; call the `_os` function instead."""
     found = {}
     for path in sorted(SRC.rglob("*.py")):
-        if path.name != "_os.py" and (hits := _platform_code(path.read_text(encoding="utf-8"))):
+        if path.name == "_os.py":
+            continue
+        allowed = _STANDALONE.get(path.name, set())
+        hits = [h for h in _platform_code(path.read_text(encoding="utf-8")) if h.split(": ", 1)[1] not in allowed]
+        if hits:
             found[path.name] = hits
     assert found == {}
+
+
+def test_the_standalone_wrapper_is_standalone_and_opens_no_console_window():
+    """What `_STANDALONE` lets through: one ffmpeg call, by a file that really has no engine to call, which asks
+    Windows for no console window as `_os.run` does."""
+    for name, allowed in _STANDALONE.items():
+        tree = ast.parse((SRC / name).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                assert node.level == 0 and not (node.module or "").startswith("aftertake_engine")
+            elif isinstance(node, ast.Import):
+                assert not any(a.name.startswith("aftertake_engine") for a in node.names)
+        assert allowed == {"subprocess.run"}
+        calls = [c for c in _calls(tree, "run") if isinstance(c.func, ast.Attribute)]
+        assert len(calls) == 1
+        keywords = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
+        assert "CREATE_NO_WINDOW" in keywords["creationflags"] and keywords["stdin"] == "subprocess.DEVNULL"
+        assert "shell" not in keywords
 
 
 def test_project_reexports_the_lock_for_its_importers():
