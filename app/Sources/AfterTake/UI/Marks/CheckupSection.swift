@@ -14,6 +14,7 @@ struct CheckupSection: View {
         VStack(alignment: .leading, spacing: 14) {
             if model.checkup == nil {
                 emptyCheckupCard
+                    .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.checkupCard: $0] }
             } else {
                 summaryRow(listCount: list.count)
                 if places.isEmpty && notes.isEmpty {

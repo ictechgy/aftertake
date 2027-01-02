@@ -69,12 +69,13 @@ public sealed class OnboardingLogic(AppPreferences preferences, bool suppressed)
 
     /// <summary>A guide to what the user just opened. The song tour comes first: until it has been seen, a guide
     /// would only take its place.</summary>
-    public bool Trigger(ContextualGuide guide)
+    public bool Trigger(ContextualGuide guide, int stepCount = 1)
     {
         if (suppressed || IsOpen || !preferences.SpotlightTourSeen || preferences.OnboardingSkipped || preferences.GuidesSeen.GetValueOrDefault(Key(guide))) return false;
         Library = false;
         Guide = guide;
-        Count = 1;
+        Index = 0;
+        Count = Math.Max(1, stepCount);
         return true;
     }
 

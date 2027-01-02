@@ -57,8 +57,8 @@ final class SpotlightOnboardingTests: XCTestCase {
                     let gesture = SpotlightLayout.gestureRect(for: step, cutout: cutout, in: size)
                     XCTAssertFalse(cutout.isEmpty, label)
                     XCTAssertTrue(window.contains(cutout), label)
-                    // The artwork plays on the control or on a stage in the card, never on both and never on neither.
-                    XCTAssertEqual(gesture == nil, step.showcase != nil, label)
+                    // Artwork plays on the control, in the card stage, or is replaced by a real-UI coachmark (.panel).
+                    XCTAssertEqual(gesture == nil, step.showcase != nil || !step.coachmarkRows.isEmpty, label)
                     if let gesture {
                         XCTAssertFalse(gesture.isEmpty, label)
                         XCTAssertTrue(window.contains(gesture), label)
@@ -134,11 +134,17 @@ final class SpotlightOnboardingTests: XCTestCase {
                 let cutout = SpotlightLayout.cutoutRect(for: step, anchors: anchors, in: size)
                 XCTAssertNil(SpotlightLayout.gestureRect(for: step, cutout: cutout, in: size))
                 let form = SpotlightLayout.form(for: step)
-                XCTAssertEqual(form, .stacked(CGSize(width: 300, height: 164)))
-                for card in cards(form, "\(step) \(size)") {
-                    let origin = SpotlightLayout.captionOrigin(for: step, cutout: cutout, gesture: nil, cardSize: card, in: size)
-                    let stage = form.stageRect(in: CGRect(origin: origin, size: card))
-                    XCTAssertEqual(stage?.intersects(cutout), false, "\(step) \(size)")
+                if step == .stage {
+                    XCTAssertEqual(form, .stacked(CGSize(width: 300, height: 164)))
+                    for card in cards(form, "\(step) \(size)") {
+                        let origin = SpotlightLayout.captionOrigin(for: step, cutout: cutout, gesture: nil, cardSize: card, in: size)
+                        let stage = form.stageRect(in: CGRect(origin: origin, size: card))
+                        XCTAssertEqual(stage?.intersects(cutout), false, "\(step) \(size)")
+                    }
+                } else {
+                    XCTAssertEqual(form, .words)
+                    XCTAssertNil(step.lottieName)
+                    XCTAssertEqual(step.coachmarkRows.count, 3)
                 }
             }
         }
@@ -204,7 +210,7 @@ final class SpotlightOnboardingTests: XCTestCase {
         let guides = ContextualGuide.allCases
         XCTAssertEqual(Set(guides.map(\.id)).count, 8)
         XCTAssertEqual(Set(guides.map(\.storageKey)).count, 7)
-        XCTAssertEqual(Set(guides.map(\.lottieName)).count, 7)
+        XCTAssertEqual(Set(guides.compactMap(\.lottieName)).count, 4)
         for guide in guides {
             XCTAssertEqual(guide.id, guide.rawValue)
             XCTAssertFalse(guide.badge.isEmpty)
@@ -216,6 +222,10 @@ final class SpotlightOnboardingTests: XCTestCase {
                 XCTAssertEqual(guide.lottieSize, CGSize(width: 300, height: 156))
             } else {
                 XCTAssertEqual(guide.storageKey, "guideSeen.\(guide.rawValue)")
+            }
+            if guide == .markerDetail || guide == .checkupTab || guide == .masterTab {
+                XCTAssertNil(guide.lottieName)
+                XCTAssertEqual(guide.lottieSize, .zero)
             }
         }
         XCTAssertNotEqual(ContextualGuide.detailClosed.title, ContextualGuide.detailOpened.title)
@@ -241,7 +251,8 @@ final class SpotlightOnboardingTests: XCTestCase {
         let cutout = SpotlightLayout.guideCutoutRect(for: guide, anchors: anchors,
                                                      stemsInGutter: gutter, in: size)
         let form = SpotlightLayout.guideForm(for: guide)
-        XCTAssertEqual(form, .stacked(guide.lottieSize), label)
+        let expectedForm: SpotlightCardForm = guide.lottieName == nil ? .words : .stacked(guide.lottieSize)
+        XCTAssertEqual(form, expectedForm, label)
         XCTAssertFalse(cutout.isEmpty, label)
         XCTAssertTrue(window.contains(cutout), label)
         switch guide {
@@ -283,7 +294,7 @@ final class SpotlightOnboardingTests: XCTestCase {
                 XCTAssertEqual(caption.minY, min(bottom, max(68, cutout.midY - card.height / 2)), accuracy: 0.001, label)
             case .stems, .stemsDownload, .markerDetail, .checkupTab, .masterTab:
                 XCTAssertEqual(caption.maxX, cutout.minX - 24, label)
-                XCTAssertEqual(caption.minY, min(bottom, max(68, cutout.minY + 8)), accuracy: 0.001, label)
+                XCTAssertEqual(caption.minY, min(bottom, max(68, cutout.minY)), accuracy: 0.001, label)
             case .spectrogram:
                 XCTAssertEqual(caption.maxX, size.width - 16, label)
                 XCTAssertEqual(caption.minY, min(bottom, max(68, cutout.minY)), accuracy: 0.001, label)
@@ -493,23 +504,28 @@ final class SpotlightOnboardingTests: XCTestCase {
     }
 
     func testDragArtwork() throws {
-        XCTAssertEqual(SpotlightStep.mark.lottieName, "spotlight-drag")
-        try checkArtwork(SpotlightStep.mark.lottieName, width: 360, height: 140)
+        let name = try XCTUnwrap(SpotlightStep.mark.lottieName)
+        XCTAssertEqual(name, "spotlight-drag")
+        try checkArtwork(name, width: 360, height: 140)
     }
 
     func testStageArtwork() throws {
-        XCTAssertEqual(SpotlightStep.stage.lottieName, "spotlight-stage")
-        try checkArtwork(SpotlightStep.stage.lottieName, width: 300, height: 164, expectedHero: 112)
+        let name = try XCTUnwrap(SpotlightStep.stage.lottieName)
+        XCTAssertEqual(name, "spotlight-stage")
+        try checkArtwork(name, width: 300, height: 164, expectedHero: 112)
     }
 
     func testPanelArtwork() throws {
-        XCTAssertEqual(SpotlightStep.panel.lottieName, "spotlight-panel")
-        try checkArtwork(SpotlightStep.panel.lottieName, width: 300, height: 164, expectedHero: 115)
+        XCTAssertNil(SpotlightStep.panel.lottieName)
+        XCTAssertNil(SpotlightStep.panel.showcase)
+        XCTAssertEqual(SpotlightLayout.form(for: .panel), .words)
+        XCTAssertEqual(SpotlightStep.panel.coachmarkRows.count, 3)
     }
 
     func testSaveArtwork() throws {
-        XCTAssertEqual(SpotlightStep.save.lottieName, "spotlight-save")
-        try checkArtwork(SpotlightStep.save.lottieName, width: 240, height: 120)
+        let name = try XCTUnwrap(SpotlightStep.save.lottieName)
+        XCTAssertEqual(name, "spotlight-save")
+        try checkArtwork(name, width: 240, height: 120)
     }
 
     private func checkGuide(_ guide: ContextualGuide, name: String, height: Int, hero: Double? = nil) throws {
@@ -527,15 +543,76 @@ final class SpotlightOnboardingTests: XCTestCase {
     }
 
     func testMarkerGuideArtwork() throws {
-        try checkGuide(.markerDetail, name: "guide-marker", height: 160, hero: 115)
+        XCTAssertNil(ContextualGuide.markerDetail.lottieName)
+        XCTAssertEqual(ContextualGuide.markerDetail.lottieSize, .zero)
+        XCTAssertEqual(SpotlightLayout.guideForm(for: .markerDetail), .words)
+        let fresh = ContextualGuide.markerDetail.coachmarkSteps(anchors: [
+            .markerAI: CGRect(x: 940, y: 120, width: 312, height: 160),
+            .markerQuickFix: CGRect(x: 940, y: 300, width: 312, height: 220),
+        ])
+        XCTAssertEqual(fresh.count, 2)
+        XCTAssertEqual(fresh[0].target, .markerAI)
+        XCTAssertEqual(fresh[0].rows.count, 2)
+        XCTAssertEqual(fresh[1].target, .markerQuickFix)
+        XCTAssertEqual(fresh[1].chips.count, 6)
+        XCTAssertNotNil(fresh[1].footnote)
+        let fallback = ContextualGuide.markerDetail.coachmarkSteps(anchors: [:])
+        XCTAssertEqual(fallback.count, 1)
+        XCTAssertNil(fallback[0].target)
     }
 
     func testCheckupGuideArtwork() throws {
-        try checkGuide(.checkupTab, name: "guide-checkup", height: 160, hero: 115)
+        XCTAssertNil(ContextualGuide.checkupTab.lottieName)
+        XCTAssertEqual(ContextualGuide.checkupTab.lottieSize, .zero)
+        XCTAssertEqual(SpotlightLayout.guideForm(for: .checkupTab), .words)
+        let steps = ContextualGuide.checkupTab.coachmarkSteps(anchors: [:])
+        XCTAssertEqual(steps.count, 1)
+        XCTAssertEqual(steps[0].target, .checkupCard)
+        XCTAssertEqual(steps[0].rows.count, 3)
     }
 
     func testMasterGuideArtwork() throws {
-        try checkGuide(.masterTab, name: "guide-master", height: 160, hero: 115)
+        XCTAssertNil(ContextualGuide.masterTab.lottieName)
+        XCTAssertEqual(ContextualGuide.masterTab.lottieSize, .zero)
+        XCTAssertEqual(SpotlightLayout.guideForm(for: .masterTab), .words)
+        let steps = ContextualGuide.masterTab.coachmarkSteps(anchors: [:])
+        XCTAssertEqual(steps.count, 2)
+        XCTAssertEqual(steps[0].target, .masterPolish)
+        XCTAssertEqual(steps[0].rows.count, 2)
+        XCTAssertEqual(steps[1].target, .masterHero)
+        XCTAssertEqual(steps[1].rows.count, 3)
+    }
+
+    func testSectionFocusCutoutClipsToPanelAndFallsBackWhenMissingOrTiny() {
+        let size = CGSize(width: 1280, height: 720)
+        let panel = CGRect(x: 936, y: 52, width: 344, height: 668)
+        let full = panel.insetBy(dx: 4, dy: 4)
+        let section = CGRect(x: 952, y: 180, width: 312, height: 150)
+        let focused = SpotlightLayout.guideCutoutRect(
+            for: .markerDetail,
+            anchors: [.rightPanel: panel, .markerAI: section],
+            stemsInGutter: false, stepTarget: .markerAI, in: size
+        )
+        XCTAssertEqual(focused, section.insetBy(dx: -6, dy: -6))
+        XCTAssertTrue(full.contains(focused))
+        let clipped = SpotlightLayout.guideCutoutRect(
+            for: .masterTab,
+            anchors: [.rightPanel: panel, .masterPolish: CGRect(x: 952, y: 650, width: 312, height: 180)],
+            stemsInGutter: false, stepTarget: .masterPolish, in: size
+        )
+        XCTAssertEqual(clipped, CGRect(x: 946, y: 644, width: 324, height: 72))
+        let missing = SpotlightLayout.guideCutoutRect(
+            for: .checkupTab,
+            anchors: [.rightPanel: panel],
+            stemsInGutter: false, stepTarget: .checkupCard, in: size
+        )
+        XCTAssertEqual(missing, full)
+        let tiny = SpotlightLayout.guideCutoutRect(
+            for: .markerDetail,
+            anchors: [.rightPanel: panel, .markerAI: CGRect(x: 952, y: 180, width: 312, height: 20)],
+            stemsInGutter: false, stepTarget: .markerAI, in: size
+        )
+        XCTAssertEqual(tiny, full)
     }
 
     func testSpectrogramGuideArtwork() throws {

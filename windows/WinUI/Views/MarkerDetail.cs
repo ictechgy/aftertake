@@ -552,7 +552,13 @@ public sealed partial class MainWindow
         }
 
         if (flat) panel.Children.Add(inner);
-        else panel.Children.Add(StudioWell(inner, 14));
+        else
+        {
+            var well = StudioWell(inner, 14);
+            if (showHeader && primaryAction && !resolved && mark["requested"]?.GetValue<string>() is null)
+                _markerAiCard = well;
+            panel.Children.Add(well);
+        }
     }
 
     private Button BuildAmountMenu(JsonObject mark, string markId)
@@ -590,9 +596,10 @@ public sealed partial class MainWindow
     private void SoundChipBlock(StackPanel panel, JsonObject mark, string markId, bool again)
     {
         if (_state?["easy_sounds"] is not JsonArray sounds) return;
-        panel.Children.Add(Heading(T("소리를 고르면 앱이 바로 고쳐요")));
+        var section = Column(8);
+        section.Children.Add(Heading(T("소리를 고르면 앱이 바로 고쳐요")));
         if (again)
-            panel.Children.Add(Caption(Ui.Keys(T("소리를 고르면 지금 이펙트 설정이 새 소리로 바뀌어요. ⌘Z로 한 번에 되돌릴 수 있어요.")), "AfterTakeCautionBrush"));
+            section.Children.Add(Caption(Ui.Keys(T("소리를 고르면 지금 이펙트 설정이 새 소리로 바뀌어요. ⌘Z로 한 번에 되돌릴 수 있어요.")), "AfterTakeCautionBrush"));
 
         var chips = sounds.OfType<JsonObject>()
             .Where(s => s["raw"]?.GetValue<string>() is not ("lyrics" or "melody"))
@@ -619,16 +626,18 @@ public sealed partial class MainWindow
             Grid.SetColumn(pick, col);
             grid.Children.Add(pick);
         }
-        panel.Children.Add(grid);
+        section.Children.Add(grid);
 
         if (mark["is_point"]?.GetValue<bool>() == true)
         {
-            panel.Children.Add(Horizontal(Row(6,
+            section.Children.Add(Horizontal(Row(6,
                 Button("조금 앞부터", () => ChangeSong(() => _core.EasyNudge(markId, true))),
                 Button("더 길게", () => ChangeSong(() => _core.EasyNudge(markId, false))))));
         }
         if (again)
-            panel.Children.Add(OutlineButton(T("그대로 두기"), () => { _soundPickerMarkId = null; RefreshSidePanel(); }));
+            section.Children.Add(OutlineButton(T("그대로 두기"), () => { _soundPickerMarkId = null; RefreshSidePanel(); }));
+        if (!again) _markerQuickFixSection = section;
+        panel.Children.Add(section);
     }
 
     private void StrengthPart(StackPanel panel, JsonObject mark, string markId, JsonObject? open)

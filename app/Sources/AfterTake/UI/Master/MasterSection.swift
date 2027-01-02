@@ -12,6 +12,7 @@ struct MasterSection: View {
         let notes = notes(stale)
         VStack(alignment: .leading, spacing: 14) {
             heroCard(chosen: chosen, stale: stale)
+                .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.masterHero: $0] }
 
             if !notes.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -85,43 +86,46 @@ struct MasterSection: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                ToolSectionLabel("곡 전체 다듬기")
-                EasyGroup {
-                    switchRow(String(localized: "전체 배경 잡음 정리"), String(localized: "미세한 배경 잡음을 줄여요"),
-                              on: model.masterSettings.denoise) { v in model.setMaster { $0.denoise = v } }
-                    EasyRowLine()
-                    switchRow(String(localized: "날카로운 고음 부드럽게"), String(localized: "자극적인 고음을 부드럽게 낮춰요"),
-                              on: model.masterSettings.soften) { v in model.setMaster { $0.soften = v } }
-                    EasyRowLine()
-                    switchRow(String(localized: "차가운 쇠맛·기계음 다듬기"), String(localized: "거친 고역과 스테레오 지글거림을 정돈해요"),
-                              on: model.masterSettings.polish) { v in model.setMaster { $0.polish = v } }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                ToolSectionLabel("전체 음량 맞추기")
-                let lm = model.masterSettings.normalized().loudness_mode
-                let modeSubtitle: String = switch lm {
-                case "loudnorm_dynamic":
-                    String(format: String(localized: "음원·방송 표준 방식 · 최고 %@를 넘지 않게 맞춰요"), Self.tp(model.masterSettings.ceiling))
-                case "true_peak_limit":
-                    String(format: String(localized: "자연스럽게 크기 키움 · 최고 %@에서 찢어지지 않게 막아줘요"), Self.tp(model.masterSettings.ceiling))
-                default:
-                    String(format: String(localized: "원곡 느낌 그대로 크기만 맞춤 · 최고 %@"), Self.tp(model.masterSettings.ceiling))
-                }
-                EasyGroup {
-                    switchRow(String(format: String(localized: "목표 음량 %@로 맞추기"), Self.lufs(model.masterSettings.target)),
-                              modeSubtitle,
-                              on: model.masterSettings.loudness) { v in model.setMaster { $0.loudness = v } }
-                    if model.masterSettings.loudness {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ToolSectionLabel("곡 전체 다듬기")
+                    EasyGroup {
+                        switchRow(String(localized: "전체 배경 잡음 정리"), String(localized: "미세한 배경 잡음을 줄여요"),
+                                  on: model.masterSettings.denoise) { v in model.setMaster { $0.denoise = v } }
                         EasyRowLine()
-                        loudnessMode(lm)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
+                        switchRow(String(localized: "날카로운 고음 부드럽게"), String(localized: "자극적인 고음을 부드럽게 낮춰요"),
+                                  on: model.masterSettings.soften) { v in model.setMaster { $0.soften = v } }
+                        EasyRowLine()
+                        switchRow(String(localized: "차가운 쇠맛·기계음 다듬기"), String(localized: "거친 고역과 스테레오 지글거림을 정돈해요"),
+                                  on: model.masterSettings.polish) { v in model.setMaster { $0.polish = v } }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ToolSectionLabel("전체 음량 맞추기")
+                    let lm = model.masterSettings.normalized().loudness_mode
+                    let modeSubtitle: String = switch lm {
+                    case "loudnorm_dynamic":
+                        String(format: String(localized: "음원·방송 표준 방식 · 최고 %@를 넘지 않게 맞춰요"), Self.tp(model.masterSettings.ceiling))
+                    case "true_peak_limit":
+                        String(format: String(localized: "자연스럽게 크기 키움 · 최고 %@에서 찢어지지 않게 막아줘요"), Self.tp(model.masterSettings.ceiling))
+                    default:
+                        String(format: String(localized: "원곡 느낌 그대로 크기만 맞춤 · 최고 %@"), Self.tp(model.masterSettings.ceiling))
+                    }
+                    EasyGroup {
+                        switchRow(String(format: String(localized: "목표 음량 %@로 맞추기"), Self.lufs(model.masterSettings.target)),
+                                  modeSubtitle,
+                                  on: model.masterSettings.loudness) { v in model.setMaster { $0.loudness = v } }
+                        if model.masterSettings.loudness {
+                            EasyRowLine()
+                            loudnessMode(lm)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                        }
                     }
                 }
             }
+            .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.masterPolish: $0] }
 
             if model.master != nil {
                 CodecBlock(model: model, stale: stale)

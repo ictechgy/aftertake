@@ -719,6 +719,7 @@ struct MarkDetail: View {
                 memoFocused: $memoFocused,
                 primaryAction: !hasComparable
             )
+            .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.markerAI: $0] }
 
             if mark.requested != nil && !hasComparable {
                 workingDirectDrawer
@@ -736,6 +737,7 @@ struct MarkDetail: View {
                         .padding(.top, 4)
                 }
                 .padding(.top, 4)
+                .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.markerQuickFix: $0] }
             }
         }
     }

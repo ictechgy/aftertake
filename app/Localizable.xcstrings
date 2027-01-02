@@ -3248,6 +3248,28 @@
         }
       }
     },
+    "6가지 소리 선택지로 새 수정본을 바로 만들 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create a fresh fix anytime using the 6 quick sound options."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6種類の音ボタンから新しい修正版をすぐ作り直せます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可随时通过 6 种声音选项立即生成新的修复版。"
+          }
+        }
+      }
+    },
     "6개": {
       "localizations": {
         "en": {
@@ -3471,6 +3493,28 @@
         }
       }
     },
+    "AI 도구를 한 번 연결하면 대화로 구간을 다듬어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect an AI tool once to refine regions through chat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AIツールを一度接続すると、会話しながら区間を整えられます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只需连接一次 AI 工具，即可通过对话精细调整区间。"
+          }
+        }
+      }
+    },
     "AI 마커 추가": {
       "localizations": {
         "en": {
@@ -3555,6 +3599,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "AI 修复版"
+          }
+        }
+      }
+    },
+    "AI 없이도 6가지 소리를 누르면 바로 고쳐요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fix right away with 6 sound types—no AI needed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AIなしでも6種類の音を選ぶだけですぐ直せます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需 AI，点击 6 种声音即可立即修复"
           }
         }
       }
@@ -4215,6 +4281,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已复制发给 AI 的话，请粘贴到聊天窗口中。"
+          }
+        }
+      }
+    },
+    "AI에게 수정을 맡기거나 목록에 담아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hand off a fix to AI or queue it in your list"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AIに修正を任せるかリストに追加します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将修复交给 AI 或先加入列表"
           }
         }
       }
@@ -5078,6 +5166,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看如何将 Claude Code、Codex 等 AI 工具连接到 AfterTake"
+          }
+        }
+      }
+    },
+    "Claude Code·Codex를 연결하면 메모를 적어 이 마커 수정을 바로 맡길 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect Claude Code or Codex to leave a note and send this marker straight to AI."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude Code・Codexを接続すると、メモを添えてこのマーカーの修正をすぐ任せられます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接 Claude Code 或 Codex 后，可附上备注并直接把此标记交给 AI 处理。"
           }
         }
       }
@@ -10701,6 +10811,28 @@
         }
       }
     },
+    "거슬리는 소리를 하나 고르면 앱이 즉시 수정본을 만들어요. 원본과 번갈아 들어 본 뒤 ‘이걸로 선택’ 또는 ‘원본 유지’를 누르세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pick a rough sound and the app builds a fix immediately. Compare with the original, then click ‘Use this’ or ‘Keep original’."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "気になる音を1つ選ぶとアプリがすぐ修正版を作ります。原音と聴き比べて「これを選択」か「原音のまま」を押してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择一种刺耳的声音，应用会立即生成修复版。与原音对比试听后，点击“选用此版本”或“保留原音”。"
+          }
+        }
+      }
+    },
     "거친 고역과 스테레오 지글거림을 정돈해요": {
       "localizations": {
         "en": {
@@ -11417,6 +11549,28 @@
         }
       }
     },
+    "고른 마커들과 위 설정을 한 곡으로 합쳐 들어 본 뒤 최종 저장하세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Merge chosen markers with the settings above, listen through, then export."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選んだマーカーと上の設定を1曲にまとめて確認したあと保存してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将已选标记与上方设置合并为一首歌曲试听后，再最终保存。"
+          }
+        }
+      }
+    },
     "고른 수정본 이후에 마커 위치나 설정이 바뀌었어요.": {
       "localizations": {
         "en": {
@@ -11457,6 +11611,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "合并已选修复版并完成成品润色"
+          }
+        }
+      }
+    },
+    "고른 수정본을 합치고 전체 다듬기·음량 맞추기·점검 후 저장해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Combines chosen fixes, applies song-wide polish, loudness matching and checks before saving."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選んだ修正版をまとめ、全体調整・音量合わせ・チェックをしてから保存します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并已选修复版，完成整体润色、响度匹配与检查后再保存。"
           }
         }
       }
@@ -11725,6 +11901,28 @@
         }
       }
     },
+    "고쳐 보기 · 괜찮아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try a fix · Looks fine"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直してみる · 大丈夫"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "试着修复 · 没问题"
+          }
+        }
+      }
+    },
     "고치기": {
       "localizations": {
         "en": {
@@ -11831,6 +12029,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已修"
+          }
+        }
+      }
+    },
+    "고칠 곳만 마커와 수정본으로 넘기고, 괜찮은 곳은 숨겨요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send spots worth fixing to markers and fixes, and hide the rest."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直す箇所だけマーカーと修正版へ送り、問題ない箇所は隠します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅将需要处理的位置转为标记与修复版，其余可隐藏。"
           }
         }
       }
@@ -12095,6 +12315,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "整首润色"
+          }
+        }
+      }
+    },
+    "곡 전체 다듬기 (스위치 3개)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Song-wide polish (3 switches)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲全体の仕上げ (3つのスイッチ)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整曲润色（3 个开关）"
+          }
+        }
+      }
+    },
+    "곡 전체 다듬기와 목표 음량을 맞춰요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set song-wide polish and target loudness"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲全体の仕上げと目標音量を整えます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置整曲润色与目标响度"
           }
         }
       }
@@ -12441,6 +12705,28 @@
         }
       }
     },
+    "곡 전체에서 문제 구간을 먼저 찾아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan the whole song for problem spots first"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲全体から気になる箇所を先に見つけます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先扫描整首歌曲找出问题片段"
+          }
+        }
+      }
+    },
     "곡 전체에서 찾기": {
       "localizations": {
         "en": {
@@ -12459,6 +12745,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在整首歌里找"
+          }
+        }
+      }
+    },
+    "곡 전체에서 치찰음·공진음·음량 차이·클리핑·엔딩 후보를 먼저 찾아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scans the full song for sibilance, ringing tones, loudness shifts, clipping and ending issues first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲全体から歯擦音・共振音・音量差・クリッピング・エンディング候補を先に見つけます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先在整首歌曲中查找齿音、共振啸叫、响度差异、削波与结尾候选问题。"
           }
         }
       }
@@ -13075,6 +13383,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "分享用（AAC-256）"
+          }
+        }
+      }
+    },
+    "공진·삐 소리 제거": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove hum & ringing"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共振・ピー音除去"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去除共振与啸叫"
           }
         }
       }
@@ -14065,6 +14395,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "恢复内置鼓音色"
+          }
+        }
+      }
+    },
+    "기본 정리로 시험": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try a general cleanup"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基本の補正で試す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "试用常规清理"
           }
         }
       }
@@ -16321,6 +16673,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "登记并运行其他分离工具"
+          }
+        }
+      }
+    },
+    "다른 소리 다시 고르기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pick a different sound"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別の音を選び直す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新选择声音类型"
           }
         }
       }
@@ -21594,6 +21968,28 @@
         }
       }
     },
+    "마커 수정본을 합칠 때 곡 전체에 함께 적용할 마무리를 여기서 켜고 골라요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on finishing touches applied across the whole song when your fixes are combined."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーの修正版をまとめるとき、曲全体に適用する仕上げをここで選べます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此开启并选择合并标记修复版时应用于整首歌曲的润色处理。"
+          }
+        }
+      }
+    },
     "마커 안내": {
       "localizations": {
         "en": {
@@ -22228,6 +22624,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在标记内生成并选择修复版"
+          }
+        }
+      }
+    },
+    "마커에서 수정본을 비교하고 골라요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare and pick a fix for this marker"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーで修正版を聴き比べて選びます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在标记内对比并选择修复版"
           }
         }
       }
@@ -23294,6 +23712,28 @@
         }
       }
     },
+    "목록에 먼저 담기 · 요청문 복사": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add to list first · Copy request"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先にリストへ追加 · 依頼文をコピー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先加入列表 · 复制请求"
+          }
+        }
+      }
+    },
     "목록에서 각 곡의 진행 상태(고를 것·마커·끝남)를 확인하고 눌러 이어서 작업해요. 곡이 많아지면 검색으로 찾고, ‘다른 프로젝트 열기…’로 폴더를 고를 수도 있어요.": {
       "localizations": {
         "en": {
@@ -24315,6 +24755,28 @@
         }
       }
     },
+    "미리듣기로 확인한 뒤 새 파일로 저장해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview your master, then save a new file"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "試聴で確認してから新しいファイルに保存します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "试听确认后另存为新文件"
+          }
+        }
+      }
+    },
     "미리듣기를 시작하지 못했어요": {
       "localizations": {
         "en": {
@@ -25307,6 +25769,28 @@
         }
       }
     },
+    "발견된 항목을 누르면 그 구간으로 바로 이동해 들어 봐요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select any finding to jump straight to that moment and play it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "見つかった項目を押すとその区間へすぐ移動して試聴できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击发现的条目即可立即跳转至该片段试听。"
+          }
+        }
+      }
+    },
     "발라드 후렴": {
       "localizations": {
         "en": {
@@ -25523,6 +26007,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "消除背景噪声"
+          }
+        }
+      }
+    },
+    "배경 잡음·날카로운 고음·쇠맛·기계음 정리를 필요에 맞게 켜요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle noise reduction, harsh-high softening and metallic/artifact cleanup as needed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "背景ノイズ・鋭い高域・金属音・機械音の補正を必要に応じてオンにします。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按需开启底噪清理、刺耳高频柔化以及金属感与数码杂音处理。"
           }
         }
       }
@@ -30773,6 +31279,50 @@
         }
       }
     },
+    "세부 이펙트와 강도를 직접 조절할 수도 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can also dial in individual effects and strength yourself."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "細かいエフェクトや強さを自分で調整することもできます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "也可以手动精细调节各项效果与强度。"
+          }
+        }
+      }
+    },
+    "세부 이펙트와 강도를 직접 조절해 비교해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fine-tune individual effects and strength to compare."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "細かいエフェクトと強さを直接調整して聴き比べます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直接调节各项效果与强度并对比试听。"
+          }
+        }
+      }
+    },
     "센드": {
       "localizations": {
         "en": {
@@ -31479,6 +32029,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "取消独奏和静音"
+          }
+        }
+      }
+    },
+    "쇠맛·고역 완화": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tame metallic highs"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "金属音・高域を軽減"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "柔化金属感与高频"
           }
         }
       }
@@ -36585,6 +37157,28 @@
         }
       }
     },
+    "여러 마커를 모아 한꺼번에 맡기거나 요청문을 복사해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bundle multiple markers to hand off together, or copy the request prompt."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複数のマーカーをまとめて任せるか、依頼文をコピーします。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "汇总多个标记一并提交，或直接复制请求提示词。"
+          }
+        }
+      }
+    },
     "연결 끊긴 수정본 (%lld)": {
       "localizations": {
         "en": {
@@ -38060,6 +38654,28 @@
         }
       }
     },
+    "오디오를 바꾸지 않고 튀는 소리나 끊김 후보만 찾아 정리해 둬요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lists potential clicks and dropouts without modifying your audio."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声は変えずに、ノイズや途切れの候補だけを整理して表示します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不会修改音频，仅查找并整理可能存在爆音或中断的候选片段。"
+          }
+        }
+      }
+    },
     "오디오를 읽지 못했어요: %@": {
       "localizations": {
         "en": {
@@ -38815,6 +39431,28 @@
         }
       }
     },
+    "완성본을 만들고 ` 키로 원본과 비교하며 스트리밍 코덱 미리듣기까지 확인해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Render the master, press ` to compare with the original, and preview streaming codecs."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成版を作成し、` キーで原音と比較しながら配信コーデック試聴まで確認できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成成品后可按 ` 键对比原音，并试听流媒体编码压缩效果。"
+          }
+        }
+      }
+    },
     "완성본을 만들면 음량과 최대치를 확인할 수 있어요.": {
       "localizations": {
         "en": {
@@ -39434,6 +40072,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "左 %lld"
+          }
+        }
+      }
+    },
+    "왼쪽 경계선을 끌어 패널 너비를 조절할 수 있어요. 각 탭이나 마커를 처음 열면 화면에 맞는 안내가 이어져요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag the left border to resize the panel. The first time you open each tab or marker, a guide tailored to that view appears."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左の境界線をドラッグしてパネル幅を調整できます。各タブやマーカーを初めて開いたとき、その画面に合った案内が続きます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动左边框即可调整面板宽度。首次打开各标签或标记时，会显示对应界面的指引。"
           }
         }
       }
@@ -40105,6 +40765,28 @@
         }
       }
     },
+    "원본 파일은 그대로 두고 완성된 새 파일로 저장해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keeps your original untouched and saves the finished song as a new file."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元のファイルはそのまま残し、完成した新しいファイルとして保存します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留原始文件不变，并将成品另存为新文件。"
+          }
+        }
+      }
+    },
     "원본과 수정본 %lld의 차이": {
       "localizations": {
         "en": {
@@ -40233,6 +40915,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换原曲与修复版进行对比，然后在下方选择。"
+          }
+        }
+      }
+    },
+    "원본과 수정본을 번갈아 들어 본 뒤 아래에서 ‘이걸로 선택’이나 ‘원본 유지’를 누르세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch between original and fix, then click ‘Use this’ or ‘Keep original’ below."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原音と修正版を聴き比べて、下の「これを選択」か「原音のまま」を押してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在原音与修复版之间切换试听，然后点击下方“选用此版本”或“保留原音”。"
           }
         }
       }
@@ -40399,28 +41103,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "温暖铺底"
-          }
-        }
-      }
-    },
-    "위 탭으로 마커·곡 점검·완성본을 바로 전환하고, 왼쪽 경계선을 끌어 패널 너비를 조절할 수 있어요. 각 탭이나 버튼을 처음 누르면 그 화면에 맞는 짧은 안내도 한 번씩 보여 드려요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use the top tabs to switch between Markers, Checkup and Master, and drag the left border to resize the panel. The first time you open a tab or button, a short guide appears for that view."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上のタブでマーカー・曲チェック・完成版を切り替え、左の境界線をドラッグしてパネル幅を調整できます。各タブやボタンを初めて開いたとき、短い案内も一度だけ表示します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用顶部标签切换标记、歌曲检查与成品，拖动左边框即可调整面板宽度。首次点击各标签或按钮时，也会显示一次简短指引。"
           }
         }
       }
@@ -41067,6 +41749,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "最终检查响度、许可与削波"
+          }
+        }
+      }
+    },
+    "음량·라이선스·클리핑을 저장 전에 마지막으로 확인해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Double-check loudness, licensing and clipping before saving."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音量・ライセンス・クリッピングを保存前に最終確認します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存前最后确认响度、授权许可与削波情况。"
           }
         }
       }
@@ -46079,6 +46783,28 @@
         }
       }
     },
+    "전체 음량 맞추기 (-14.0 LUFS)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match loudness (-14.0 LUFS)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全体の音量を揃える (-14.0 LUFS)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配整体响度 (-14.0 LUFS)"
+          }
+        }
+      }
+    },
     "전체 해제": {
       "localizations": {
         "en": {
@@ -49922,6 +50648,50 @@
         }
       }
     },
+    "치찰음 완화": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soften harsh sibilance"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歯擦音を軽減"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "柔和齿音"
+          }
+        }
+      }
+    },
+    "치찰음·공진음·음량 차이·클리핑·엔딩 5가지를 자동으로 훑어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically checks 5 areas: sibilance, ringing, loudness shifts, clipping and ending."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歯擦音・共振音・音量差・クリッピング・エンディングの5項目を自動で調べます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动扫描 5 项内容：齿音、共振啸叫、响度差异、削波与结尾。"
+          }
+        }
+      }
+    },
     "카드를 누르면 바로 바뀌어 들려요": {
       "localizations": {
         "en": {
@@ -51144,6 +51914,28 @@
         }
       }
     },
+    "크기만 조절·피크 넘침 방지·스트리밍 표준 중 원하는 방식을 골라요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Gain only, True-peak limiting or Streaming standard normalization."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音量調整のみ・ピーク超過防止・配信標準から好みの方式を選べます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在仅调增益、防真峰值削波或流媒体标准之间选择所需方式。"
+          }
+        }
+      }
+    },
     "크래시": {
       "localizations": {
         "en": {
@@ -51294,6 +52086,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "咔哒爆音"
+          }
+        }
+      }
+    },
+    "클릭·팝 제거": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove clicks & pops"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クリック・ポップ除去"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去除爆音与噼啪声"
           }
         }
       }
@@ -53297,6 +54111,28 @@
         }
       }
     },
+    "표시한 구간을 눌러 AI에게 맡기거나, 6가지 소리를 골라 바로 수정본을 만들어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a marked region to hand off to AI, or pick from 6 sound types to make a fix right away."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "印をつけた区間を押してAIに任せるか、6種類の音から選んですぐ修正版を作ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击已标记的区间交给 AI 处理，或从 6 种声音类型中选择并立即生成修复版。"
+          }
+        }
+      }
+    },
     "품질": {
       "localizations": {
         "en": {
@@ -54245,6 +55081,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "有一个音唱得略高或略低。"
+          }
+        }
+      }
+    },
+    "항목 눌러 바로 듣기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click a finding to listen"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "項目を押してすぐ試聴"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击条目立即试听"
           }
         }
       }

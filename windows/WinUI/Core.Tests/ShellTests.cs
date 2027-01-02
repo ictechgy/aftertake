@@ -40,6 +40,14 @@ internal static partial class Program
             tour.Skip();
             Check(tour.Trigger(ContextualGuide.DetailClosed), "Replay resets guides");
             tour.Skip();
+            Check(tour.Trigger(ContextualGuide.MarkerDetail, 2) && tour.Count == 2 && tour.Index == 0, "Multi-step guide opens at step 0");
+            tour.Next();
+            Check(tour.IsOpen && tour.Index == 1, "Multi-step guide advances to step 1");
+            tour.Previous();
+            Check(tour.IsOpen && tour.Index == 0, "Multi-step guide steps back to 0");
+            tour.Next();
+            tour.Next();
+            Check(!tour.IsOpen && !tour.Trigger(ContextualGuide.MarkerDetail, 2), "Multi-step guide closes and marks seen");
             foreach (var name in new[] { "AFTERTAKE_TEST", "AFTERTAKE_SKIP_ONBOARDING", "--self-check" })
             {
                 var blocked = new OnboardingLogic(new(), OnboardingLogic.Suppressed(name == "--self-check", k => k == name ? "1" : null));

@@ -4,6 +4,34 @@ import SwiftUI
 enum SpotlightTarget: Hashable {
     case waveform, stageControls, detailButton, stemsButton, rightPanel, saveButton, spectrogram, stemGutter
     case activityBanner, libraryStart, libraryList, aiStatus, feedbackButton
+    case markerAI, markerQuickFix, checkupCard, masterPolish, masterHero
+}
+
+/// One row inside a real-UI coachmark card explaining a control and what happens when pressed.
+struct CoachmarkRow: Identifiable, Equatable {
+    let id: String
+    let symbol: String
+    let label: String
+    let detail: String
+}
+
+/// One chip inside the 2×3 quick-fix legend mirroring the 6 real sound buttons.
+struct CoachmarkChip: Identifiable, Equatable {
+    let id: String
+    let label: String
+    let detail: String
+}
+
+/// One step of a single- or multi-step contextual coachmark tied to a real right-panel section.
+struct CoachmarkStep: Identifiable, Equatable {
+    let id: String
+    let target: SpotlightTarget?
+    let symbol: String
+    let title: String
+    let body: String
+    let rows: [CoachmarkRow]
+    let chips: [CoachmarkChip]
+    let footnote: CoachmarkRow?
 }
 
 struct SpotlightAnchorKey: PreferenceKey {
@@ -29,20 +57,20 @@ enum SpotlightStep: Int, CaseIterable, Identifiable {
         }
     }
 
-    var lottieName: String {
+    var lottieName: String? {
         switch self {
         case .mark: "spotlight-drag"
         case .stage: "spotlight-stage"
-        case .panel: "spotlight-panel"
+        case .panel: nil
         case .save: "spotlight-save"
         }
     }
 
-    /// The artwork's stage at the head of the card. nil: it plays on the control itself (the drag, the save button).
+    /// The artwork's stage at the head of the card. nil: plays on the control itself, or uses a real-UI coachmark list.
     var showcase: CGSize? {
         switch self {
-        case .mark, .save: nil
-        case .stage, .panel: CGSize(width: 300, height: 164)
+        case .mark, .panel, .save: nil
+        case .stage: CGSize(width: 300, height: 164)
         }
     }
 
@@ -80,10 +108,31 @@ enum SpotlightStep: Int, CaseIterable, Identifiable {
         case .stage:
             String(localized: "왼쪽 레일 위쪽에서 정밀(⌘0)·스펙트럼(⌘2)·스템·가사 레인을 바로 켜고 끄고, 아래쪽에서 AI 연결·문의·설정을 열어요. 각 레인 경계선을 끌면 너비와 높이를 조절하고, 더블클릭하면 원래 크기로 돌아와요.")
         case .panel:
-            String(localized: "위 탭으로 마커·곡 점검·완성본을 바로 전환하고, 왼쪽 경계선을 끌어 패널 너비를 조절할 수 있어요. 각 탭이나 버튼을 처음 누르면 그 화면에 맞는 짧은 안내도 한 번씩 보여 드려요.")
+            String(localized: "왼쪽 경계선을 끌어 패널 너비를 조절할 수 있어요. 각 탭이나 마커를 처음 열면 화면에 맞는 안내가 이어져요.")
         case .save:
             String(localized: "마커를 고르기만 해서는 파일이 바뀌지 않아요. 마지막에 ‘고친 곡 저장…’을 누르면 원본은 그대로 두고 새 파일이 만들어져요.")
         }
+    }
+
+    var coachmarkRows: [CoachmarkRow] {
+        guard self == .panel else { return [] }
+        return [
+            CoachmarkRow(
+                id: "panel.marks", symbol: "flag",
+                label: String(localized: "마커"),
+                detail: String(localized: "표시한 구간을 눌러 AI에게 맡기거나, 6가지 소리를 골라 바로 수정본을 만들어요.")
+            ),
+            CoachmarkRow(
+                id: "panel.checkup", symbol: "magnifyingglass",
+                label: String(localized: "곡 점검"),
+                detail: String(localized: "곡 전체에서 치찰음·공진음·음량 차이·클리핑·엔딩 후보를 먼저 찾아요.")
+            ),
+            CoachmarkRow(
+                id: "panel.master", symbol: "opticaldisc",
+                label: String(localized: "완성본"),
+                detail: String(localized: "고른 수정본을 합치고 전체 다듬기·음량 맞추기·점검 후 저장해요.")
+            ),
+        ]
     }
 }
 
@@ -118,24 +167,23 @@ enum ContextualGuide: String, CaseIterable, Identifiable {
         }
     }
 
-    var lottieName: String {
+    var lottieName: String? {
         switch self {
         case .detailClosed, .detailOpened: "guide-detail-toggle"
         case .stems: "guide-stems"
         case .stemsDownload: "guide-stems-download"
-        case .markerDetail: "guide-marker"
-        case .checkupTab: "guide-checkup"
-        case .masterTab: "guide-master"
+        case .markerDetail, .checkupTab, .masterTab: nil
         case .spectrogram: "guide-spectrogram"
         }
     }
 
     var lottieSize: CGSize {
-        switch self {
+        guard lottieName != nil else { return .zero }
+        return switch self {
         case .detailClosed, .detailOpened: CGSize(width: 300, height: 156)
         case .stems: CGSize(width: 300, height: 168)
         case .stemsDownload, .spectrogram: CGSize(width: 300, height: 164)
-        case .markerDetail, .checkupTab, .masterTab: CGSize(width: 300, height: 160)
+        case .markerDetail, .checkupTab, .masterTab: .zero
         }
     }
 
@@ -203,6 +251,145 @@ enum ContextualGuide: String, CaseIterable, Identifiable {
             String(localized: "가로로 끌면 시간 구간, 위아래로 네모 박스를 끌면 삐 소리·치찰음 같은 특정 주파수 대역만 콕 집어 마킹해요. 원본·스템·스펙트로그램 어느 줄에서나 드래그로 마커를 만들 수 있어요.")
         }
     }
+
+    func coachmarkSteps(anchors: [SpotlightTarget: CGRect]) -> [CoachmarkStep] {
+        switch self {
+        case .markerDetail:
+            if anchors[.markerAI] != nil || anchors[.markerQuickFix] != nil {
+                return [
+                    CoachmarkStep(
+                        id: "marker.ai", target: .markerAI, symbol: "sparkles",
+                        title: String(localized: "AI에게 수정을 맡기거나 목록에 담아요"),
+                        body: String(localized: "Claude Code·Codex를 연결하면 메모를 적어 이 마커 수정을 바로 맡길 수 있어요."),
+                        rows: [
+                            CoachmarkRow(
+                                id: "marker.ai.connect", symbol: "link",
+                                label: String(localized: "연결 방법"),
+                                detail: String(localized: "AI 도구를 한 번 연결하면 대화로 구간을 다듬어요.")
+                            ),
+                            CoachmarkRow(
+                                id: "marker.ai.queue", symbol: "doc.on.clipboard",
+                                label: String(localized: "목록에 먼저 담기 · 요청문 복사"),
+                                detail: String(localized: "여러 마커를 모아 한꺼번에 맡기거나 요청문을 복사해요.")
+                            ),
+                        ],
+                        chips: [], footnote: nil
+                    ),
+                    CoachmarkStep(
+                        id: "marker.quickfix", target: .markerQuickFix, symbol: "wand.and.stars",
+                        title: String(localized: "AI 없이도 6가지 소리를 누르면 바로 고쳐요"),
+                        body: String(localized: "거슬리는 소리를 하나 고르면 앱이 즉시 수정본을 만들어요. 원본과 번갈아 들어 본 뒤 ‘이걸로 선택’ 또는 ‘원본 유지’를 누르세요."),
+                        rows: [],
+                        chips: [
+                            CoachmarkChip(id: "chip.hiss", label: String(localized: "쉬— 하는 잡음"), detail: String(localized: "배경 잡음 제거")),
+                            CoachmarkChip(id: "chip.click", label: String(localized: "톡, 틱 튀는 소리"), detail: String(localized: "클릭·팝 제거")),
+                            CoachmarkChip(id: "chip.tone", label: String(localized: "삐— 하고 울리는 소리"), detail: String(localized: "공진·삐 소리 제거")),
+                            CoachmarkChip(id: "chip.sibilant", label: String(localized: "ㅅ 소리가 따가워요"), detail: String(localized: "치찰음 완화")),
+                            CoachmarkChip(id: "chip.metallic", label: String(localized: "차갑고 쇳소리 같아요"), detail: String(localized: "쇠맛·고역 완화")),
+                            CoachmarkChip(id: "chip.unsure", label: String(localized: "잘 모르겠어요"), detail: String(localized: "기본 정리로 시험")),
+                        ],
+                        footnote: CoachmarkRow(
+                            id: "marker.direct", symbol: "slider.horizontal.3",
+                            label: String(localized: "이펙트로 직접 고치기"),
+                            detail: String(localized: "세부 이펙트와 강도를 직접 조절할 수도 있어요.")
+                        )
+                    ),
+                ]
+            }
+            return [
+                CoachmarkStep(
+                    id: "marker.compare", target: nil, symbol: "flag",
+                    title: String(localized: "마커에서 수정본을 비교하고 골라요"),
+                    body: String(localized: "원본과 수정본을 번갈아 들어 본 뒤 아래에서 ‘이걸로 선택’이나 ‘원본 유지’를 누르세요."),
+                    rows: [
+                        CoachmarkRow(
+                            id: "marker.repick", symbol: "waveform",
+                            label: String(localized: "다른 소리 다시 고르기"),
+                            detail: String(localized: "6가지 소리 선택지로 새 수정본을 바로 만들 수 있어요.")
+                        ),
+                        CoachmarkRow(
+                            id: "marker.compare.direct", symbol: "slider.horizontal.3",
+                            label: String(localized: "이펙트로 직접 고치기"),
+                            detail: String(localized: "세부 이펙트와 강도를 직접 조절해 비교해요.")
+                        ),
+                    ],
+                    chips: [], footnote: nil
+                ),
+            ]
+        case .checkupTab:
+            return [
+                CoachmarkStep(
+                    id: "checkup.card", target: .checkupCard, symbol: "magnifyingglass",
+                    title: String(localized: "곡 전체에서 문제 구간을 먼저 찾아요"),
+                    body: String(localized: "오디오를 바꾸지 않고 튀는 소리나 끊김 후보만 찾아 정리해 둬요."),
+                    rows: [
+                        CoachmarkRow(
+                            id: "checkup.start", symbol: "waveform.badge.magnifyingglass",
+                            label: String(localized: "점검 시작"),
+                            detail: String(localized: "치찰음·공진음·음량 차이·클리핑·엔딩 5가지를 자동으로 훑어요.")
+                        ),
+                        CoachmarkRow(
+                            id: "checkup.listen", symbol: "play.circle",
+                            label: String(localized: "항목 눌러 바로 듣기"),
+                            detail: String(localized: "발견된 항목을 누르면 그 구간으로 바로 이동해 들어 봐요.")
+                        ),
+                        CoachmarkRow(
+                            id: "checkup.action", symbol: "checkmark.circle",
+                            label: String(localized: "고쳐 보기 · 괜찮아요"),
+                            detail: String(localized: "고칠 곳만 마커와 수정본으로 넘기고, 괜찮은 곳은 숨겨요.")
+                        ),
+                    ],
+                    chips: [], footnote: nil
+                ),
+            ]
+        case .masterTab:
+            return [
+                CoachmarkStep(
+                    id: "master.polish", target: .masterPolish, symbol: "switch.2",
+                    title: String(localized: "곡 전체 다듬기와 목표 음량을 맞춰요"),
+                    body: String(localized: "마커 수정본을 합칠 때 곡 전체에 함께 적용할 마무리를 여기서 켜고 골라요."),
+                    rows: [
+                        CoachmarkRow(
+                            id: "master.switches", symbol: "sparkles",
+                            label: String(localized: "곡 전체 다듬기 (스위치 3개)"),
+                            detail: String(localized: "배경 잡음·날카로운 고음·쇠맛·기계음 정리를 필요에 맞게 켜요.")
+                        ),
+                        CoachmarkRow(
+                            id: "master.loudness", symbol: "speaker.wave.3",
+                            label: String(localized: "전체 음량 맞추기 (-14.0 LUFS)"),
+                            detail: String(localized: "크기만 조절·피크 넘침 방지·스트리밍 표준 중 원하는 방식을 골라요.")
+                        ),
+                    ],
+                    chips: [], footnote: nil
+                ),
+                CoachmarkStep(
+                    id: "master.hero", target: .masterHero, symbol: "opticaldisc",
+                    title: String(localized: "미리듣기로 확인한 뒤 새 파일로 저장해요"),
+                    body: String(localized: "고른 마커들과 위 설정을 한 곡으로 합쳐 들어 본 뒤 최종 저장하세요."),
+                    rows: [
+                        CoachmarkRow(
+                            id: "master.preview", symbol: "play.circle",
+                            label: String(localized: "미리듣기 만들기"),
+                            detail: String(localized: "완성본을 만들고 ` 키로 원본과 비교하며 스트리밍 코덱 미리듣기까지 확인해요.")
+                        ),
+                        CoachmarkRow(
+                            id: "master.checklist", symbol: "checklist",
+                            label: String(localized: "발매 전 점검표…"),
+                            detail: String(localized: "음량·라이선스·클리핑을 저장 전에 마지막으로 확인해요.")
+                        ),
+                        CoachmarkRow(
+                            id: "master.save", symbol: "square.and.arrow.down",
+                            label: String(localized: "고친 곡 저장…"),
+                            detail: String(localized: "원본 파일은 그대로 두고 완성된 새 파일로 저장해요.")
+                        ),
+                    ],
+                    chips: [], footnote: nil
+                ),
+            ]
+        default:
+            return []
+        }
+    }
 }
 
 // MARK: - Window coordinates
@@ -252,7 +439,8 @@ enum SpotlightLayout {
     static func form(for step: SpotlightStep) -> SpotlightCardForm { step.showcase.map { .stacked($0) } ?? .words }
 
     static func guideForm(for guide: ContextualGuide, downloadInBanner: Bool = false) -> SpotlightCardForm {
-        guide == .stemsDownload && downloadInBanner ? .beside(guide.lottieSize) : .stacked(guide.lottieSize)
+        guard guide.lottieName != nil else { return .words }
+        return guide == .stemsDownload && downloadInBanner ? .beside(guide.lottieSize) : .stacked(guide.lottieSize)
     }
 
     private static func waveformRect(_ anchors: [SpotlightTarget: CGRect], in size: CGSize) -> CGRect {
@@ -373,6 +561,7 @@ enum SpotlightLayout {
     static func guideCutoutRect(for guide: ContextualGuide, anchors: [SpotlightTarget: CGRect],
                                 stemsInGutter: Bool, downloadInBanner: Bool = false,
                                 downloadInStageButton: Bool = false,
+                                stepTarget: SpotlightTarget? = nil,
                                 in windowSize: CGSize) -> CGRect {
         let wf = waveformRect(anchors, in: windowSize)
         let rect: CGRect
@@ -399,7 +588,17 @@ enum SpotlightLayout {
                               height: min(260, max(140, wf.height - 128)))
             }
         case .rightPanel:
-            rect = panelRect(anchors, in: windowSize).insetBy(dx: 4, dy: 4)
+            let fullPanel = panelRect(anchors, in: windowSize).insetBy(dx: 4, dy: 4)
+            if let stepTarget, let section = anchors[stepTarget], !section.isEmpty {
+                let padded = section.insetBy(dx: -6, dy: -6).intersection(fullPanel)
+                if !padded.isNull && padded.height >= 48 && padded.width >= 120 {
+                    rect = padded
+                } else {
+                    rect = fullPanel
+                }
+            } else {
+                rect = fullPanel
+            }
         case .spectrogram:
             if let live = anchors[.spectrogram], !live.isEmpty {
                 // Keep +2 on the left so the fold chevron at Col.chevron (8pt) stays clear,
@@ -433,7 +632,7 @@ enum SpotlightLayout {
             y = max(68, cutout.midY - cardSize.height / 2)
         case .rightPanel:
             x = cutout.minX - cardSize.width - 24
-            y = max(68, cutout.minY + 8)
+            y = max(68, min(bottom, cutout.minY))
         case .spectrogram:
             x = right
             y = max(68, cutout.minY)
@@ -651,15 +850,143 @@ struct RoundCloseButton: View {
     }
 }
 
+/// A sleek triangular beak attached to a card's right edge, pointing at a highlighted right-panel section.
+private struct CalloutBeakRight: View {
+    let y: CGFloat
+    let cardHeight: CGFloat
+
+    var body: some View {
+        let clampedY = max(32, min(max(32, cardHeight - 36), y))
+        ZStack {
+            Path { p in
+                p.move(to: CGPoint(x: -1, y: -8.5))
+                p.addLine(to: CGPoint(x: 8.5, y: 0))
+                p.addLine(to: CGPoint(x: -1, y: 8.5))
+                p.closeSubpath()
+            }
+            .fill(Color(Theme.cardBg))
+            Path { p in
+                p.move(to: CGPoint(x: 0, y: -8))
+                p.addLine(to: CGPoint(x: 8.5, y: 0))
+                p.addLine(to: CGPoint(x: 0, y: 8))
+            }
+            .stroke(Color(Theme.cardEdge), style: StrokeStyle(lineWidth: 1, lineJoin: .round))
+        }
+        .frame(width: 9, height: 17)
+        .position(x: 4.5, y: clampedY)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Recessed structured legend of real UI controls inside a coachmark card.
+private struct CoachmarkRowsView: View {
+    let rows: [CoachmarkRow]
+    let accent: NSColor
+
+    var body: some View {
+        let red = accent == Theme.markTone
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 {
+                    Rectangle().fill(Color(Theme.hairline)).frame(height: 1)
+                }
+                HStack(alignment: .top, spacing: 9) {
+                    Image(systemName: row.symbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(red ? Theme.accentText : Theme.waveNow))
+                        .frame(width: 22, height: 22)
+                        .background(Color(red ? Theme.markSoft : Theme.waveFill), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text(verbatim: row.label)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: row.detail)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(Theme.sub))
+                            .lineSpacing(1.5)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            }
+        }
+        .background(Color(Theme.canvas), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color(Theme.hairline), lineWidth: 1))
+    }
+}
+
+/// Compact 2×3 chip grid mirroring the 6 real quick-fix sound buttons.
+private struct CoachmarkChipsView: View {
+    let chips: [CoachmarkChip]
+    let footnote: CoachmarkRow?
+    let accent: NSColor
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 6),
+        GridItem(.flexible(), spacing: 6),
+    ]
+
+    var body: some View {
+        let red = accent == Theme.markTone
+        VStack(alignment: .leading, spacing: 7) {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
+                ForEach(chips) { chip in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(verbatim: chip.label)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Text(verbatim: chip.detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(Theme.sub))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color(Theme.canvas), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(Theme.hairline), lineWidth: 1))
+                }
+            }
+            if let footnote {
+                HStack(spacing: 6) {
+                    Image(systemName: footnote.symbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(red ? Theme.accentText : Theme.waveNow))
+                        .accessibilityHidden(true)
+                    Text(verbatim: "\(footnote.label) — \(footnote.detail)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 2)
+            }
+        }
+    }
+}
+
 /// A raised card over the scrim: the card surface, a hairline, light on its top edge and a soft shadow under it.
 private struct SpotlightCard<Close: View, Controls: View>: View {
     let symbol: String
     let badge: String
+    var stepBadgeSuffix: String? = nil
     let accent: NSColor
     let title: String
     let message: String
     var form: SpotlightCardForm = .words
-    var lottie = ""
+    var lottie: String? = nil
+    var coachmarkRows: [CoachmarkRow] = []
+    var coachmarkChips: [CoachmarkChip] = []
+    var coachmarkFootnote: CoachmarkRow? = nil
+    var calloutRightY: CGFloat? = nil
+    var cardHeight: CGFloat = SpotlightLayout.cardEstimatedHeight
     var width: CGFloat = SpotlightLayout.cardWidth
     @ViewBuilder let close: () -> Close
     @ViewBuilder let controls: () -> Controls
@@ -674,14 +1001,18 @@ private struct SpotlightCard<Close: View, Controls: View>: View {
                 words
             case .stacked(let art):
                 VStack(spacing: 0) {
-                    ShowcaseStage(lottie: lottie, size: art).padding(.top, SpotlightCardForm.inset)
+                    if let lottie {
+                        ShowcaseStage(lottie: lottie, size: art).padding(.top, SpotlightCardForm.inset)
+                    }
                     words
                 }
             case .beside(let art):
                 HStack(spacing: 0) {
-                    ShowcaseStage(lottie: lottie, size: art)
-                        .padding(.vertical, SpotlightCardForm.inset)
-                        .padding(.leading, SpotlightCardForm.inset)
+                    if let lottie {
+                        ShowcaseStage(lottie: lottie, size: art)
+                            .padding(.vertical, SpotlightCardForm.inset)
+                            .padding(.leading, SpotlightCardForm.inset)
+                    }
                     words
                 }
             }
@@ -698,6 +1029,13 @@ private struct SpotlightCard<Close: View, Controls: View>: View {
                 LinearGradient(colors: [.white.opacity(dark ? 0.10 : 0.8), .white.opacity(0)], startPoint: .top,
                                endPoint: UnitPoint(x: 0.5, y: 0.3)), lineWidth: 1)
         }
+        .overlay(alignment: .trailing) {
+            if let calloutRightY {
+                CalloutBeakRight(y: calloutRightY, cardHeight: cardHeight)
+                    .frame(width: 9, height: cardHeight)
+                    .offset(x: 8)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
     }
@@ -706,29 +1044,42 @@ private struct SpotlightCard<Close: View, Controls: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 SpotlightBadge(symbol: symbol, text: badge, accent: accent)
+                if let stepBadgeSuffix {
+                    Text(verbatim: stepBadgeSuffix)
+                        .font(Theme.digits(11.5, weight: .semibold))
+                        .foregroundStyle(Color(Theme.sub))
+                }
                 Spacer(minLength: 8)
                 close()
             }
             Text(title)
-                .font(.system(size: 16, weight: .bold))
+                .font(.system(size: 15.5, weight: .bold))
                 .tracking(-0.2)
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-                .padding(.top, 11)
+                .padding(.top, 10)
             Text(message)
-                .font(.system(size: 13))
+                .font(.system(size: 12.5))
                 .foregroundStyle(Color(Theme.soft))
-                .lineSpacing(3.5)
+                .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 6)
+                .padding(.top, 5)
+            if !coachmarkRows.isEmpty {
+                CoachmarkRowsView(rows: coachmarkRows, accent: accent)
+                    .padding(.top, 10)
+            }
+            if !coachmarkChips.isEmpty {
+                CoachmarkChipsView(chips: coachmarkChips, footnote: coachmarkFootnote, accent: accent)
+                    .padding(.top, 10)
+            }
             HStack(spacing: 8) { controls() }
-                .padding(.top, 15)
+                .padding(.top, 13)
         }
         .foregroundStyle(Color(Theme.ink))
         .padding(.horizontal, 18)
         .padding(.top, 14)
-        .padding(.bottom, 16)
+        .padding(.bottom, 15)
         .frame(width: width)
     }
 }
@@ -800,8 +1151,11 @@ struct ContextualSpotlightOverlay: View {
     var timelineSpectroRect: CGRect = .zero
     var timelineStemsGutterRect: CGRect = .zero
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
     @State private var cardHeight: CGFloat?
+    @State private var stepIndex = 0
+    @State private var liveStepCount = 1
 
     var body: some View {
         GeometryReader { geometry in
@@ -818,10 +1172,15 @@ struct ContextualSpotlightOverlay: View {
                 }
                 return merged
             }()
+            let steps = guide.coachmarkSteps(anchors: rects)
+            let clampedIndex = steps.isEmpty ? 0 : max(0, min(stepIndex, steps.count - 1))
+            let activeStep = steps.isEmpty ? nil : steps[clampedIndex]
+            let isLastStep = steps.isEmpty || clampedIndex == steps.count - 1
             let cutout = SpotlightLayout.guideCutoutRect(for: guide, anchors: rects,
                                                          stemsInGutter: stemsInGutter,
                                                          downloadInBanner: downloadInBanner,
-                                                         downloadInStageButton: downloadInStageButton, in: size)
+                                                         downloadInStageButton: downloadInStageButton,
+                                                         stepTarget: activeStep?.target, in: size)
             let placement = guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
                                             downloadInStageButton: downloadInStageButton)
             let form = SpotlightLayout.guideForm(for: guide, downloadInBanner: downloadInBanner)
@@ -833,29 +1192,88 @@ struct ContextualSpotlightOverlay: View {
                                                             downloadInBanner: downloadInBanner,
                                                             downloadInStageButton: downloadInStageButton, in: size)
             let onButton = placement == .detailButton || placement == .stemsButton || placement == .activityBanner
+            let pointsRight = placement == .rightPanel && activeStep != nil
+            let beakY: CGFloat? = pointsRight ? (cutout.midY - origin.y) : nil
 
             SpotlightBackdrop(cutout: cutout, radius: onButton ? 10 : 12, accent: guide.accent,
                               above: geometry.safeAreaInsets.top)
 
-            SpotlightCard(symbol: guide.symbol, badge: guide.badge, accent: guide.accent, title: guide.title,
-                          message: guide.body, form: form, lottie: guide.lottieName) {
+            SpotlightCard(
+                symbol: activeStep?.symbol ?? guide.symbol,
+                badge: guide.badge,
+                stepBadgeSuffix: steps.count > 1 ? "\(clampedIndex + 1) / \(steps.count)" : nil,
+                accent: guide.accent,
+                title: activeStep?.title ?? guide.title,
+                message: activeStep?.body ?? guide.body,
+                form: form,
+                lottie: guide.lottieName,
+                coachmarkRows: activeStep?.rows ?? [],
+                coachmarkChips: activeStep?.chips ?? [],
+                coachmarkFootnote: activeStep?.footnote,
+                calloutRightY: beakY,
+                cardHeight: cardSize.height
+            ) {
                 RoundCloseButton(action: onDismiss)
             } controls: {
-                Button("모든 안내 끄기", action: onDisableAll)
-                    .buttonStyle(TextButtonStyle())
-                Spacer()
-                Button("알겠어요", action: onDismiss)
+                if steps.count > 1 {
+                    StepProgress(titles: steps.map(\.title), current: clampedIndex, accent: guide.accent) { next in
+                        withAnimation(reduceMotion ? nil : spotlightMotion) { stepIndex = next }
+                    }
+                    Spacer(minLength: 4)
+                    if clampedIndex > 0 {
+                        Button("이전") {
+                            withAnimation(reduceMotion ? nil : spotlightMotion) { stepIndex = clampedIndex - 1 }
+                        }
+                        .buttonStyle(OutlineButtonStyle(tall: true))
+                        .fixedSize()
+                    }
+                    Button(isLastStep ? String(localized: "알겠어요") : String(localized: "다음")) {
+                        if isLastStep {
+                            onDismiss()
+                        } else {
+                            withAnimation(reduceMotion ? nil : spotlightMotion) { stepIndex = clampedIndex + 1 }
+                        }
+                    }
                     .buttonStyle(PrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction)
+                    .fixedSize()
+                } else {
+                    Button("모든 안내 끄기", action: onDisableAll)
+                        .buttonStyle(TextButtonStyle())
+                    Spacer()
+                    Button("알겠어요", action: onDismiss)
+                        .buttonStyle(PrimaryButtonStyle())
+                        .keyboardShortcut(.defaultAction)
+                }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
             .offset(x: origin.x, y: origin.y)
+            .background {
+                Color.clear
+                    .onAppear { liveStepCount = max(1, steps.count) }
+                    .onChange(of: steps.count) { _, count in liveStepCount = max(1, count) }
+            }
         }
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { focused = true }
-        .onKeyPress(keys: [.return, .space, .escape], phases: .down) { _ in
+        .onChange(of: guide) { _, _ in stepIndex = 0 }
+        .onKeyPress(keys: [.leftArrow], phases: .down) { _ in
+            guard liveStepCount > 1, stepIndex > 0 else { return .ignored }
+            withAnimation(reduceMotion ? nil : spotlightMotion) { stepIndex = max(0, stepIndex - 1) }
+            return .handled
+        }
+        .onKeyPress(keys: [.rightArrow, .return, .space], phases: .down) { _ in
+            let last = max(0, liveStepCount - 1)
+            if liveStepCount > 1, stepIndex < last {
+                withAnimation(reduceMotion ? nil : spotlightMotion) { stepIndex = min(last, stepIndex + 1) }
+            } else {
+                onDismiss()
+            }
+            return .handled
+        }
+        .onKeyPress(keys: [.escape], phases: .down) { _ in
             onDismiss()
             return .handled
         }
@@ -894,8 +1312,8 @@ struct SpotlightOnboardingOverlay: View {
                 SpotlightBackdrop(cutout: cutout, radius: current.cutoutRadius, accent: current.accent,
                               above: geometry.safeAreaInsets.top)
 
-                if let gesture {
-                    LottieView(name: current.lottieName)
+                if let gesture, let lottie = current.lottieName {
+                    LottieView(name: lottie)
                         .id(current)
                         .frame(width: gesture.width, height: gesture.height)
                         .offset(current == .save ? SpotlightLayout.saveArtworkOffset(cutout: cutout, gesture: gesture) : .zero)
@@ -903,7 +1321,8 @@ struct SpotlightOnboardingOverlay: View {
                         .allowsHitTesting(false)
                 }
 
-                caption(for: current, form: form)
+                caption(for: current, form: form,
+                        calloutRightY: current == .panel ? (cutout.midY - origin.y) : nil)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                         withAnimation(reduceMotion || cardHeight == nil ? nil : spotlightMotion) { cardHeight = height }
                     }
@@ -928,10 +1347,12 @@ struct SpotlightOnboardingOverlay: View {
         }
     }
 
-    private func caption(for current: SpotlightStep, form: SpotlightCardForm) -> some View {
+    private func caption(for current: SpotlightStep, form: SpotlightCardForm, calloutRightY: CGFloat?) -> some View {
         let steps = SpotlightStep.allCases
         return SpotlightCard(symbol: current.symbol, badge: "\(current.rawValue + 1) / \(steps.count)", accent: current.accent,
-                             title: current.title, message: current.body, form: form, lottie: current.lottieName) {
+                             title: current.title, message: current.body, form: form, lottie: current.lottieName,
+                             coachmarkRows: current.coachmarkRows, calloutRightY: calloutRightY,
+                             cardHeight: cardHeight ?? SpotlightLayout.cardEstimatedHeight) {
             SkipButton(action: onFinish)
         } controls: {
             TourControls(titles: steps.map(\.title), current: current.rawValue, accent: current.accent,

@@ -155,6 +155,7 @@ public sealed partial class MainWindow
         _sideTabs.Child = pillTrack;
 
         _sideFirst = null;
+        _markerAiCard = _markerQuickFixSection = _checkupIntroCard = _masterPolishSection = _masterHeroCard = null;
         if (_pane == Pane.Marks && open is null)
         {
             var liveRevs = SyncSelectedMarkRevisions(marks);
@@ -702,11 +703,13 @@ public sealed partial class MainWindow
                 },
             };
             run.HorizontalAlignment = HorizontalAlignment.Stretch;
-            panel.Children.Add(StudioCard(Column(12,
+            var introCard = StudioCard(Column(12,
                 Across(10,
                     (badge, 0),
                     (Column(2, Label(T("곡 전체 자동 점검"), 14.5, true), Caption(T("소리는 바꾸지 않고 문제 구간만 찾아요"))), -1)),
-                run), 14));
+                run), 14);
+            _checkupIntroCard = introCard;
+            panel.Children.Add(introCard);
         }
         else
         {
@@ -842,7 +845,9 @@ public sealed partial class MainWindow
         save.IsEnabled = !busy;
         save.HorizontalAlignment = HorizontalAlignment.Stretch;
         hero.Children.Add(save);
-        panel.Children.Add(StudioCard(hero, 14));
+        var heroCard = StudioCard(hero, 14);
+        _masterHeroCard = heroCard;
+        panel.Children.Add(heroCard);
         _sideFirst = make;
 
         string unchosen = string.Join(", ", marks.Where(m => m["state"]?.GetValue<string>() == "fixes").Select(m => m["number"]?.GetValue<int>()));
@@ -902,8 +907,9 @@ public sealed partial class MainWindow
             toggle.Toggled += (_, _) => Set(field, toggle.IsOn);
             return Across(10, (Column(1, Label(title, 13, true), Caption(about)), -1), (toggle, 0));
         }
-        panel.Children.Add(Heading(T("곡 전체 다듬기")));
-        panel.Children.Add(StudioCard(Column(10,
+        var section = Column(10);
+        section.Children.Add(Heading(T("곡 전체 다듬기")));
+        section.Children.Add(StudioCard(Column(10,
             Switch("denoise", T("전체 배경 잡음 정리"), T("미세한 배경 잡음을 줄여요")),
             Switch("soften", T("날카로운 고음 부드럽게"), T("자극적인 고음을 부드럽게 낮춰요")),
             Switch("polish", T("차가운 쇠맛·기계음 다듬기"), T("거친 고역과 스테레오 지글거림을 정돈해요"))), 12));
@@ -924,8 +930,10 @@ public sealed partial class MainWindow
             choice.SelectionChanged += (_, _) => { if (choice.SelectedIndex >= 0 && choice.SelectedIndex != mode) Set("loudness_mode", modes[choice.SelectedIndex].Mode); };
             loudness.Children.Add(choice);
         }
-        panel.Children.Add(Heading(T("전체 음량 맞추기")));
-        panel.Children.Add(StudioCard(loudness, 12));
+        section.Children.Add(Heading(T("전체 음량 맞추기")));
+        section.Children.Add(StudioCard(loudness, 12));
+        _masterPolishSection = section;
+        panel.Children.Add(section);
     }
 
     private void CodecPane(StackPanel panel, JsonObject? master, bool stale, bool busy, JsonObject? settings)

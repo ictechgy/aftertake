@@ -383,7 +383,9 @@ struct ContentView: View {
                 InspectorSplitter(model: model)
                 MarksPanel(model: model)
                     .frame(width: model.rightPanelWidth)
-                    .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.rightPanel: $0] }
+                    .transformAnchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { value, anchor in
+                        value[.rightPanel] = anchor
+                    }
             }
         }
         .frame(minWidth: 960, minHeight: 540)
