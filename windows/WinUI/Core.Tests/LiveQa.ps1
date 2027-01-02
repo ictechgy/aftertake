@@ -380,9 +380,9 @@ $script:stageIds = @('DetailToggle')
 Assert-Throws { Require-SongStage 1 | Out-Null } 'Require-SongStage rejects missing StemsButton'
 
 # Helper factory for synthetic UIA toggle controls (works in PS 5.1 and PS 7).
-function New-FakeToggle([string]$Id, [System.Windows.Automation.ToggleState]$InitialState, [bool]$SupportsToggle = $true) {
+function New-FakeToggle([string]$Id, [System.Windows.Automation.ToggleState]$InitialState, [bool]$SupportsToggle = $true, [bool]$IsEnabled = $true) {
     $obj = [pscustomobject]@{
-        Current = [pscustomobject]@{ Name = $Id; AutomationId = $Id }
+        Current = [pscustomobject]@{ Name = $Id; AutomationId = $Id; IsEnabled = $IsEnabled }
         State = $InitialState
         ToggleCalls = 0
         SupportsToggle = $SupportsToggle
@@ -418,6 +418,7 @@ $script:settingsOpened = $false
 $script:settingsClosed = $false
 $script:closeResult = $true
 $script:invokeFallbackCount = 0
+$script:railControl = $null
 $script:specControl = $null
 $script:specControlType = [System.Windows.Automation.ControlType]::Button
 function Find-ElementsByType($ProcessId, $ControlType) {
@@ -427,6 +428,7 @@ function Find-ElementsByType($ProcessId, $ControlType) {
             [pscustomobject]@{ Current = [pscustomobject]@{ Name = 'Stems'; AutomationId = 'StemsButton' } },
             [pscustomobject]@{ Current = [pscustomobject]@{ Name = 'Settings'; AutomationId = 'Settings' } }
         )
+        if ($null -ne $script:railControl) { $items += $script:railControl }
         if ($script:settingsOpened -and $null -ne $script:specControl -and $script:specControlType -eq [System.Windows.Automation.ControlType]::Button) {
             $items += $script:specControl
         }
@@ -474,15 +476,29 @@ Enable-SongSpectrogram 1
 Assert ($script:specControl.ToggleCalls -eq 0 -and $script:specControl.State -eq [System.Windows.Automation.ToggleState]::On) 'already-On SpectrumToggle is not toggled off'
 Assert $script:settingsClosed 'Settings dialog closes when spectrogram was already On'
 
-# CheckBox control type fallback and InvokePattern fallback
+# CheckBox control type with TogglePattern is toggled
 $script:settingsOpened = $false
 $script:settingsClosed = $false
 $script:invokeFallbackCount = 0
 $script:specControlType = [System.Windows.Automation.ControlType]::CheckBox
-$script:specControl = New-FakeToggle 'SpectrumToggle' ([System.Windows.Automation.ToggleState]::Off) $false
+$script:specControl = New-FakeToggle 'SpectrumToggle' ([System.Windows.Automation.ToggleState]::Off)
 Enable-SongSpectrogram 1
-Assert ($script:invokeFallbackCount -eq 1 -and $script:specControl.State -eq [System.Windows.Automation.ToggleState]::On) 'CheckBox SpectrumToggle falls back to InvokePattern'
-Assert $script:settingsClosed 'Settings dialog closes after CheckBox fallback'
+Assert ($script:specControl.ToggleCalls -eq 1 -and $script:specControl.State -eq [System.Windows.Automation.ToggleState]::On) 'CheckBox SpectrumToggle toggles On once'
+Assert ($script:invokeFallbackCount -eq 0) 'CheckBox SpectrumToggle does not use InvokePattern'
+Assert $script:settingsClosed 'Settings dialog closes after toggling the CheckBox'
+
+# Plain rail Button with the same id, listed first, is skipped; the Settings switch is toggled
+$script:settingsOpened = $false
+$script:settingsClosed = $false
+$script:invokeFallbackCount = 0
+$script:specControlType = [System.Windows.Automation.ControlType]::Button
+$script:railControl = New-FakeToggle 'SpectrumToggle' ([System.Windows.Automation.ToggleState]::Off) $false
+$script:specControl = New-FakeToggle 'SpectrumToggle' ([System.Windows.Automation.ToggleState]::Off)
+Enable-SongSpectrogram 1
+Assert ($script:specControl.ToggleCalls -eq 1 -and $script:specControl.State -eq [System.Windows.Automation.ToggleState]::On) 'Settings SpectrumToggle toggles On behind a rail button with the same id'
+Assert ($script:invokeFallbackCount -eq 0 -and $script:railControl.ToggleCalls -eq 0 -and $script:railControl.State -eq [System.Windows.Automation.ToggleState]::Off) 'rail SpectrumToggle button is not pressed'
+Assert $script:settingsClosed 'Settings dialog closes after skipping the rail button'
+$script:railControl = $null
 
 # Missing SpectrumToggle throws and closes dialog
 $script:settingsOpened = $false

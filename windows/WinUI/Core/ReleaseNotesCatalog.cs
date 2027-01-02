@@ -23,7 +23,7 @@ public sealed record ReleaseNotesLaunchDecision(ReleaseNotesLaunchKind Kind, str
 public static class ReleaseNotesCatalog
 {
     public const string BaselineVersion = "0.1.0";
-    public const string LatestNotesVersion = "0.2.1";
+    public const string LatestNotesVersion = "0.2.2";
 
     private static string StripPrefix(string? version)
     {
@@ -90,6 +90,23 @@ public static class ReleaseNotesCatalog
 
     public static IReadOnlyList<ReleaseNoteEntry> CatalogEntries() =>
     [
+        new(
+            "0.2.2",
+            Strings.T("워크벤치 레이아웃과 6축 리사이즈, 온보딩·코치마크를 전면 다듬고, Meta Stem Fission 외부 스템 러너 2종을 더했어요."),
+            [
+                new("v022-workbench-v3", "\uE8A9",
+                    Strings.T("새 워크벤치 레이아웃 · 좌측 레일과 상단 곡 정보 바"),
+                    Strings.T("상단에는 곡 제목·샘플레이트·BPM을 깔끔하게 정리하고, 좌측 레일에서 정밀 보기·스펙트럼·스템·가사와 AI·문의·설정을 바로 오갈 수 있어요.")),
+                new("v022-six-axis-resize", "\uE740",
+                    Strings.T("6축 자유 리사이즈 · 드래그 조절과 더블클릭 초기화"),
+                    Strings.T("좌측 라벨 폭, 우측 패널 폭, 곡 전체·확대 파형·스펙트로그램·스템 행 높이를 경계 드래그로 원하는 비율로 맞추고 더블클릭이나 설정에서 바로 되돌릴 수 있어요.")),
+                new("v022-onboarding-coachmarks", "\uE897",
+                    Strings.T("새 워크벤치 맞춤 온보딩 · 실화면 코치마크와 스펙트로그램 가이드"),
+                    Strings.T("스포트라이트 안내와 도움말을 새 레이아웃에 맞춰 다듬고, STFT 스펙트로그램 가이드와 우측 패널(곡 점검·마커 직접 수정·완성본) 코치마크를 실제 UI 흐름에 맞게 보강했어요.")),
+                new("v022-stem-fission", "\uE945",
+                    Strings.T("Meta Stem Fission 외부 스템 러너 추가 (4스템 · 보컬 2스템)"),
+                    Strings.T("외부 스템 러너에서 Meta Stem Fission v1-Small(4스템)과 v1-Large Vocals(보컬 2스템)를 설치해 쓸 수 있고, 0-샘플 정렬 검증과 실행 시간 안내를 함께 지원해요.")),
+            ]),
         new(
             "0.2.1",
             Strings.T("완성본 피크 진단, 단독 가사·.aftertake 프로젝트 파일, Windows CUDA 스템 가속과 편집 기능을 보강했어요."),

@@ -118,7 +118,9 @@ internal static partial class Program
             Check(ReleaseNotesCatalog.EvaluateLaunch("0.2.0", "0.1.0", hasExistingUserHistory: true, isShowingFirstLaunchLanguage: false, suppressed: true).Kind == ReleaseNotesLaunchKind.None, "Suppressed test/self-check never shows release notes");
             Check(ReleaseNotesCatalog.EvaluateLaunch("0.2.0", "0.1.0", hasExistingUserHistory: true, isShowingFirstLaunchLanguage: true, suppressed: false).Kind == ReleaseNotesLaunchKind.PresentAndRecord, "Upgrading with seen version shows notes");
             Check(ReleaseNotesCatalog.CompareVersions("0.10.0", "0.2.0") > 0 && ReleaseNotesCatalog.HasNotes("v0.2.0") && !ReleaseNotesCatalog.HasNotes("9.9.9"), "ReleaseNotesCatalog version helpers");
-            Check(ReleaseNotesCatalog.LatestNotesVersion == "0.2.1" && ReleaseNotesCatalog.HasNotes("v0.2.1"), "ReleaseNotesCatalog tracks v0.2.1");
+            Check(ReleaseNotesCatalog.LatestNotesVersion == "0.2.2" && ReleaseNotesCatalog.HasNotes("v0.2.2") && ReleaseNotesCatalog.HasNotes("v0.2.1"), "ReleaseNotesCatalog tracks v0.2.2");
+            var v022Notes = ReleaseNotesCatalog.Entries("0.2.2");
+            Check(v022Notes.Primary.Version == "0.2.2" && v022Notes.Primary.Items.Count == 4 && v022Notes.Previous.Count == 3 && v022Notes.Previous[0].Version == "0.2.1" && v022Notes.Previous[1].Version == "0.2.0" && v022Notes.Previous[2].Version == "0.1.0", "ReleaseNotesCatalog v0.2.2 has 4 items and v0.2.1/v0.2.0/v0.1.0 previous entries");
             var v021Notes = ReleaseNotesCatalog.Entries("0.2.1");
             Check(v021Notes.Primary.Version == "0.2.1" && v021Notes.Primary.Items.Count == 5 && v021Notes.Previous.Count == 2 && v021Notes.Previous[0].Version == "0.2.0" && v021Notes.Previous[1].Version == "0.1.0", "ReleaseNotesCatalog v0.2.1 has 5 items and v0.2.0/v0.1.0 previous entries");
             var notesEntries = ReleaseNotesCatalog.Entries("0.2.0");

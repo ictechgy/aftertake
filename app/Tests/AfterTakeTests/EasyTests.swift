@@ -2740,7 +2740,8 @@ final class EasyTests: ProjectTestCase {
     }
 
     func testReleaseNotesCatalogCoversVersionOrderAndV020Highlights() {
-        XCTAssertEqual(ReleaseNotesCatalog.latestNotesVersion, "0.2.1")
+        XCTAssertEqual(ReleaseNotesCatalog.latestNotesVersion, "0.2.2")
+        XCTAssertTrue(ReleaseNotesCatalog.hasNotes(for: "0.2.2"))
         XCTAssertTrue(ReleaseNotesCatalog.hasNotes(for: "0.2.1"))
         XCTAssertTrue(ReleaseNotesCatalog.hasNotes(for: "0.2.0"))
         XCTAssertTrue(ReleaseNotesCatalog.hasNotes(for: "v0.1.0"))
@@ -2758,6 +2759,14 @@ final class EasyTests: ProjectTestCase {
                 XCTAssertFalse(item.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+
+        let v022 = ReleaseNotesCatalog.entries(currentVersion: "0.2.2")
+        XCTAssertEqual(v022.primary.version, "0.2.2")
+        XCTAssertEqual(
+            v022.primary.items.map(\.id),
+            ["v022-workbench-v3", "v022-six-axis-resize", "v022-onboarding-coachmarks", "v022-stem-fission"]
+        )
+        XCTAssertEqual(v022.previous.map(\.version), ["0.2.1", "0.2.0", "0.1.0"])
 
         let v021 = ReleaseNotesCatalog.entries(currentVersion: "0.2.1")
         XCTAssertEqual(v021.primary.version, "0.2.1")
@@ -2777,11 +2786,11 @@ final class EasyTests: ProjectTestCase {
         XCTAssertEqual(v020.previous.map(\.version), ["0.1.0"])
 
         let devFallback = ReleaseNotesCatalog.entries(currentVersion: "0.1.0")
-        XCTAssertEqual(devFallback.primary.version, "0.2.1")
+        XCTAssertEqual(devFallback.primary.version, "0.2.2")
 
-        // Never stamp an unauthored future bundle version onto 0.2.1's notes.
+        // Never stamp an unauthored future bundle version onto 0.2.2's notes.
         let futureFallback = ReleaseNotesCatalog.entries(currentVersion: "9.9.9")
-        XCTAssertEqual(futureFallback.primary.version, "0.2.1")
+        XCTAssertEqual(futureFallback.primary.version, "0.2.2")
 
         // Viewing an older version must list only entries after it, never future updates.
         let futureEntry = ReleaseNoteEntry(version: "0.3.0", summary: "future", items: [])

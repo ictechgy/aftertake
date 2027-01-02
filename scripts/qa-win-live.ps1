@@ -795,8 +795,12 @@ function Enable-SongSpectrogram([int]$ProcessId) {
         foreach ($controlType in @([System.Windows.Automation.ControlType]::Button, [System.Windows.Automation.ControlType]::CheckBox)) {
             foreach ($item in (Find-ElementsByType $ProcessId $controlType)) {
                 if ((Get-SafeAutomationId $item) -eq 'SpectrumToggle') {
-                    $target = $item
-                    break
+                    # The rail has a plain Button with the same id behind the modal dialog; only the Settings switch toggles.
+                    $tp = $null
+                    if ($item.Current.IsEnabled -and $item.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp) -and $null -ne $tp) {
+                        $target = $item
+                        break
+                    }
                 }
             }
             if ($null -ne $target) { break }
