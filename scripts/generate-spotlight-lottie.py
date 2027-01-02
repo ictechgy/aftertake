@@ -31,8 +31,8 @@ Where things are (the app places the overlays by these numbers, so the check bel
                                   play at (32, 130), make a fix at (94, 130)
   guide-master         300 x 160  the whole song y 10...58; three faders x 12...170 and a stereo meter
                                   x 178...288, both y 66...150; done at (262, 112)
-  guide-spectrogram    300 x 164  a spectrogram window x 10...290, y 10...154; drag (96, 40) -> (220, 66)
-                                  around the whistle in its upper band; tag at (118, 30.5)
+  guide-spectrogram    300 x 164  a spectrogram window x 10...290, y 10...154; STFT heatmap; drag
+                                  (92, 40) -> (218, 65) around the whistle; tag at (114, 31)
 
 Colours: every fill and stroke carries AfterTake's light colour in `c` and the name of its Theme token in
 `nm` ("@waveNow", "@markTone", ...). The app reads the name and draws the light or the dark colour.
@@ -202,11 +202,11 @@ SPECS = {
         "anchors": [
             ("spectrogram", "card", 115, "box", (10, 10, 290, 154)),
             ("spectrogram", "spec well", 115, "box", (18, 18, 282, 146)),
-            ("box", "box line", 115, "box", (96, 40, 220, 66)),
-            ("pointer", "pointer", 30, "box", (96, 40, None, None)),
-            ("pointer", "pointer", 80, "box", (220, 66, None, None)),
-            ("press ripple", "ripple", 36, "centre", (96, 40)),
-            ("marker", "pill", 115, "centre", (118, 30.5)),
+            ("box", "box line", 115, "box", (92, 40, 218, 65)),
+            ("pointer", "pointer", 30, "box", (92, 40, None, None)),
+            ("pointer", "pointer", 80, "box", (218, 65, None, None)),
+            ("press ripple", "ripple", 36, "centre", (92, 40)),
+            ("marker", "pill", 115, "centre", (114, 31)),
         ],
     },
     "guide-ai-connect": {
@@ -1421,148 +1421,179 @@ def scene_master():
 #     high above the voice. What sounds below it is left alone.
 
 def scene_spectrogram():
-    bx0, by0, bx1, by1 = 96.0, 40.0, 220.0, 66.0         # the box: across is time, down is pitch
+    bx0, by0, bx1, by1 = 92.0, 40.0, 218.0, 65.0         # the box: across is time, down is pitch
     arrive, press, drag0, drag1, release = 26, 30, 36, 78, 82
     out0, out1 = 152, 168
 
-    # Three musical phrases across the spectrogram width (x = 26..244).
-    phrases = ((26.0, 90.0), (98.0, 172.0), (180.0, 244.0))
+    # High-resolution rectilinear STFT time-frequency grid inside spec well's rounded corners.
+    gx0, gy0, gx1, gy1 = 21.0, 21.0, 279.0, 143.0
+    cols, rows = 44, 22
+    col_w = (gx1 - gx0) / float(cols)
+    row_h = (gy1 - gy0) / float(rows)
+    grain = levels(cols * rows, 20270102, -0.05, 0.05)
 
-    def phrase_env(x):
-        for a, b in phrases:
-            if a <= x <= b:
-                u = (x - a) / (b - a)
-                return 0.62 + 0.38 * math.sin(math.pi * u)
-        return 0.22
+    # Beat pulses, phrase windows (with discrete chord/overtone steps), and sharp percussion transients.
+    beat_centers = (3.0, 14.0, 25.0, 36.0)
+    transients = (8, 19, 30, 41)
+    phrases = ((1, 10, 18.2), (11, 21, 18.6), (22, 32, 18.0), (33, 42, 18.4))
 
-    # 28 ambient violet vertical spectral columns rising from the floor (y = 140).
-    col_count = 28
-    col_x0, col_x1, col_bottom = 26.0, 244.0, 140.0
-    col_step = (col_x1 - col_x0) / float(col_count)
-    col_vals = levels(col_count, 20261240, 0.35, 1.0)
-    ambient_cols = []
-    for k, v in enumerate(col_vals):
-        cx = col_x0 + col_step * (k + 0.5)
-        h = 10.0 + 38.0 * v * phrase_env(cx)
-        ambient_cols.append(rc((cx, col_bottom - h / 2.0), (5.4, h), 2.7))
+    def phrase_for(c):
+        for a, b, fund in phrases:
+            if a <= c <= b:
+                return a, b, fund
+        return None
 
-    # Upper-mid soft violet clouds and warm magenta-rose formant bands across the three phrases.
-    cloud_caps = [
-        rc(((a + b) / 2.0, y), ((b - a) * w_frac, h), h / 2.0)
-        for (a, b), y, w_frac, h in (
-            (phrases[0], 98.0, 0.86, 15.0),
-            (phrases[1], 93.0, 0.90, 16.0),
-            (phrases[2], 99.0, 0.88, 15.0),
-        )
-    ]
-    mid_caps = [
-        rc(((a + b) / 2.0, 126.0), (b - a - 2.0, 20.0), 7.0)
-        for a, b in phrases
-    ]
-    primary_contours = [
-        smooth_path(wave_pts(a + 4.0, b - 4.0, y, amps))
-        for (a, b), y, amps in (
-            (phrases[0], 107.0, (0.8, -0.9, 0.7, -1.1, 0.5)),
-            (phrases[1], 104.5, (-0.6, 1.0, -0.8, 0.9, -0.5)),
-            (phrases[2], 108.0, (0.7, -0.8, 1.0, -0.7, 0.6)),
-        )
-    ]
-    upper_contours = [
-        smooth_path(wave_pts(a + 8.0, b - 8.0, y, amps))
-        for (a, b), y, amps in (
-            (phrases[0], 94.0, (-0.5, 0.8, -0.6, 0.7)),
-            (phrases[1], 91.5, (0.6, -0.7, 0.8, -0.5)),
-            (phrases[2], 95.0, (-0.6, 0.7, -0.5, 0.6)),
-        )
-    ]
+    tiers = [[] for _ in range(6)]
+    kept_cores = []
+    tier_styles = (
+        ("spec t0", "@specLow", 28),
+        ("spec t1", "@specLow", 62),
+        ("spec t2", "@specMid", 48),
+        ("spec t3", "@specMid", 84),
+        ("spec t4", "@specHot", 62),
+        ("spec t5", "@specHot", 96),
+    )
 
-    # Luminous golden-amber fundamental core and soft bloom across the bottom band.
-    hot_blooms = [
-        rc(((a + b) / 2.0, 129.5), (b - a - 3.0, 13.0), 6.5)
-        for a, b in phrases
-    ]
-    hot_cores = [
-        rc(((a + b) / 2.0, y), (b - a - pad, h), h / 2.0)
-        for (a, b), y, pad, h in (
-            (phrases[0], 130.0, 8.0, 6.4),
-            (phrases[1], 129.5, 6.0, 7.2),
-            (phrases[2], 130.2, 8.0, 6.2),
-        )
-    ]
-    peak_glints = [
-        rc((58.0, 105.5), (14.0, 3.2), 1.6),
-        rc((135.0, 103.5), (20.0, 3.6), 1.8),
-        rc((212.0, 106.5), (16.0, 3.2), 1.6),
-    ]
+    def tier_for(energy):
+        if energy < 0.14:
+            return -1
+        if energy < 0.27:
+            return 0
+        if energy < 0.42:
+            return 1
+        if energy < 0.56:
+            return 2
+        if energy < 0.72:
+            return 3
+        if energy < 0.86:
+            return 4
+        return 5
 
-    # Frequency plates along the right edge, matching the real spectrogram lane's 5 kHz / 1 kHz / 100 Hz labels.
-    freq_ys = (50.0, 88.0, 124.0)
+    for r in range(rows):
+        row_tiers = []
+        for c in range(cols):
+            e = grain[r * cols + c]
+            ph = phrase_for(c)
+            fund = ph[2] if ph else 18.4
+
+            # Continuous bass & fundamental band running across the entire spectrogram width.
+            beat = max(math.exp(-((c - bc) / 2.2) ** 2) for bc in beat_centers)
+            fund_amp = 0.78 + 0.22 * beat
+            e += fund_amp * math.exp(-((r - fund) / 1.45) ** 2)
+            # Subtle low-end body floor so rows 17..20 read as a solid horizontal energy band.
+            if 17 <= r <= 20:
+                e += 0.18 + 0.08 * beat
+
+            # Crisp horizontal harmonic overtone shelves stacked above each discrete phrase note.
+            if ph is not None:
+                a, b, pfund = ph
+                u = (c - a) / float(max(b - a, 1))
+                env = 0.78 + 0.22 * math.sin(math.pi * u)
+                e += env * 0.56 * math.exp(-((r - (pfund - 4.4)) / 0.78) ** 2)   # 2nd harmonic (~r 14)
+                e += env * 0.36 * math.exp(-((r - (pfund - 6.8)) / 0.68) ** 2)   # 3rd harmonic (~r 11.5)
+                e += env * 0.20 * math.exp(-((r - (pfund - 8.9)) / 0.58) ** 2)   # 4th harmonic (~r 9.5)
+
+            # Narrow 1-2 column vertical broadband percussion transients rising from bottom toward mids.
+            for tc in transients:
+                dc = abs(c - tc)
+                if dc <= 1 and r >= 7:
+                    vert = max(0.0, (r - 6.0) / 14.0)
+                    col_fall = 1.0 if dc == 0 else 0.42
+                    e += col_fall * (0.20 + 0.46 * vert)
+                elif dc == 0 and 4 <= r <= 6:
+                    # Whisper-faint shimmer at the top of strong hits only.
+                    e += 0.15 * max(0.0, (r - 3.0) / 4.0)
+
+            # Hero high-frequency whistle/sibilance band: dead-straight horizontal narrow-band streak.
+            if 13 <= c <= 32:
+                edge_tap = 0.68 if c in (13, 32) else 1.0
+                shimmer = 0.03 * grain[r * cols + c]
+                if r == 5:
+                    e = max(e, (0.94 + shimmer) * edge_tap if edge_tap < 1.0 else 0.94 + shimmer)
+                elif r in (4, 6):
+                    side = 0.28 if edge_tap < 1.0 else 0.50 + shimmer
+                    e = max(e, side)
+
+            # Keep upper sky clean except the whistle and whisper-faint transient tips.
+            if r <= 3:
+                e = min(e, 0.12)
+            row_tiers.append(tier_for(max(0.0, min(1.0, e))))
+
+        # Run-length merge contiguous horizontal bins of the same tier (0.2 pt bleed avoids hairlines).
+        cy = gy0 + (r + 0.5) * row_h
+        c = 0
+        while c < cols:
+            t = row_tiers[c]
+            end = c + 1
+            while end < cols and row_tiers[end] == t:
+                end += 1
+            if t >= 0:
+                cx = gx0 + (c + end) * 0.5 * col_w
+                w = (end - c) * col_w + 0.2
+                shape_rc = rc((cx, cy), (w, row_h + 0.2), 0)
+                tiers[t].append(shape_rc)
+                if t == 5 and r >= 17:
+                    kept_cores.append(shape_rc)
+            c = end
+
+    # Frequency gridlines and right-edge miniature plates floating cleanly over the heatmap.
+    freq_ys = (48.0, 86.0, 124.0)
     freq_widths = (12.0, 10.0, 13.0)
-    whistle = smooth_path(wave_pts(108, 208, 53.0, (0.7, -0.7, 0.6, -0.8, 0.8, -0.6, 0.7, -0.7, 0.5)))
-    echo = smooth_path(wave_pts(118, 198, 47.0, (0.4, -0.5, 0.5, -0.4, 0.4, -0.5, 0.3)))
+    heatmap_groups = [filled(nm, rects, token, o=o) for (nm, token, o), rects in zip(tier_styles, tiers) if rects]
 
     picture = layer("spectrogram", card([box_rc((10, 10, 290, 154), 11)], lane=94) + [
         filled("spec well", [box_rc((18, 18, 282, 146), 7.5)], "@specBg", o=100),
-        stroked("spec edge", [box_rc((18, 18, 282, 146), 7.5)], "@specLow", 0.75, o=35),
-        stroked("pitch lines", [sh([(22, y), (248, y)]) for y in freq_ys], "@specLow", 0.75, o=22),
-        filled("ambient cols", ambient_cols, "@specLow", o=34),
-        filled("upper clouds", cloud_caps, "@specLow", o=26),
-        filled("mid bands", mid_caps, "@specMid", o=52),
-        stroked("harmonic primary", primary_contours, "@specMid", 4.2, o=48),
-        stroked("harmonic upper", upper_contours, "@specMid", 2.4, o=30),
-        filled("hot bloom", hot_blooms, "@specHot", o=28),
-        filled("hot core", hot_cores, "@specHot", o=84),
-        filled("peak glints", peak_glints, "@specHot", o=50),
-        filled("freq plates", [rc((265, y), (22, 9), 3) for y in freq_ys], "@lane", o=82),
-        stroked("freq plate edges", [rc((265, y), (22, 9), 3) for y in freq_ys], "@specLow", 0.75, o=28),
+    ] + heatmap_groups + [
+        # Razor-straight luminous core highlight bar centered directly along row 5.
+        filled("whistle core", [rc((155.0, 51.5), (104.0, 2.0), 1.0)], "@specHot", o=95),
+        stroked("pitch lines", [sh([(22, y), (250, y)]) for y in freq_ys], "@specLow", 0.75, o=24),
+        filled("freq plates", [rc((265, y), (22, 9), 3) for y in freq_ys], "@lane", o=88),
+        stroked("freq plate edges", [rc((265, y), (22, 9), 3) for y in freq_ys], "@specLow", 0.75, o=32),
         filled("freq labels", [rc((265, y), (w, 2.2), 1.1) for y, w in zip(freq_ys, freq_widths)],
-               "@specLabel", o=80),
-        filled("whistle bloom", [box_rc((102, 46, 214, 60), 7)], "@specHot", o=22),
-        filled("whistle glow", [box_rc((106, 48.5, 210, 57.5), 4.5)], "@specMid", o=38),
-        stroked("whistle echo", [echo], "@specMid", 1.0, o=42),
-        stroked("whistle", [whistle], "@specHot", 2.4, o=96),
+               "@specLabel", o=84),
+        stroked("spec edge", [box_rc((18, 18, 282, 146), 7.5)], "@specLow", 0.75, o=35),
     ], o=show(4, 12, out0, out1))
 
-    # Once the whistle is boxed, the warm song below subtly glows untouched.
-    kept = layer("kept", [filled("kept core", hot_cores, "@specHot", o=24)],
+    # Once the upper band is boxed, the warm fundamental band below subtly stays bright untouched.
+    kept = layer("kept", [filled("kept core", kept_cores, "@specHot", o=18)],
                  o=show(release + 6, release + 20, out0, out1 - 2))
 
     def box_at(x, y):
         return ((bx0 + x) / 2.0, (by0 + y) / 2.0), (x - bx0, y - by0)
 
     (c0, s0), (c1, s1) = box_at(bx0 + 2, by0 + 2), box_at(bx1, by1)
-    shape = [rc(back((drag0, c0, "inout"), (drag1, c1)), back((drag0, s0, "inout"), (drag1, s1)), 5)]
-    box = layer("box", [filled("box tint", shape, "@markTone", o=16), stroked("box line", shape, "@markTone", 1.5)],
+    shape = [rc(back((drag0, c0, "inout"), (drag1, c1)), back((drag0, s0, "inout"), (drag1, s1)), 3.5)]
+    box = layer("box", [filled("box tint", shape, "@markTone", o=12), stroked("box line", shape, "@markTone", 1.5)],
                 o=show(press + 4, press + 10, out0, out1))
 
     corners = [(bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)]
     handles = layer("handles", [
-        filled("handle fills", [el(pt, (4.4, 4.4)) for pt in corners], "@lane", o=100),
-        stroked("handle rings", [el(pt, (4.4, 4.4)) for pt in corners], "@markTone", 1.25, o=100),
+        filled("handle fills", [el(pt, (3.8, 3.8)) for pt in corners], "@lane", o=100),
+        stroked("handle rings", [el(pt, (3.8, 3.8)) for pt in corners], "@markTone", 1.2, o=100),
     ], o=show(release + 2, release + 10, out0, out1 - 2))
 
     # Right-side frequency axis indicator beside the frequency plates.
     bracket = layer("pitch bracket", [
-        stroked("span", [sh([(251, by0), (251, by1)])], "@markTone", 2.5,
+        stroked("span", [sh([(249, by0), (249, by1)])], "@markTone", 2.2,
                 trim=tm(e=back((drag0, 100 * 2 / (by1 - by0), "inout"), (drag1, 100)))),
     ], o=show(press + 4, press + 10, out0, out1))
     guides = layer("pitch guides", [
-        stroked("guide top", [sh([(bx1 + 3, by0), (249, by0)])], "@markTone", 0.9, o=48, dash=(2, 3)),
-        stroked("guide bottom", [sh([(bx1 + 3, by1), (249, by1)])], "@markTone", 0.9, o=48, dash=(2, 3)),
+        stroked("guide top", [sh([(bx1 + 3, by0), (247, by0)])], "@markTone", 0.9, o=48, dash=(2, 3)),
+        stroked("guide bottom", [sh([(bx1 + 3, by1), (247, by1)])], "@markTone", 0.9, o=48, dash=(2, 3)),
     ], o=show(release - 4, release + 6, out0, out1 - 2))
 
     # Sleek coral frequency-band chip above the marquee's top-left corner.
     marker = layer("marker", [
-        filled("pill", [rc((118, 30.5), (44, 12.5), 6.25)], "@markTone"),
-        filled("pill left", [rc((108.5, 30.5), (10, 2.2), 1.1)], "@markInk"),
-        filled("pill dot", [el((116.5, 30.5), (2.2, 2.2))], "@markInk"),
-        filled("pill right", [rc((125.5, 30.5), (12, 2.2), 1.1)], "@markInk"),
-    ], p=(118, 30.5), a=(118, 30.5), s=popped(release + 4, out0, out1),
+        filled("pill", [rc((114, 31), (42, 11.5), 5.75)], "@markTone"),
+        filled("pill left", [rc((105, 31), (9.5, 2.0), 1.0)], "@markInk"),
+        filled("pill dot", [el((112.5, 31), (2.0, 2.0))], "@markInk"),
+        filled("pill right", [rc((121.5, 31), (11.5, 2.0), 1.0)], "@markInk"),
+    ], p=(114, 31), a=(114, 31), s=popped(release + 4, out0, out1),
        o=show(release + 4, release + 10, out0, out1 - 2))
 
     hand = pointer(
         p=back((6, (68, 92), "out"), (arrive, (bx0, by0), "lin"), (drag0, (bx0, by0), "inout"),
-               (drag1, (bx1, by1), "lin"), (release + 6, (bx1, by1), "soft"), (release + 20, (234, 86))),
+               (drag1, (bx1, by1), "lin"), (release + 6, (bx1, by1), "soft"), (release + 20, (232, 86))),
         s=Anim((press, (100, 100), "soft"), (press + 5, (84, 84), "lin"), (release, (84, 84), "out"),
                (release + 8, (100, 100))),
         o=show(6, 16, out0, out1))
