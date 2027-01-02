@@ -3673,10 +3673,10 @@ T: dict[str, tuple[str, str, str]] = {
         'Six-way free resizing · Drag to adjust, double-click to reset',
         '6 方向の自由なサイズ調整・ドラッグで調整、ダブルクリックでリセット',
         '六向自由调节尺寸 · 拖动调整，双击重置'),
-    '좌측 라벨 폭, 우측 패널 폭, 곡 전체·확대 파형·스펙트로그램·스템 행 높이를 경계 드래그로 원하는 비율로 맞추고 더블클릭이나 설정에서 바로 되돌릴 수 있어요.': (
-        'Drag the dividers to set the left label width, the right panel width, and the heights of the whole-song view, zoomed waveform, spectrogram and stem rows. Double-click a divider or use Settings to reset.',
-        '左ラベルの幅、右パネルの幅、曲全体・拡大波形・スペクトログラム・ステム行の高さを、境界線のドラッグで好みの比率に調整できます。ダブルクリックか設定ですぐ元に戻せます。',
-        '拖动分隔线即可按喜好调整左侧标签宽度、右侧面板宽度，以及整首歌曲、放大波形、频谱图和分轨行的高度；双击分隔线或在设置中即可还原。'),
+    '좌측 라벨 폭, 우측 패널 폭, 곡 전체·확대 파형·스펙트로그램·스템 행 높이를 경계 드래그로 원하는 비율로 맞추고, 경계 더블클릭이나 ⋯ 더 보기 메뉴에서 바로 되돌릴 수 있어요.': (
+        'Drag the dividers to set the left label width, the right panel width, and the heights of the whole-song view, zoomed waveform, spectrogram and stem rows. Double-click a divider or use the ⋯ More menu to reset.',
+        '左ラベルの幅、右パネルの幅、曲全体・拡大波形・スペクトログラム・ステム行の高さを、境界線のドラッグで好みの比率に調整できます。境界線のダブルクリックか「⋯ もっと見る」メニューですぐ元に戻せます。',
+        '拖动分隔线即可按喜好调整左侧标签宽度、右侧面板宽度，以及整首歌曲、放大波形、频谱图和分轨行的高度；双击分隔线或使用“⋯ 更多”菜单即可还原。'),
     '새 워크벤치 맞춤 온보딩 · 실화면 코치마크와 스펙트로그램 가이드': (
         'Onboarding for the new workbench · On-screen coach marks and spectrogram guide',
         '新しいワークベンチに合わせた案内・実画面のコーチマークとスペクトログラムガイド',
@@ -3689,8 +3689,8 @@ T: dict[str, tuple[str, str, str]] = {
         'Added Meta Stem Fission external stem runners (4 stems · vocals 2 stems)',
         'Meta Stem Fission 外部ステムランナーを追加（4ステム・ボーカル 2ステム）',
         '新增 Meta Stem Fission 外部分轨运行器（4 分轨 · 人声 2 分轨）'),
-    '외부 스템 러너에서 Meta Stem Fission v1-Small(4스템)과 v1-Large Vocals(보컬 2스템)를 설치해 쓸 수 있고, 0-샘플 정렬 검증과 실행 시간 안내를 함께 지원해요.': (
-        'Install and use Meta Stem Fission v1-Small (4 stems) and v1-Large Vocals (vocals 2 stems) from the external stem runners, with zero-sample alignment checks and run time estimates.',
-        '外部ステムランナーから Meta Stem Fission v1-Small（4ステム）と v1-Large Vocals（ボーカル 2ステム）をインストールして使えます。0 サンプルの位置合わせ検証と実行時間の目安にも対応しています。',
-        '可在外部分轨运行器中安装并使用 Meta Stem Fission v1-Small（4 分轨）和 v1-Large Vocals（人声 2 分轨），并支持 0 采样偏移对齐校验与运行时间提示。'),
+    '외부 스템 러너에서 Meta Stem Fission v1-Small(4스템)과 v1-Large Vocals(보컬 2스템)를 설치해 쓸 수 있고, 샘플 단위 정렬·합산 검증과 실행 시간 안내를 함께 지원해요.': (
+        'Install and use Meta Stem Fission v1-Small (4 stems) and v1-Large Vocals (vocals 2 stems) from the external stem runners, with sample-level alignment and mix-sum checks and run time estimates.',
+        '外部ステムランナーから Meta Stem Fission v1-Small（4ステム）と v1-Large Vocals（ボーカル 2ステム）をインストールして使えます。サンプル単位の整列・合算検証と実行時間の目安にも対応しています。',
+        '可在外部分轨运行器中安装并使用 Meta Stem Fission v1-Small（4 分轨）和 v1-Large Vocals（人声 2 分轨），并支持采样级对齐与混合校验，以及运行时间提示。'),
 }

@@ -114,7 +114,7 @@ enum ReleaseNotesCatalog {
                     id: "v022-six-axis-resize",
                     symbol: "arrow.up.left.and.arrow.down.right",
                     title: String(localized: "6축 자유 리사이즈 · 드래그 조절과 더블클릭 초기화"),
-                    detail: String(localized: "좌측 라벨 폭, 우측 패널 폭, 곡 전체·확대 파형·스펙트로그램·스템 행 높이를 경계 드래그로 원하는 비율로 맞추고 더블클릭이나 설정에서 바로 되돌릴 수 있어요.")
+                    detail: String(localized: "좌측 라벨 폭, 우측 패널 폭, 곡 전체·확대 파형·스펙트로그램·스템 행 높이를 경계 드래그로 원하는 비율로 맞추고, 경계 더블클릭이나 ⋯ 더 보기 메뉴에서 바로 되돌릴 수 있어요.")
                 ),
                 ReleaseNoteItem(
                     id: "v022-onboarding-coachmarks",
@@ -126,7 +126,7 @@ enum ReleaseNotesCatalog {
                     id: "v022-stem-fission",
                     symbol: "cpu",
                     title: String(localized: "Meta Stem Fission 외부 스템 러너 추가 (4스템 · 보컬 2스템)"),
-                    detail: String(localized: "외부 스템 러너에서 Meta Stem Fission v1-Small(4스템)과 v1-Large Vocals(보컬 2스템)를 설치해 쓸 수 있고, 0-샘플 정렬 검증과 실행 시간 안내를 함께 지원해요.")
+                    detail: String(localized: "외부 스템 러너에서 Meta Stem Fission v1-Small(4스템)과 v1-Large Vocals(보컬 2스템)를 설치해 쓸 수 있고, 샘플 단위 정렬·합산 검증과 실행 시간 안내를 함께 지원해요.")
                 ),
             ]
         )
